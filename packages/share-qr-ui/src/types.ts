@@ -1,0 +1,255 @@
+export type HostShellMode = "sandbox" | "zensy_app_v1" | "zensy_app_v2";
+
+/** 7 Mandatory Widget States per zensy-dual-shell-ui (`REQ-49`). */
+export type WidgetDataState =
+  | "loading"
+  | "populated"
+  | "empty"
+  | "insufficient_data"
+  | "stale"
+  | "error"
+  | "partial";
+
+/** 6 Canonical Vault States per Dot + MoxaJarvis + PRD `REQ-B07`. */
+export type VaultState =
+  | "PENDIENTE"
+  | "REQUIERE_REVISION"
+  | "VENCIDO"
+  | "EN_PROCESO"
+  | "PAGADO"
+  | "ARCHIVADO";
+
+export type AntiQuishingLevel =
+  | "VERIFIED_MERCHANT"
+  | "KNOWN_RECIPIENT"
+  | "NEW_RECIPIENT_REVIEW"
+  | "QUISHING_SUSPECT_MISMATCH";
+
+export interface ProviderDecryptedQrCobro {
+  idQR: string;
+  codMoneda: "BOB" | "USD";
+  importeMinor: number;
+  glosa: string;
+  codEIF: string;
+  cuentaDestino: string;
+  cuentaDestinoMasked: string;
+  titularDestino: string;
+  ciDestinatario: string;
+  fechaVencimientoIso: string;
+  usoUnico: boolean;
+  codigoLectura: string;
+}
+
+export interface VaultQrItem {
+  id: string;
+  userId: string;
+  rawQrSha256: string;
+  encryptedRawQr: string;
+  qrKind: string;
+  usoUnico: boolean;
+  state: VaultState;
+  antiQuishLevel: AntiQuishingLevel;
+  antiQuishReason: string;
+  decryptedCobro: ProviderDecryptedQrCobro | null;
+  sourceHint: string;
+  userNote: string;
+  plannerCommitmentId: string | null;
+  railStage: string;
+  atsAfterMinor: number | null;
+  atsReliable: boolean;
+}
+
+export interface SiatInvoiceRecord {
+  id: string;
+  userId: string;
+  nitEmisor: string;
+  cuf: string;
+  numeroFactura: string;
+  docKind: string;
+  issuedDateIso: string;
+  totalMinor: number;
+  rcIvaBaseMinor: number;
+  credit13Minor: number;
+  fiscalState: string;
+  within120Days: boolean;
+  linkedPlannerTxIds: string[];
+}
+
+export interface SingleCountBudgetViewDto {
+  postedExpensesMinor: number;
+  reservedCommitmentsMinor: number;
+  fiscalBackedPortionMinor: number;
+  availableToSpendMinor: number | null;
+  atsReliable: boolean;
+}
+
+export interface BoliviaWorkspaceSnapshot {
+  userId: string;
+  productTitle: string;
+  fastAuthFrozen: boolean;
+  defaultDemoDeviceKeyId: string;
+  remainingAiTurns: number;
+  maxAiTurns: number;
+  budgetView: SingleCountBudgetViewDto;
+  vaultItems: VaultQrItem[];
+  siatInvoices: SiatInvoiceRecord[];
+  valid120dRcIva13Minor: number;
+}
+
+export interface BoliviaHostShellAdapter {
+  mode: HostShellMode;
+  onCleanReshare?: (item: VaultQrItem) => void;
+  onAuditEvent?: (eventName: string, bucketMeta: Record<string, string>) => void;
+}
+
+/** Pure integer money formatting (`0` floating-point division per `Claude P2`). */
+export function formatMoneyMinor(minor: number, currency: "BOB" | "USD" = "BOB"): string {
+  const big = BigInt(Math.trunc(minor));
+  const sign = big < 0n ? "-" : "";
+  const abs = big < 0n ? -big : big;
+  const whole = abs / 100n;
+  const cents = String(abs % 100n).padStart(2, "0");
+  if (currency === "USD") {
+    return `${sign}USD ${Number(whole).toLocaleString("en-US")}.${cents}`;
+  }
+  return `${sign}Bs ${Number(whole).toLocaleString("es-BO")},${cents}`;
+}
+
+export function formatPlainDecimalMinor(minor: number): string {
+  const big = BigInt(Math.trunc(minor));
+  const abs = big < 0n ? -big : big;
+  return `${big < 0n ? "-" : ""}${abs / 100n}.${String(abs % 100n).padStart(2, "0")}`;
+}
+
+/** Exact integer HALF_EVEN 13% RC-IVA calculation matching Kotlin backend (`Claude P2`). */
+export function computeRcIva13MinorHalfEven(baseMinor: number): number {
+  const b = BigInt(Math.max(0, Math.trunc(baseMinor)));
+  const prod = b * 13n;
+  const quot = prod / 100n;
+  const rem = prod % 100n;
+  if (rem > 50n) return Number(quot + 1n);
+  if (rem < 50n) return Number(quot);
+  return quot % 2n === 0n ? Number(quot) : Number(quot + 1n);
+}
+
+/** Parse bounded `"123.45"` string into minor integer without `Number() * 100` float drift. */
+export function parseBoundedDecimalStringToMinor(raw: string): number {
+  const trimmed = raw.trim();
+  const match = /^(\d{1,10})(?:\.(\d{1,2}))?$/.exec(trimmed);
+  if (!match) return 0;
+  const whole = BigInt(match[1] ?? "0");
+  const frac = (match[2] ?? "").padEnd(2, "0");
+  return Number(whole * 100n + BigInt(frac));
+}
+
+export function escapeCanonicalJsonString(s: string): string {
+  let out = "";
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i]!;
+    const code = s.charCodeAt(i);
+    if (ch === "\\") out += "\\\\";
+    else if (ch === '"') out += '\\"';
+    else if (ch === "\b") out += "\\b";
+    else if (ch === "\f") out += "\\f";
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "\t") out += "\\t";
+    else if (code < 0x20) out += `\\u${code.toString(16).padStart(4, "0")}`;
+    else out += ch;
+  }
+  return out;
+}
+
+export function buildCanonicalLinkingJson(params: {
+  ciDestinatario: string;
+  codEIF: string;
+  codMoneda: "BOB" | "USD";
+  cuentaDestino: string;
+  deviceKeyId: string;
+  expiresAtMs: number;
+  idQR: string;
+  importeMinor: number;
+  orderRef: string;
+  payerAccountId: string;
+  qrRawSha256: string;
+  serverNonce: string;
+  titularDestino: string;
+  v?: number;
+}): string {
+  const esc = escapeCanonicalJsonString;
+  return (
+    `{"ciDestinatario":"${esc(params.ciDestinatario)}",` +
+    `"codEIF":"${esc(params.codEIF)}",` +
+    `"codMoneda":"${params.codMoneda}",` +
+    `"cuentaDestino":"${esc(params.cuentaDestino)}",` +
+    `"deviceKeyId":"${esc(params.deviceKeyId)}",` +
+    `"expiresAtMs":${params.expiresAtMs},` +
+    `"idQR":"${esc(params.idQR)}",` +
+    `"importeMinor":${params.importeMinor},` +
+    `"orderRef":"${esc(params.orderRef)}",` +
+    `"payerAccountId":"${esc(params.payerAccountId)}",` +
+    `"qrRawSha256":"${esc(params.qrRawSha256)}",` +
+    `"serverNonce":"${esc(params.serverNonce)}",` +
+    `"titularDestino":"${esc(params.titularDestino)}",` +
+    `"v":${params.v ?? 1}}`
+  );
+}
+
+export function cryptoRandomHex(byteLen = 12): string {
+  const arr = new Uint8Array(byteLen);
+  globalThis.crypto.getRandomValues(arr);
+  return Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export async function sha256HexBrowser(text: string): Promise<string> {
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i] ?? 0);
+  }
+  return btoa(binary);
+}
+
+/** Non-extractable WebCrypto ECDSA P-256 signer (`extractable: false` per `Claude P1 #12`). */
+export async function createBrowserP256Signer(): Promise<{
+  keyId: string;
+  publicKeySpkiBase64: string;
+  signCanonical: (canonicalJson: string) => Promise<string>;
+}> {
+  const kp = await globalThis.crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["sign", "verify"]
+  );
+  const spkiBuf = await globalThis.crypto.subtle.exportKey("spki", kp.publicKey);
+  const keyId = `web_p256_${cryptoRandomHex(6)}`;
+  return {
+    keyId,
+    publicKeySpkiBase64: bytesToBase64(new Uint8Array(spkiBuf)),
+    signCanonical: async (canonicalJson: string) => {
+      const sigBuf = await globalThis.crypto.subtle.sign(
+        { name: "ECDSA", hash: "SHA-256" },
+        kp.privateKey,
+        new TextEncoder().encode(canonicalJson)
+      );
+      return bytesToBase64(new Uint8Array(sigBuf));
+    }
+  };
+}
+
+export function isAllowedSiatUrl(raw: string): URL | null {
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== "https:") return null;
+    const h = u.hostname.toLowerCase();
+    if (h !== "siat.impuestos.gob.bo" && h !== "pilotosiat.impuestos.gob.bo") return null;
+    if (u.pathname !== "/consulta/QR") return null;
+    return u;
+  } catch {
+    return null;
+  }
+}

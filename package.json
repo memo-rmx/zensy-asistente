@@ -1,0 +1,31 @@
+{
+  "name": "zensy-ia-bolivia-lab-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "packages/share-qr-ui",
+    "apps/ia-bolivia-sandbox"
+  ],
+  "scripts": {
+    "typecheck": "npm run typecheck --workspaces",
+    "test": "npm run test --workspace=@zensy/share-qr-ui",
+    "test:e2e": "playwright test",
+    "build": "npm run build --workspaces",
+    "dev:sandbox": "npm run dev --workspace=@zensy/ia-bolivia-sandbox"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.10.1",
+    "@playwright/test": "^1.49.1",
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.1.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "jsdom": "^25.0.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3",
+    "vitest": "^2.1.8"
+  }
+}

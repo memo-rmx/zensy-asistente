@@ -1,0 +1,346 @@
+syntax = "proto3";
+
+package zensy.bolivia.v1;
+
+option java_multiple_files = true;
+option java_package = "com.zensy.bolivia.contracts.v1";
+
+// ============================================================================
+// Zensy Asistente Bolivia — Consolidated Domain gRPC Contracts (<= 8 RPCs/svc)
+// ============================================================================
+
+enum QrPayloadKind {
+  QR_PAYLOAD_KIND_UNSPECIFIED = 0;
+  QR_PAYLOAD_KIND_BCB_ENCRYPTED_QR = 1;
+  QR_PAYLOAD_KIND_SIAT_ONLINE_URL = 2;
+  QR_PAYLOAD_KIND_SFC_LEGACY_PIPE = 3;
+  QR_PAYLOAD_KIND_EMV_TLV_COMPAT = 4;
+  QR_PAYLOAD_KIND_AMBIGUOUS_MULTI_QR = 5;
+  QR_PAYLOAD_KIND_UNTRUSTED_URL = 6;
+  QR_PAYLOAD_KIND_UNSUPPORTED = 7;
+}
+
+enum VaultQrState {
+  VAULT_QR_STATE_UNSPECIFIED = 0;
+  VAULT_QR_STATE_PENDIENTE = 1;
+  VAULT_QR_STATE_REQUIERE_REVISION = 2;
+  VAULT_QR_STATE_VENCIDO = 3;
+  VAULT_QR_STATE_EN_PROCESO = 4;
+  VAULT_QR_STATE_PAGADO = 5;
+  VAULT_QR_STATE_ARCHIVADO = 6;
+}
+
+enum AntiQuishingLevel {
+  ANTI_QUISHING_LEVEL_UNSPECIFIED = 0;
+  ANTI_QUISHING_LEVEL_VERIFIED_MERCHANT = 1;
+  ANTI_QUISHING_LEVEL_KNOWN_RECIPIENT = 2;
+  ANTI_QUISHING_LEVEL_NEW_RECIPIENT_REVIEW = 3;
+  ANTI_QUISHING_LEVEL_QUISHING_SUSPECT_MISMATCH = 4;
+}
+
+message DecryptedQrCobro {
+  string id_qr = 1;
+  string cod_moneda = 2;
+  int64 importe_minor = 3;
+  string glosa = 4;
+  string cod_eif = 5;
+  string cuenta_destino_masked = 6;
+  string titular_destino = 7;
+  string ci_destinatario = 8;
+  string fecha_vencimiento = 9;
+  bool uso_unico = 10;
+}
+
+message VaultQrItemMsg {
+  string id = 1;
+  string raw_qr_sha256 = 2;
+  QrPayloadKind qr_kind = 3;
+  VaultQrState state = 4;
+  AntiQuishingLevel anti_quish_level = 5;
+  string anti_quish_reason = 6;
+  DecryptedQrCobro cobro = 7;
+  string source_hint = 8;
+  string user_note = 9;
+  int64 ats_after_minor = 10;
+  bool ats_reliable = 11;
+}
+
+message ClassifySharedPayloadRequest {
+  string raw_text = 1;
+  string source_app_hint = 2;
+  int32 detected_qr_count = 3;
+}
+
+message ClassifySharedPayloadResponse {
+  QrPayloadKind qr_kind = 1;
+  string normalized_sha256 = 2;
+  bool payable_candidate = 3;
+  string rejection_code = 4;
+}
+
+message ResolveQrViaProviderRequest {
+  string vault_item_id = 1;
+  string hash_qr = 2;
+  string expected_merchant_hint = 3;
+}
+
+message ResolveQrViaProviderResponse {
+  VaultQrItemMsg item = 1;
+}
+
+message SaveQrToVaultRequest {
+  string raw_payload = 1;
+  string source_app_hint = 2;
+  string expected_merchant_hint = 3;
+  string user_note = 4;
+}
+
+message SaveQrToVaultResponse {
+  VaultQrItemMsg item = 1;
+}
+
+message ListVaultQrsRequest {
+  VaultQrState state_filter = 1;
+}
+
+message ListVaultQrsResponse {
+  repeated VaultQrItemMsg items = 1;
+  int64 total_committed_bob_minor = 2;
+}
+
+message TransitionVaultQrStateRequest {
+  string vault_item_id = 1;
+  VaultQrState target_state = 2;
+}
+
+message TransitionVaultQrStateResponse {
+  VaultQrItemMsg item = 1;
+}
+
+message ReconcilePendingQrStatusRequest {
+  string vault_item_id = 1;
+}
+
+message ReconcilePendingQrStatusResponse {
+  VaultQrItemMsg item = 1;
+  string rail_stage = 2;
+}
+
+message DeleteVaultQrRequest {
+  string vault_item_id = 1;
+}
+
+message DeleteVaultQrResponse {
+  bool deleted = 1;
+}
+
+message PrepareCleanReshareRequest {
+  string vault_item_id = 1;
+}
+
+message PrepareCleanReshareResponse {
+  string ephemeral_share_token = 1;
+  int64 expires_in_seconds = 2;
+}
+
+// 1. UniversalQrAndVaultService (8 RPCs <= 8 Envoy limit)
+service UniversalQrAndVaultService {
+  rpc ClassifySharedPayload(ClassifySharedPayloadRequest) returns (ClassifySharedPayloadResponse);
+  rpc ResolveQrViaProvider(ResolveQrViaProviderRequest) returns (ResolveQrViaProviderResponse);
+  rpc SaveQrToVault(SaveQrToVaultRequest) returns (SaveQrToVaultResponse);
+  rpc ListVaultQrs(ListVaultQrsRequest) returns (ListVaultQrsResponse);
+  rpc TransitionVaultQrState(TransitionVaultQrStateRequest) returns (TransitionVaultQrStateResponse);
+  rpc ReconcilePendingQrStatus(ReconcilePendingQrStatusRequest) returns (ReconcilePendingQrStatusResponse);
+  rpc DeleteVaultQr(DeleteVaultQrRequest) returns (DeleteVaultQrResponse);
+  rpc PrepareCleanReshare(PrepareCleanReshareRequest) returns (PrepareCleanReshareResponse);
+}
+
+// 2. SiatAndRcIvaOrganizerService (5 RPCs <= 8 Envoy limit)
+message ImportSiatRequest {
+  string raw_qr_or_xml = 1;
+  int64 declared_total_minor = 2;
+  string issued_date_iso = 3;
+  string doc_kind = 4;
+}
+
+message SiatInvoiceMsg {
+  string id = 1;
+  string nit_emisor = 2;
+  string cuf = 3;
+  string numero_factura = 4;
+  int64 total_minor = 5;
+  int64 credit_13_minor = 6;
+  string fiscal_state = 7;
+  string linked_planner_tx_id = 8;
+}
+
+message ListSiatInvoicesRequest {}
+
+message RcIvaMonthlySummaryResponse {
+  repeated SiatInvoiceMsg invoices = 1;
+  int64 valid_120d_credit_13_minor = 2;
+  int32 deduplicated_count = 3;
+  int32 linked_without_double_count = 4;
+}
+
+message LinkInvoiceFlexibleRequest {
+  string invoice_id = 1;
+  string planner_tx_id = 2;
+  int64 allocated_minor = 3;
+  string link_kind = 4;
+}
+
+message ExportRcIvaBackupRequest {
+  string period_ym = 1;
+}
+
+message ExportRcIvaBackupResponse {
+  string csv_payload = 1;
+  int32 invoice_count = 2;
+}
+
+service SiatAndRcIvaOrganizerService {
+  rpc ImportSiatQrOrDocument(ImportSiatRequest) returns (SiatInvoiceMsg);
+  rpc LinkInvoiceToLedgerFlexible(LinkInvoiceFlexibleRequest) returns (SiatInvoiceMsg);
+  rpc ListSiatInvoices(ListSiatInvoicesRequest) returns (RcIvaMonthlySummaryResponse);
+  rpc GetRcIvaF110MonthlySummary(ListSiatInvoicesRequest) returns (RcIvaMonthlySummaryResponse);
+  rpc ExportRcIvaF110BackupZip(ExportRcIvaBackupRequest) returns (ExportRcIvaBackupResponse);
+}
+
+// 3. HardwareAuthAndGroupConciliationService (8 RPCs <= 8 Envoy limit)
+message RegisterHardwareKeyRequest {
+  string key_id = 1;
+  string platform = 2;
+  string public_key_spki_b64 = 3;
+  bool hardware_attested = 4;
+}
+
+message RegisterHardwareKeyResponse {
+  string key_id = 1;
+  bool step_up_cooling_active = 2;
+}
+
+message CreateChallengeRequest {
+  string vault_item_id = 1;
+  string device_key_id = 2;
+  string order_ref = 3;
+}
+
+message DynamicLinkingChallengeResponse {
+  string challenge_id = 1;
+  string canonical_json_to_sign = 2;
+  string digest_sha256_hex = 3;
+  string server_nonce = 4;
+  int64 expires_at_epoch_ms = 5;
+  DecryptedQrCobro deterministic_native_view = 6;
+}
+
+message AuthorizeAndPayRequest {
+  string challenge_id = 1;
+  string device_key_id = 2;
+  string signature_der_b64 = 3;
+  bool step_up_confirmed = 4;
+}
+
+message AuthorizeAndPayResponse {
+  VaultQrItemMsg updated_item = 1;
+  string cod_trans_comercio = 2;
+  string rail_stage = 3;
+}
+
+message DirectExpenseSplitRequest {
+  string kind = 1;
+  string beneficiary_merchant_id = 2;
+  string period_key = 3;
+  repeated string opaque_unit_codes = 4;
+  int64 unit_amount_minor = 5;
+}
+
+message DirectExpenseSplitResponse {
+  string collection_id = 1;
+  int32 unit_count = 2;
+}
+
+message PasanakuNoteRequest {
+  string group_alias = 1;
+  string schedule_note = 2;
+}
+
+message PasanakuNoteResponse {
+  string notebook_id = 1;
+  string non_custodial_notice = 2;
+}
+
+message ToggleMerchantViewRequest {
+  string planner_tx_id = 1;
+  string view_scope = 2;
+}
+
+message ToggleMerchantViewResponse {
+  bool updated = 1;
+}
+
+message FreezeAuthRequest {
+  bool freeze = 1;
+}
+
+message FreezeAuthResponse {
+  bool frozen = 1;
+}
+
+service HardwareAuthAndGroupConciliationService {
+  rpc RegisterHardwareSigningKey(RegisterHardwareKeyRequest) returns (RegisterHardwareKeyResponse);
+  rpc CreateDynamicLinkingChallenge(CreateChallengeRequest) returns (DynamicLinkingChallengeResponse);
+  rpc AuthorizeAndPayResolvedQr(AuthorizeAndPayRequest) returns (AuthorizeAndPayResponse);
+  rpc CreateDirectBeneficiaryExpenseSplit(DirectExpenseSplitRequest) returns (DirectExpenseSplitResponse);
+  rpc GetExpenseSplitStatus(DirectExpenseSplitRequest) returns (DirectExpenseSplitResponse);
+  rpc RecordPasanakuCalendarNote(PasanakuNoteRequest) returns (PasanakuNoteResponse);
+  rpc ToggleMerchantAnalyticalView(ToggleMerchantViewRequest) returns (ToggleMerchantViewResponse);
+  rpc FreezeFastAuthorizations(FreezeAuthRequest) returns (FreezeAuthResponse);
+}
+
+// 4. BoliviaComparatorAndAssistedCartService (7 RPCs <= 8 Envoy limit)
+message CatalogQueryRequest {
+  string query = 1;
+  string city = 2;
+}
+
+message CatalogQueryResponse {
+  string results_json = 1;
+}
+
+service BoliviaComparatorAndAssistedCartService {
+  rpc SearchPersonalCareCatalog(CatalogQueryRequest) returns (CatalogQueryResponse);
+  rpc CompareSkuDeliveredAndInstallments(CatalogQueryRequest) returns (CatalogQueryResponse);
+  rpc ComparePublicTelcoPlans(CatalogQueryRequest) returns (CatalogQueryResponse);
+  rpc SimulateElectricityBlockTariff(CatalogQueryRequest) returns (CatalogQueryResponse);
+  rpc GetInformativeCardBenefitsRadar(CatalogQueryRequest) returns (CatalogQueryResponse);
+  rpc BuildEditableMerchantCart(CatalogQueryRequest) returns (CatalogQueryResponse);
+  rpc RequestPartnerMerchantQr(CatalogQueryRequest) returns (CatalogQueryResponse);
+}
+
+// 5. BoliviaAssistantAndGovernanceService (6 RPCs <= 8 Envoy limit)
+message AssistantTurnRequest {
+  string prompt = 1;
+  bool ai_enabled = 2;
+}
+
+message AssistantTurnResponse {
+  string reply_markdown = 1;
+  string autonomy_tier = 2;
+  bool deterministic_fallback_used = 3;
+}
+
+message EmptyGovernanceRequest {}
+message GovernanceStatusResponse {
+  string status_json = 1;
+}
+
+service BoliviaAssistantAndGovernanceService {
+  rpc HandleScopedAssistantTurn(AssistantTurnRequest) returns (AssistantTurnResponse);
+  rpc IngestSharedReceiptOcr(AssistantTurnRequest) returns (GovernanceStatusResponse);
+  rpc UpdateGranularBoliviaConsents(AssistantTurnRequest) returns (GovernanceStatusResponse);
+  rpc ManageVerifiedMerchantRegistry4Eyes(AssistantTurnRequest) returns (GovernanceStatusResponse);
+  rpc GetSupportPaymentEvidenceView(EmptyGovernanceRequest) returns (GovernanceStatusResponse);
+  rpc ResetSandboxDemoState(EmptyGovernanceRequest) returns (GovernanceStatusResponse);
+}
