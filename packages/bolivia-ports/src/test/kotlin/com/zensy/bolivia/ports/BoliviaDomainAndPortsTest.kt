@@ -478,5 +478,69 @@ class BoliviaDomainAndPortsTest {
           ) = invDef
         }
     dummySiat.parseAndComputeCredit13(uid, "raw", 100L, "2026-11-26", "2026-11-26") shouldBe invDef
+
+    // Ola Cierre-2: Cover KB-06, KB-08..KB-12 + Diaspora (REQ-B35) + MobileTopUp (REQ-B38) DTOs
+    val catItem =
+        CommerceCatalogItemDto(
+            "chavez",
+            "CH-DERM-01",
+            "7770002000109",
+            "Gel Limpiador",
+            7_400L,
+            10,
+            ProductSafetyCategory.PERSONAL_CARE)
+    assertBothRoundtrips(catItem)
+    catItem.copy(stockAvailable = 5).stockAvailable shouldBe 5
+
+    val snapDto = PlannerSingleCountSnapshotDto(60_500L, 15_000L, 18_500L, 166_350L, true)
+    assertBothRoundtrips(snapDto)
+    snapDto.copy(atsReliable = false).atsReliable shouldBe false
+
+    val ocrRes =
+        ReceiptOcrExtractionResult(
+            accepted = true,
+            confidenceBps = 9_200,
+            docKind = "UTILITY_HOME_OCR_RND",
+            nitEmisor = "1028113024",
+            numeroDocumentoRef = "8810",
+            amountMinor = 18_400L,
+            issuedDateIso = "2026-11-26",
+        )
+    assertBothRoundtrips(ocrRes)
+    ocrRes.copy(accepted = false, abstainedReasonCode = "LOW").accepted shouldBe false
+
+    val routedGen =
+        RoutedAssistantGeneration(
+            "Respuesta",
+            "tri-router:gemma-4",
+            "vault_list_qrs",
+            "A0",
+            false,
+        )
+    assertBothRoundtrips(routedGen)
+    routedGen.copy(usedDeterministicFallback = true).usedDeterministicFallback shouldBe true
+
+    val diasp =
+        DiasporaBillSettlementReceipt(
+            "QT-1",
+            "u_ext",
+            "Madre SCZ",
+            BillerEcosystem.SINTESIS_PAGOSNET,
+            "CRE",
+            "****4B",
+            35_000L,
+            69_600L,
+            99L,
+            5_128L,
+            "R-EXT-1",
+            "R-BOL-1",
+        )
+    assertBothRoundtrips(diasp)
+    diasp.copy(senderFeeUsdMinor = 120L).senderFeeUsdMinor shouldBe 120L
+
+    val topUp =
+        MobileTopUpExecutionDto("TOP-1", "ENTEL", "+591 ****2345", 3_000L, "ACREDITADO_B2B", 390L)
+    assertBothRoundtrips(topUp)
+    topUp.copy(packageBobMinor = 5_000L).packageBobMinor shouldBe 5_000L
   }
 }

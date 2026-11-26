@@ -13,6 +13,7 @@ dependencies {
   api(project(":packages:adapters-tesabiz-synthetic"))
 
   implementation("io.grpc:grpc-netty-shaded:1.69.1")
+  implementation("io.grpc:grpc-inprocess:1.69.1")
   implementation("io.grpc:grpc-services:1.69.1")
   implementation("io.insert-koin:koin-core:3.5.6")
   implementation("org.liquibase:liquibase-core:4.25.1")

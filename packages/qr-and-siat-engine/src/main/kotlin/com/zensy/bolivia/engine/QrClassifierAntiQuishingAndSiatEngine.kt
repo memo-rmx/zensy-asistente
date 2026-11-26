@@ -227,7 +227,10 @@ class DeterministicQrClassifier : QrPayloadClassifierPort {
       val nit = params["nit"]?.trim().orEmpty()
       val cuf = params["cuf"]?.trim().orEmpty()
       val numero = params["numero"]?.trim().orEmpty()
-      if (nit.isEmpty() || !nit.all { it.isDigit() } || cuf.length < 16 || numero.isEmpty()) {
+      val validNit = Regex("^\\d{4,16}$").matches(nit)
+      val validCuf = Regex("^[A-Za-z0-9]{16,128}$").matches(cuf)
+      val validNumero = Regex("^\\d{1,16}$").matches(numero)
+      if (!validNit || !validCuf || !validNumero) {
         null
       } else {
         SiatQrUrlMetadata(
@@ -481,12 +484,21 @@ class SiatF110OrganizerEngine(
           }
           QrKind.SFC_LEGACY_PIPE -> {
             val parts = rawQrOrPipe.trim().split("|")
+            val pNit = parts[0].trim()
+            val pNro = parts[1].trim()
+            val pAut = parts[2].trim()
+            require(
+                Regex("^\\d{4,16}$").matches(pNit) &&
+                    Regex("^\\d{1,16}$").matches(pNro) &&
+                    Regex("^\\d{4,24}$").matches(pAut)) {
+                  "INVALID_SFC_PIPE_IDENTIFIERS"
+                }
             val pipeDate = parsePipeDateOrFallback(parts[3], issuedDateIso)
             val pipeTotal = parseBoundedDecimalToMinor(parts[4])
             val pipeBase = parseBoundedDecimalToMinor(parts[5])
             require(pipeBase <= pipeTotal) { "SFC base amount cannot exceed total invoice amount" }
-            val syntheticCuf = "SFC-${parts[0]}-${parts[2]}-${parts[1]}"
-            Sext(parts[0], syntheticCuf, parts[1], pipeDate, pipeBase, pipeTotal)
+            val syntheticCuf = "SFC-$pNit-$pAut-$pNro"
+            Sext(pNit, syntheticCuf, pNro, pipeDate, pipeBase, pipeTotal)
           }
           else -> {
             throw IllegalArgumentException("NOT_A_SIAT_DOCUMENT")

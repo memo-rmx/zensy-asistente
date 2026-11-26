@@ -171,4 +171,78 @@ describe("ShareQrBoliviaWorkspace (QWB-1 + QWB-2 + QWB-3)", () => {
     }
     unmount();
   });
+
+  it("verifies Ola Cierre-1..4: Offline QR Image Decode + Multi-QR block, Chávez Instaleap Cart + Regen, ZIP F-110, OCR, Diaspora USD->BOB, TopUp, Voice Draft & Regulatory Gate", async () => {
+    (globalThis as unknown as { __ZENSY_ALLOW_TEST_SVG_QR__?: boolean }).__ZENSY_ALLOW_TEST_SVG_QR__ = true;
+    render(<ShareQrBoliviaWorkspace />);
+
+    // 1. Offline SVG QR upload (`REQ-B03`) + Multi-QR ambiguity rejection (`REQ-B04`)
+    const uploadInput = screen.getByTestId("bolivia-qr-image-upload");
+    const multiQrSvg = new File(
+      [
+        `<svg xmlns="http://www.w3.org/2000/svg" data-zensy-qr="BCB1:ENC:QR_ONE_1111111111" data-zensy-qr-alt="ignore"><g data-zensy-qr="BCB1:ENC:QR_TWO_2222222222"/></svg>`
+      ],
+      "multi.svg",
+      { type: "image/svg+xml" }
+    );
+    fireEvent.change(uploadInput, { target: { files: [multiQrSvg] } });
+    await waitFor(() => {
+      expect(screen.getByTestId("bolivia-status-banner")).toHaveTextContent("REQ-B04");
+    });
+
+    const singleQrSvg = new File(
+      [
+        `<svg xmlns="http://www.w3.org/2000/svg" data-zensy-qr="BCB1:ENC:50700CIDRE99_CRE_TIMEOUT_TEST_21400"></svg>`
+      ],
+      "cre_qr.svg",
+      { type: "image/svg+xml" }
+    );
+    fireEvent.change(uploadInput, { target: { files: [singleQrSvg] } });
+    await waitFor(() => {
+      expect(screen.getByTestId("bolivia-status-banner")).toHaveTextContent("COOP RURAL DE ELECTRIFICACION CRE");
+    });
+
+    // Clean reshare token (`REQ-B12`)
+    fireEvent.click(screen.getByTestId("bolivia-reshare-btn-vqr_farmacorp_02"));
+    expect(screen.getByTestId("bolivia-status-banner")).toHaveTextContent("TTL 180s");
+
+    // 2. SIAT ZIP F-110 (`REQ-B18`) + Safe Receipt OCR (`KB-10`)
+    fireEvent.click(screen.getByTestId("bolivia-tab-siat"));
+    fireEvent.click(screen.getByTestId("bolivia-siat-zip-btn"));
+    expect(screen.getByTestId("bolivia-siat-csv-preview")).toHaveTextContent("ZIP F-110 v4");
+    fireEvent.click(screen.getByTestId("bolivia-ocr-ingest-btn"));
+    expect(screen.getByTestId("bolivia-status-banner")).toHaveTextContent("KB-10");
+
+    // 3. Diaspora USD -> BOB (`JB-04` / `REQ-B35`) & Mobile Top-Up (`REQ-B38`)
+    fireEvent.click(screen.getByTestId("bolivia-tab-groups"));
+    fireEvent.click(screen.getByTestId("bolivia-diaspora-pay-btn"));
+    expect(screen.getByTestId("bolivia-diaspora-result")).toHaveTextContent("JB-04");
+    fireEvent.click(screen.getByTestId("bolivia-topup-btn"));
+    expect(screen.getByTestId("bolivia-status-banner")).toHaveTextContent("REQ-B38");
+
+    // 4. Gremial external QR slip OCR (`REQ-B34`)
+    fireEvent.click(screen.getByTestId("bolivia-tab-gremial"));
+    fireEvent.click(screen.getByTestId("bolivia-gremial-ocr-slip-btn"));
+    expect(screen.getByTestId("bolivia-status-banner")).toHaveTextContent("REQ-B34");
+
+    // 5. Farmacias Chávez Instaleap Cart (`REQ-B53`) + Expiry Regenerate (`REQ-B52`)
+    fireEvent.click(screen.getByTestId("bolivia-tab-cart"));
+    fireEvent.change(screen.getByTestId("bolivia-cart-merchant-select"), {
+      target: { value: "chavez" }
+    });
+    fireEvent.click(screen.getByTestId("bolivia-cart-generate-qr-btn"));
+    expect(screen.getByTestId("bolivia-status-banner")).toHaveTextContent("FARMACIAS CHAVEZ S.A.");
+    const regenBtn = screen
+      .getAllByText("Regenerar Orden QR (REQ-B52)")[0];
+    expect(regenBtn).toBeDefined();
+    fireEvent.click(regenBtn!);
+    expect(screen.getByTestId("bolivia-status-banner")).toHaveTextContent("REQ-B52");
+
+    // 6. Voice Expense Draft (`REQ-B58`) + Regulatory Gate (`REQ-B71..B74`)
+    fireEvent.click(screen.getByTestId("bolivia-tab-assistant"));
+    fireEvent.click(screen.getByTestId("bolivia-voice-draft-btn"));
+    expect(screen.getByTestId("bolivia-status-banner")).toHaveTextContent("REQ-B58");
+    fireEvent.click(screen.getByTestId("bolivia-tab-mlops"));
+    expect(screen.getByTestId("bolivia-regulatory-gate-card")).toHaveTextContent("REQ-B71..B74");
+  });
 });

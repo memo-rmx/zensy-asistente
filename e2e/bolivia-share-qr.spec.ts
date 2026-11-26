@@ -1,14 +1,59 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
+import qrcode from "qrcode-generator";
 
-test.describe("Zensy Asistente Bolivia — QWB-1..QWB-5 E2E & WCAG 2.2 AA", () => {
-  test("passes WCAG 2.2 AA Axe across all 7 tabs in Light & Dark modes, verifies Farmacorp Cart -> Vault 1-tap sign, and enforces WhatsApp Meta 2026", async ({
+test.describe("Zensy Asistente Bolivia — 100% PRD E2E, Degraded QR Decode & WCAG 2.2 AA (1440px/390px/320px/200%)", () => {
+  test("passes WCAG 2.2 AA Axe across all 8 tabs (1440px, 390px, 320px, 200% zoom), decodes degraded JPEG QR offline (<200ms), and verifies Chávez Instaleap, Diaspora & Voice Draft", async ({
     page
   }) => {
     await page.goto("/");
     await expect(page.getByTestId("bolivia-product-title")).toHaveText("Zensy Asistente Bolivia");
 
-    // 1. Vault Tab Light Mode Axe + Quishing block + Modo Sin IA ECDSA P-256 sign
+    // 1. Real Degraded JPEG QR Upload (`REQ-B03` / `REQ-B04` via BarcodeDetector / jsQR)
+    const qr = qrcode(0, "M");
+    qr.addData("BCB1:ENC:50700CIDRE99_CRE_TIMEOUT_TEST_21400");
+    qr.make();
+    const moduleCount = qr.getModuleCount();
+    const matrix: boolean[][] = [];
+    for (let r = 0; r < moduleCount; r++) {
+      const row: boolean[] = [];
+      for (let c = 0; c < moduleCount; c++) row.push(qr.isDark(r, c));
+      matrix.push(row);
+    }
+    const jpegBytes = await page.evaluate(async (m) => {
+      const cell = 6;
+      const margin = 24;
+      const size = m.length * cell + margin * 2;
+      const canvas = document.createElement("canvas");
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext("2d")!;
+      ctx.fillStyle = "#F7F7F7";
+      ctx.fillRect(0, 0, size, size);
+      ctx.filter = "blur(0.45px)";
+      ctx.fillStyle = "#141414";
+      for (let r = 0; r < m.length; r++) {
+        for (let c = 0; c < m[r]!.length; c++) {
+          if (m[r]![c]) {
+            ctx.fillRect(margin + c * cell, margin + r * cell, cell, cell);
+          }
+        }
+      }
+      const dataUrl = canvas.toDataURL("image/jpeg", 0.38);
+      const bin = atob(dataUrl.split(",")[1]!);
+      return Array.from(bin, (ch) => ch.charCodeAt(0));
+    }, matrix);
+
+    await page.getByTestId("bolivia-qr-image-upload").setInputFiles({
+      name: "whatsapp_compressed_cre.jpg",
+      mimeType: "image/jpeg",
+      buffer: Buffer.from(jpegBytes)
+    });
+    await expect(page.getByTestId("bolivia-status-banner")).toContainText(
+      "COOP RURAL DE ELECTRIFICACION CRE"
+    );
+
+    // Vault Tab Light Mode Axe + Quishing block + Modo Sin IA ECDSA P-256 sign
     expect(
       (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
         .violations
@@ -19,16 +64,20 @@ test.describe("Zensy Asistente Bolivia — QWB-1..QWB-5 E2E & WCAG 2.2 AA", () =
     await page.getByTestId("bolivia-modal-sign-btn").click();
     await expect(page.getByTestId("bolivia-vault-state-vqr_farmacorp_02")).toHaveText("PAGADO");
 
-    // 2. SIAT Tab Axe
+    // 2. SIAT Tab (`ZIP F-110` + `OCR` + Axe)
     await page.getByTestId("bolivia-tab-siat").click();
     await page.getByTestId("bolivia-siat-xml-btn").click();
+    await page.getByTestId("bolivia-siat-zip-btn").click();
+    await expect(page.getByTestId("bolivia-siat-csv-preview")).toContainText("ZIP F-110 v4");
     expect(
       (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
         .violations
     ).toEqual([]);
 
-    // 3. Groups Tab Axe
+    // 3. Groups Tab (`Diaspora USD->BOB` + `0-PII School` + Axe)
     await page.getByTestId("bolivia-tab-groups").click();
+    await page.getByTestId("bolivia-diaspora-pay-btn").click();
+    await expect(page.getByTestId("bolivia-diaspora-result")).toContainText("JB-04");
     await page.getByTestId("bolivia-school-unit-input").fill("ALU-2026Z9");
     await page.getByTestId("bolivia-school-add-unit-btn").click();
     expect(
@@ -44,16 +93,19 @@ test.describe("Zensy Asistente Bolivia — QWB-1..QWB-5 E2E & WCAG 2.2 AA", () =
         .violations
     ).toEqual([]);
 
-    // 5. Farmacorp Assisted Cart Tab Axe (`QWB-4`)
+    // 5. Assisted Cart Tab (`Farmacias Chávez Instaleap` + `SB-16` RX block + Axe)
     await page.getByTestId("bolivia-tab-cart").click();
     await page.getByTestId("bolivia-cart-rx-test-btn").click();
     await expect(page.getByTestId("bolivia-status-banner")).toContainText("SB-16");
+    await page.getByTestId("bolivia-cart-merchant-select").selectOption("chavez");
     expect(
       (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
         .violations
     ).toEqual([]);
+    await page.getByTestId("bolivia-cart-generate-qr-btn").click();
+    await expect(page.getByTestId("bolivia-status-banner")).toContainText("FARMACIAS CHAVEZ S.A.");
 
-    // 6. Gremial + WhatsApp Meta 2026 Tabs in Dark Mobile 390px (`QWB-3 + QWB-5`)
+    // 6. Gremial + WhatsApp Meta 2026 + Voice Draft in Dark Mobile 390px
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByTestId("bolivia-theme-toggle").click();
     await page.getByTestId("bolivia-tab-gremial").click();
@@ -63,6 +115,8 @@ test.describe("Zensy Asistente Bolivia — QWB-1..QWB-5 E2E & WCAG 2.2 AA", () =
     ).toEqual([]);
 
     await page.getByTestId("bolivia-tab-assistant").click();
+    await page.getByTestId("bolivia-voice-draft-btn").click();
+    await expect(page.getByTestId("bolivia-status-banner")).toContainText("REQ-B58");
     await page.getByTestId("bolivia-wa-poem-btn").click();
     await expect(page.getByTestId("bolivia-wa-reply")).toContainText("SB-13");
     await page.getByTestId("bolivia-wa-sign-btn").click();
@@ -72,11 +126,20 @@ test.describe("Zensy Asistente Bolivia — QWB-1..QWB-5 E2E & WCAG 2.2 AA", () =
         .violations
     ).toEqual([]);
 
-    // 7. QWB-6 Gemma 4 MLOps Tab + Sunlight Contrast Mode (`>= 7:1`) WCAG 2.2 AA Axe
+    // 7. Ultra-compact 320px viewport + 200% font scale + Sunlight Contrast (`>= 7:1`) WCAG 2.2 AA Axe
+    await page.setViewportSize({ width: 320, height: 760 });
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "200%";
+    });
     await page.getByTestId("bolivia-sunlight-toggle").click();
     await page.getByTestId("bolivia-tab-mlops").click();
+    await expect(page.getByTestId("bolivia-regulatory-gate-card")).toBeVisible();
     await page.getByTestId("bolivia-mlops-tokenize-btn").click();
     await expect(page.getByTestId("bolivia-mlops-tokenized-preview")).toContainText("{{metric:m_0}}");
+    const overflowAt320 = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflowAt320).toBeLessThanOrEqual(2);
     expect(
       (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
         .violations

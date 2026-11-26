@@ -1,0 +1,806 @@
+package com.zensy.bolivia.service
+
+import com.zensy.bolivia.engine.Sha256Hex
+import com.zensy.bolivia.engine.UntrustedTextSanitizer
+import com.zensy.bolivia.mlops.SovereignGemma4DistillationAndEvalFactory
+import com.zensy.bolivia.ports.AssistedWebToQrPort
+import com.zensy.bolivia.ports.BillerEcosystem
+import com.zensy.bolivia.ports.BoliviaCityCode
+import com.zensy.bolivia.ports.CommerceCatalogItemDto
+import com.zensy.bolivia.ports.CommerceCatalogPort
+import com.zensy.bolivia.ports.CurrencyCode
+import com.zensy.bolivia.ports.DiasporaBillSettlementReceipt
+import com.zensy.bolivia.ports.DiasporaQuoteAndBillPort
+import com.zensy.bolivia.ports.MobileTopUpB2BPort
+import com.zensy.bolivia.ports.MobileTopUpExecutionDto
+import com.zensy.bolivia.ports.PartnerCartQrOrder
+import com.zensy.bolivia.ports.ProductSafetyCategory
+import com.zensy.bolivia.ports.ProviderDecryptedQrCobro
+import com.zensy.bolivia.ports.ReceiptAndInvoiceOcrPort
+import com.zensy.bolivia.ports.ReceiptOcrExtractionResult
+import com.zensy.bolivia.ports.RoutedAssistantGeneration
+import com.zensy.bolivia.ports.SiatInvoiceRecord
+import com.zensy.bolivia.ports.SovereignLlmRouterPort
+import com.zensy.bolivia.ports.UserId
+import java.io.ByteArrayOutputStream
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.nio.charset.StandardCharsets
+import java.security.SecureRandom
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneOffset
+import java.util.Base64
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+// ============================================================================
+// PRD §5.2 & KB-12: 24 Typed Agent Tools (16 A0 + 7 A1 + 1 A2-Gated) + ResilientTriRouter
+// ============================================================================
+
+@Serializable
+enum class AgentAutonomyTier {
+  A0,
+  A1,
+  A2_GATED,
+}
+
+@Serializable
+data class AgentToolDescriptor(
+    val toolName: String,
+    val tier: AgentAutonomyTier,
+    val descriptionEs: String,
+)
+
+object BoliviaAgentToolRegistry {
+  val ALL_24_TOOLS: List<AgentToolDescriptor> =
+      listOf(
+          // 16 READ_ONLY (A0) tools
+          AgentToolDescriptor(
+              "vault_list_qrs", AgentAutonomyTier.A0, "Consulta QRs en Bóveda por estado"),
+          AgentToolDescriptor(
+              "vault_in_process_status",
+              AgentAutonomyTier.A0,
+              "Consulta estado EN_PROCESO vs PAGADO"),
+          AgentToolDescriptor(
+              "vault_anti_quish_summary",
+              AgentAutonomyTier.A0,
+              "Resumen alertas Anti-Quishing ASFI"),
+          AgentToolDescriptor(
+              "budget_single_count_ats",
+              AgentAutonomyTier.A0,
+              "Disponible después de compromisos sin doble conteo"),
+          AgentToolDescriptor(
+              "siat_f110_monthly_summary",
+              AgentAutonomyTier.A0,
+              "Resumen mensual RC-IVA 13% F-110 v4"),
+          AgentToolDescriptor(
+              "siat_check_120d_validity",
+              AgentAutonomyTier.A0,
+              "Vigencia de 120 días y duplicados CUF"),
+          AgentToolDescriptor(
+              "biller_debt_lookup",
+              AgentAutonomyTier.A0,
+              "Consulta deuda o recordatorio RUAT/SOAT"),
+          AgentToolDescriptor(
+              "expensa_split_status",
+              AgentAutonomyTier.A0,
+              "Estado conciliado directo de expensas/colegios"),
+          AgentToolDescriptor(
+              "gremial_single_ledger_close",
+              AgentAutonomyTier.A0,
+              "Cierre diario Comerciante vs Hogar en 1 ledger"),
+          AgentToolDescriptor(
+              "comparator_sku_tea",
+              AgentAutonomyTier.A0,
+              "Desenmascarador matemático TEA cuotas vs contado"),
+          AgentToolDescriptor(
+              "comparator_telco_plans", AgentAutonomyTier.A0, "Comparador planes telco vigentes"),
+          AgentToolDescriptor(
+              "comparator_kwh_dignidad",
+              AgentAutonomyTier.A0,
+              "Simulador bloques eléctricos kWh y Tarifa Dignidad"),
+          AgentToolDescriptor(
+              "comparator_city_delivery",
+              AgentAutonomyTier.A0,
+              "Comparador cargos delivery por ciudad"),
+          AgentToolDescriptor(
+              "comparator_card_radar",
+              AgentAutonomyTier.A0,
+              "Radar informativo tarjetas bancarias ASFI"),
+          AgentToolDescriptor(
+              "diaspora_fx_quote_preview",
+              AgentAutonomyTier.A0,
+              "Cotización USD->BOB para servicios familiares"),
+          AgentToolDescriptor(
+              "merchant_4eyes_lookup",
+              AgentAutonomyTier.A0,
+              "Verificación registro comercios 4-ojos"),
+          // 7 PROPOSE_EDITABLE_DRAFT (A1) tools
+          AgentToolDescriptor(
+              "draft_vault_commitment",
+              AgentAutonomyTier.A1,
+              "Borrador de compromiso en Bóveda QR"),
+          AgentToolDescriptor(
+              "draft_siat_flexible_link",
+              AgentAutonomyTier.A1,
+              "Pre-enlace flexible factura SIAT a movimiento"),
+          AgentToolDescriptor(
+              "draft_condo_expensa_split",
+              AgentAutonomyTier.A1,
+              "Borrador expensa directa sin custodia"),
+          AgentToolDescriptor(
+              "draft_school_opaque_split",
+              AgentAutonomyTier.A1,
+              "Borrador cuota escolar opaca ALU-* 0 PII"),
+          AgentToolDescriptor(
+              "draft_farmacorp_personal_care_cart",
+              AgentAutonomyTier.A1,
+              "Carrito editable cuidado personal Farmacorp"),
+          AgentToolDescriptor(
+              "draft_chavez_payment_link_cart",
+              AgentAutonomyTier.A1,
+              "Carrito editable cuidado personal Chávez"),
+          AgentToolDescriptor(
+              "draft_voice_expense_note",
+              AgentAutonomyTier.A1,
+              "Borrador editable desde nota de voz breve"),
+          // 1 REQUEST_NATIVE_DYNAMIC_LINKING_VIEW (A2-Gated) tool
+          AgentToolDescriptor(
+              "request_native_dynamic_linking_view",
+              AgentAutonomyTier.A2_GATED,
+              "Abre vista nativa determinística de firma hardware ECDSA P-256 (0 ejecución por IA)",
+          ),
+      )
+
+  init {
+    check(ALL_24_TOOLS.size == 24) { "EXPECTED_24_TOOLS" }
+    check(ALL_24_TOOLS.count { it.tier == AgentAutonomyTier.A0 } == 16)
+    check(ALL_24_TOOLS.count { it.tier == AgentAutonomyTier.A1 } == 7)
+    check(ALL_24_TOOLS.count { it.tier == AgentAutonomyTier.A2_GATED } == 1)
+  }
+
+  fun selectToolForPrompt(prompt: String): AgentToolDescriptor {
+    val p = prompt.lowercase()
+    return when {
+      p.contains("firmar") || p.contains("pagar qr") || p.contains("autorizar pago") ->
+          ALL_24_TOOLS.first { it.toolName == "request_native_dynamic_linking_view" }
+      p.contains("carrito") && p.contains("chavez") || p.contains("chávez") ->
+          ALL_24_TOOLS.first { it.toolName == "draft_chavez_payment_link_cart" }
+      p.contains("carrito") || p.contains("farmacorp") && p.contains("armar") ->
+          ALL_24_TOOLS.first { it.toolName == "draft_farmacorp_personal_care_cart" }
+      p.contains("voz") || p.contains("anotame") || p.contains("anótame") ->
+          ALL_24_TOOLS.first { it.toolName == "draft_voice_expense_note" }
+      p.contains("quish") || p.contains("estafa") || p.contains("sospech") ->
+          ALL_24_TOOLS.first { it.toolName == "vault_anti_quish_summary" }
+      p.contains("110") || p.contains("siat") || p.contains("factura") || p.contains("iva") ->
+          ALL_24_TOOLS.first { it.toolName == "siat_f110_monthly_summary" }
+      p.contains("gremial") || p.contains("negocio") ->
+          ALL_24_TOOLS.first { it.toolName == "gremial_single_ledger_close" }
+      p.contains("expensa") || p.contains("colegio") ->
+          ALL_24_TOOLS.first { it.toolName == "expensa_split_status" }
+      p.contains("tea") || p.contains("cuota") ->
+          ALL_24_TOOLS.first { it.toolName == "comparator_sku_tea" }
+      p.contains("kwh") || p.contains("dignidad") || p.contains("luz") ->
+          ALL_24_TOOLS.first { it.toolName == "comparator_kwh_dignidad" }
+      p.contains("diaspora") || p.contains("diáspora") || p.contains("exterior") ->
+          ALL_24_TOOLS.first { it.toolName == "diaspora_fx_quote_preview" }
+      else -> ALL_24_TOOLS.first { it.toolName == "budget_single_count_ats" }
+    }
+  }
+}
+
+/**
+ * KB-12: Resilient Tri-Router (`Primary Zero-Retention Gateway` <-> `Gemma 4 26B-A4B Shadow` <->
+ * `Deterministic Fallback`), enforcing `NumberCheck` and `CopyLint` on every turn (`REQ-B64..B66`).
+ */
+class ResilientTriRouter(
+    private val evalFactory: SovereignGemma4DistillationAndEvalFactory =
+        SovereignGemma4DistillationAndEvalFactory(),
+    private val customModelCandidateProvider:
+        ((String, AgentToolDescriptor, Map<String, String>) -> String)? =
+        null,
+) : SovereignLlmRouterPort {
+
+  override fun routeScopedTurn(
+      userId: UserId,
+      sanitizedPrompt: String,
+      aiEnabled: Boolean,
+      authoritativeMetrics: Map<String, String>,
+      deterministicSummary: String,
+  ): RoutedAssistantGeneration {
+    val selectedTool = BoliviaAgentToolRegistry.selectToolForPrompt(sanitizedPrompt)
+    if (!aiEnabled) {
+      return RoutedAssistantGeneration(
+          replyMarkdown = "**[Modo Sin IA Activo · 100% Determinista]** $deterministicSummary",
+          modelVersionTag = "deterministic-rules-bo-v1",
+          executedToolName = selectedTool.toolName,
+          autonomyTier = selectedTool.tier.name,
+          usedDeterministicFallback = true,
+      )
+    }
+
+    val gatedNotice =
+        if (selectedTool.tier == AgentAutonomyTier.A2_GATED) {
+          " *(Acción A2-Gated: abre la tarjeta nativa determinística para firmar con tu huella ECDSA P-256; el asistente jamás ejecuta cobros.)*"
+        } else {
+          ""
+        }
+
+    val candidate =
+        customModelCandidateProvider?.invoke(sanitizedPrompt, selectedTool, authoritativeMetrics)
+            ?: "En **Zensy Asistente Bolivia** (`tool:${selectedTool.toolName}`): $deterministicSummary$gatedNotice"
+
+    val numberOk = evalFactory.passesNumberCheck(candidate, authoritativeMetrics.values)
+    val copyOk = BoliviaAiWorkspaceService.passesCopyLint(candidate)
+    return if (numberOk && copyOk) {
+      RoutedAssistantGeneration(
+          replyMarkdown = candidate,
+          modelVersionTag = "tri-router:gemma-4-26b-a4b-it-shadow+verified",
+          executedToolName = selectedTool.toolName,
+          autonomyTier = selectedTool.tier.name,
+          usedDeterministicFallback = false,
+      )
+    } else {
+      RoutedAssistantGeneration(
+          replyMarkdown =
+              "**[Fallback Determinista por Guardrail NumberCheck/CopyLint]** $deterministicSummary",
+          modelVersionTag = "deterministic-guardrail-fallback-v1",
+          executedToolName = selectedTool.toolName,
+          autonomyTier = AgentAutonomyTier.A0.name,
+          usedDeterministicFallback = true,
+      )
+    }
+  }
+}
+
+// ============================================================================
+// KB-10 (`REQ-B14`, `REQ-B34`): Safe-Abstaining Multimodal Receipt & Utility OCR
+// ============================================================================
+
+class SafeAbstainingReceiptOcrEngine : ReceiptAndInvoiceOcrPort {
+  private val seenDigests = ConcurrentHashMap.newKeySet<String>()
+
+  companion object {
+    const val MIN_CONFIDENCE_BPS = 8_500
+    private val NIT_REGEX = Regex("\\bNIT\\s*[:#]?\\s*(\\d{7,13})\\b", RegexOption.IGNORE_CASE)
+    private val REF_REGEX =
+        Regex(
+            "\\b(?:FAC|FACTURA|RECIBO|COMP)\\s*[:#-]?\\s*([A-Za-z0-9\\-]{3,24})\\b",
+            RegexOption.IGNORE_CASE)
+    // Claude P1-6 remediated: anchored lookahead prevents partial capture of `1.234,56` or `85.000`
+    private val AMOUNT_BS_REGEX =
+        Regex("(?:Bs\\.?|BOB)\\s*(\\d{1,6}(?:[.,]\\d{2}))(?![\\d.,])", RegexOption.IGNORE_CASE)
+    private val AMBIGUOUS_THOUSANDS_BS_REGEX =
+        Regex("(?:Bs\\.?|BOB)\\s*\\d{1,3}[.,]\\d{3}(?:[.,]\\d{2})?\\b", RegexOption.IGNORE_CASE)
+    private val DATE_ISO_REGEX = Regex("\\b(20\\d{2}-\\d{2}-\\d{2})\\b")
+  }
+
+  override fun extractStructuredReceipt(
+      userId: UserId,
+      rawOcrTextOrMetadata: String,
+      statedConfidenceBps: Int,
+  ): ReceiptOcrExtractionResult {
+    val clean = UntrustedTextSanitizer.sanitizeForDisplay(rawOcrTextOrMetadata)
+    if (AMBIGUOUS_THOUSANDS_BS_REGEX.containsMatchIn(clean)) {
+      return ReceiptOcrExtractionResult(
+          accepted = false,
+          abstainedReasonCode = "ABSTAINED_THOUSANDS_SEPARATOR_AMBIGUITY",
+          confidenceBps = minOf(statedConfidenceBps, 6_000),
+          docKind = "AMBIGUOUS_RECEIPT",
+      )
+    }
+    val nit = NIT_REGEX.find(clean)?.groupValues?.get(1)
+    val explicitRef = REF_REGEX.find(clean)?.groupValues?.get(1)
+    val explicitDate = DATE_ISO_REGEX.find(clean)?.groupValues?.get(1)
+    val allAmounts = AMOUNT_BS_REGEX.findAll(clean).map { it.groupValues[1] }.toList()
+
+    // Server-computed structural confidence cap (never blindly trusts client-supplied
+    // confidenceBps)
+    var structuralCap = 7_500
+    if (nit != null) structuralCap += 700
+    if (explicitRef != null) structuralCap += 600
+    if (explicitDate != null) structuralCap += 400
+    if (allAmounts.size == 1) structuralCap += 400
+    val effectiveConfidence = minOf(statedConfidenceBps.coerceIn(0, 10_000), structuralCap)
+
+    if (effectiveConfidence < MIN_CONFIDENCE_BPS) {
+      return ReceiptOcrExtractionResult(
+          accepted = false,
+          abstainedReasonCode = "ABSTAINED_LOW_OCR_CONFIDENCE",
+          confidenceBps = effectiveConfidence,
+          docKind = "UNVERIFIED_IMAGE",
+      )
+    }
+    if (nit == null || allAmounts.isEmpty() || explicitRef == null) {
+      return ReceiptOcrExtractionResult(
+          accepted = false,
+          abstainedReasonCode = "ABSTAINED_MISSING_NIT_REF_OR_TOTAL",
+          confidenceBps = effectiveConfidence,
+          docKind = "INCOMPLETE_RECEIPT",
+      )
+    }
+    val distinctAmounts = allAmounts.map { parseMinor(it) }.distinct()
+    if (distinctAmounts.size > 1) {
+      return ReceiptOcrExtractionResult(
+          accepted = false,
+          abstainedReasonCode = "ABSTAINED_AMBIGUOUS_MULTIPLE_TOTALS",
+          confidenceBps = effectiveConfidence,
+          docKind = "AMBIGUOUS_RECEIPT",
+      )
+    }
+    val dateIso = explicitDate ?: "2026-11-26"
+    val amtMinor = distinctAmounts.single()
+    val dedupeKey = Sha256Hex.of("${userId.value}|$nit|$explicitRef|$amtMinor|$dateIso")
+    if (!seenDigests.add(dedupeKey)) {
+      return ReceiptOcrExtractionResult(
+          accepted = false,
+          abstainedReasonCode = "ABSTAINED_DUPLICATE_OCR_RECEIPT",
+          confidenceBps = effectiveConfidence,
+          docKind = "DUPLICATE_RECEIPT_DRAFT",
+      )
+    }
+    val docKind =
+        if (clean.contains("CRE", ignoreCase = true) ||
+            clean.contains("DELAPAZ", ignoreCase = true) ||
+            clean.contains("SAGUAPAC", ignoreCase = true)) {
+          "UTILITY_HOME_OCR_DRAFT_A1"
+        } else {
+          "MERCHANT_EXTERNAL_QR_DRAFT_A1"
+        }
+    return ReceiptOcrExtractionResult(
+        accepted = true,
+        confidenceBps = effectiveConfidence,
+        docKind = docKind,
+        nitEmisor = nit,
+        numeroDocumentoRef = explicitRef,
+        amountMinor = amtMinor,
+        issuedDateIso = dateIso,
+    )
+  }
+
+  private fun parseMinor(raw: String): Long =
+      BigDecimal(raw.replace(",", "."))
+          .multiply(BigDecimal(100))
+          .setScale(0, RoundingMode.HALF_EVEN)
+          .longValueExact()
+}
+
+// ============================================================================
+// REQ-B58: Private Voice Note Expense / Reminder Draft Engine (A1 Editable, 0 Training)
+// ============================================================================
+
+@Serializable
+data class VoiceExpenseDraftResult(
+    val acceptedAsEditableDraft: Boolean,
+    val rejectionCode: String? = null,
+    val draftAmountMinor: Long? = null,
+    val suggestedCategory: String,
+    val sanitizedSummaryEs: String,
+    val autonomyTier: String = "A1",
+    val trainingEligible: Boolean = false,
+)
+
+class PrivateVoiceExpenseDraftEngine {
+  companion object {
+    private val MONEY_MATCH =
+        Regex(
+            "(?:Bs\\.?|BOB)?\\s*(\\d{1,6}(?:[.,]\\d{1,2})?)\\s*(?:Bs\\.?|bolivianos?)?",
+            RegexOption.IGNORE_CASE)
+    private val SPOKEN_CORRECTION =
+        Regex("\\b(digo|mejor\\s+dicho|perd[oó]n|no\\s+espera)\\b", RegexOption.IGNORE_CASE)
+  }
+
+  fun parseShortVoiceTranscript(transcriptEsBo: String): VoiceExpenseDraftResult {
+    val clean = UntrustedTextSanitizer.sanitizeForDisplay(transcriptEsBo).trim()
+    if (clean.length !in 4..240) {
+      return VoiceExpenseDraftResult(
+          acceptedAsEditableDraft = false,
+          rejectionCode = "VOICE_TRANSCRIPT_OUT_OF_BOUNDS",
+          suggestedCategory = "NONE",
+          sanitizedSummaryEs = "Nota de voz fuera del límite permitido (4..240 caracteres).",
+      )
+    }
+    if (SPOKEN_CORRECTION.containsMatchIn(clean)) {
+      return VoiceExpenseDraftResult(
+          acceptedAsEditableDraft = false,
+          rejectionCode = "AMBIGUOUS_SPOKEN_CORRECTION_CONFIRM_AMOUNT",
+          suggestedCategory = "REQUIERE_CONFIRMACION",
+          sanitizedSummaryEs =
+              "Detectamos una corrección hablada; confirma el monto exacto antes de guardar el borrador.",
+      )
+    }
+    val numbers =
+        Regex("\\b\\d{1,6}(?:[.,]\\d{1,2})?\\b")
+            .findAll(clean)
+            .map {
+              BigDecimal(it.value.replace(",", "."))
+                  .multiply(BigDecimal(100))
+                  .setScale(0, RoundingMode.HALF_EVEN)
+                  .longValueExact()
+            }
+            .filter { it > 0L }
+            .toList()
+    if (numbers.size != 1) {
+      return VoiceExpenseDraftResult(
+          acceptedAsEditableDraft = false,
+          rejectionCode = "VOICE_REQUIRES_SINGLE_UNAMBIGUOUS_AMOUNT",
+          suggestedCategory = "REQUIERE_CONFIRMACION",
+          sanitizedSummaryEs =
+              "Indica un único monto claro en bolivianos para crear tu borrador editable.",
+      )
+    }
+    val lower = clean.lowercase()
+    val category =
+        when {
+          lower.contains("taxi") || lower.contains("trufi") || lower.contains("transporte") ->
+              "TRANSPORTE"
+          lower.contains("luz") || lower.contains("agua") || lower.contains("internet") ->
+              "SERVICIOS_HOGAR"
+          lower.contains("mercado") || lower.contains("almuerzo") -> "ALIMENTACION"
+          else -> "GASTO_COTIDIANO"
+        }
+    return VoiceExpenseDraftResult(
+        acceptedAsEditableDraft = true,
+        draftAmountMinor = numbers.single(),
+        suggestedCategory = category,
+        sanitizedSummaryEs = clean,
+        autonomyTier = "A1",
+        trainingEligible = false,
+    )
+  }
+}
+
+// ============================================================================
+// JB-04 & REQ-B35: Diaspora Direct Family Bill Payment (`USD -> BOB` via `quote-service`)
+// ============================================================================
+
+class DeterministicDiasporaBillEngine : DiasporaQuoteAndBillPort {
+  companion object {
+    const val OFFICIAL_RATE_SCALED_10000 = 69_600L // 6.9600 BOB / USD
+    const val SERVICE_FEE_BPS = 150 // 1.50% transparent remittance fee, min USD 0.99
+  }
+
+  override fun quoteAndSettleBoliviaFamilyBill(
+      senderUserId: UserId,
+      beneficiaryAliasBo: String,
+      ecosystem: BillerEcosystem,
+      billerCode: String,
+      customerReference: String,
+      billAmountBobMinor: Long,
+  ): DiasporaBillSettlementReceipt {
+    require(
+        ecosystem != BillerEcosystem.RUAT_REMINDER_ONLY &&
+            ecosystem != BillerEcosystem.UNIVIDA_SOAT_REMINDER_ONLY) {
+          "REMINDER_ONLY_ECOSYSTEM_NOT_PAYABLE_FROM_DIASPORA"
+        }
+    require(billAmountBobMinor in 1_000L..2_000_000L) { "DIASPORA_BILL_AMOUNT_OUT_OF_RANGE" }
+    val cleanAlias = UntrustedTextSanitizer.sanitizeForDisplay(beneficiaryAliasBo).trim()
+    require(cleanAlias.length in 2..64) { "BENEFICIARY_ALIAS_REQUIRED" }
+    val cleanRef = customerReference.trim()
+    require(cleanRef.length in 3..32) { "INVALID_CUSTOMER_REFERENCE" }
+
+    // Principal in USD cents: strict CEILING so converted USD always covers full BOB bill (`Codex
+    // P2`)
+    val normalizedBiller = billerCode.trim().uppercase()
+    val principalUsdMinor =
+        BigDecimal(billAmountBobMinor)
+            .multiply(BigDecimal(10_000))
+            .divide(BigDecimal(OFFICIAL_RATE_SCALED_10000), 0, RoundingMode.CEILING)
+            .longValueExact()
+    val feeUsdMinor =
+        maxOf(
+            99L,
+            BigDecimal(principalUsdMinor)
+                .multiply(BigDecimal(SERVICE_FEE_BPS))
+                .divide(BigDecimal(10_000), 0, RoundingMode.HALF_EVEN)
+                .longValueExact(),
+        )
+    val maskedRef = if (cleanRef.length <= 4) "****$cleanRef" else "****" + cleanRef.takeLast(4)
+    val quoteHash =
+        Sha256Hex.of("${senderUserId.value}:$normalizedBiller:$cleanRef:$billAmountBobMinor")
+            .take(10)
+            .uppercase()
+    return DiasporaBillSettlementReceipt(
+        quoteId = "QT-SIM-DIASP-$quoteHash",
+        senderUserId = senderUserId.value,
+        beneficiaryAliasBo = cleanAlias,
+        ecosystem = ecosystem,
+        billerCode = normalizedBiller,
+        customerReferenceMasked = maskedRef,
+        billAmountBobMinor = billAmountBobMinor,
+        fxRateBobPerUsdScaled10000 = OFFICIAL_RATE_SCALED_10000,
+        senderFeeUsdMinor = feeUsdMinor,
+        totalChargedUsdMinor = Math.addExact(principalUsdMinor, feeUsdMinor),
+        senderReceiptCode = "R-SIM-EXT-$quoteHash",
+        boliviaConciliatedReceiptCode = "R-SIM-BOL-$quoteHash",
+    )
+  }
+}
+
+// ============================================================================
+// REQ-B38, REQ-B52, REQ-B53, REQ-B18 & REQ-B12 Extensions
+// ============================================================================
+
+class AuthorizedBoliviaMobileTopUpEngine : MobileTopUpB2BPort {
+  companion object {
+    private val ALLOWED_OPERATORS = setOf("ENTEL", "TIGO", "VIVA")
+    private val ALLOWED_PACKAGES_MINOR = setOf(1_000L, 2_000L, 3_000L, 5_000L, 10_000L)
+    private val BO_CELL_REGEX = Regex("^[67]\\d{7}$")
+  }
+
+  override fun executePrepaidTopUp(
+      userId: UserId,
+      operatorCode: String,
+      boliviaPhone8Digits: String,
+      packageBobMinor: Long,
+  ): MobileTopUpExecutionDto {
+    val op = operatorCode.trim().uppercase()
+    require(op in ALLOWED_OPERATORS) { "UNSUPPORTED_BOLIVIA_OPERATOR" }
+    val phone = boliviaPhone8Digits.trim()
+    require(BO_CELL_REGEX.matches(phone)) { "INVALID_BOLIVIA_PREPAID_CELL" }
+    require(packageBobMinor in ALLOWED_PACKAGES_MINOR) { "UNSUPPORTED_TOPUP_PACKAGE" }
+    // Claude P1-7 remediated: sandbox status explicitly labeled SIMULADO, 0 SIAT credit until
+    // XML/CUF imported
+    return MobileTopUpExecutionDto(
+        topUpId = "TOPUP-SIM-${UUID.randomUUID().toString().replace("-", "").take(10).uppercase()}",
+        operatorCode = op,
+        phoneMasked = "+591 ****" + phone.takeLast(4),
+        packageBobMinor = packageBobMinor,
+        status = "SIMULADO_SANDBOX_B2B",
+        siatCredit13Minor = 0L,
+    )
+  }
+}
+
+/**
+ * REQ-B53 + KB-06: `Farmacias Chávez` (`Instaleap` `PAYMENT_LINK` -> Verified Simple QR) & Catalog.
+ */
+class ChavezAndFarmacorpCatalogAdapter : CommerceCatalogPort {
+  private val items =
+      listOf(
+          CommerceCatalogItemDto(
+              "farmacorp",
+              "FC-SUN-50",
+              "7770001000501",
+              "Protector Solar Facial FPS 50+ 50ml",
+              8_650L,
+              18,
+              ProductSafetyCategory.PERSONAL_CARE),
+          CommerceCatalogItemDto(
+              "farmacorp",
+              "FC-VITC-30",
+              "7770001000303",
+              "Suplemento Vitamina C Efervescente",
+              3_200L,
+              25,
+              ProductSafetyCategory.WELLNESS_OTC_SAFE),
+          CommerceCatalogItemDto(
+              "chavez",
+              "CH-DERM-01",
+              "7770002000109",
+              "Gel Limpiador Dermocosmético Suave 200ml",
+              7_400L,
+              14,
+              ProductSafetyCategory.PERSONAL_CARE),
+          CommerceCatalogItemDto(
+              "chavez",
+              "CH-HYDR-02",
+              "7770002000208",
+              "Sales Hidratación Bienestar Deportivo Pack",
+              2_800L,
+              30,
+              ProductSafetyCategory.WELLNESS_OTC_SAFE),
+      )
+
+  override fun searchEligibleCatalog(
+      merchantId: String,
+      city: BoliviaCityCode,
+      query: String,
+  ): List<CommerceCatalogItemDto> {
+    val q = query.trim().lowercase()
+    return items.filter {
+      it.merchantId.equals(merchantId, ignoreCase = true) &&
+          it.safetyCategory != ProductSafetyCategory.RX_PRESCRIPTION_BLOCKED &&
+          (q.isEmpty() ||
+              it.sanitizedTitle.lowercase().contains(q) ||
+              it.sku.lowercase().contains(q))
+    }
+  }
+}
+
+class SyntheticChavezInstaleapPartnerAdapter(
+    private val qrRail: com.zensy.bolivia.adapters.SyntheticTesabizQrRailAdapter,
+) : AssistedWebToQrPort {
+  override fun requestPartnerOrderQr(
+      merchantId: String,
+      city: BoliviaCityCode,
+      expectedTotalMinor: Long,
+      buyerNit: String,
+      buyerName: String,
+  ): PartnerCartQrOrder {
+    require(merchantId == "chavez") { "EXPECTED_CHAVEZ_MERCHANT" }
+    require(expectedTotalMinor >= 3_000L) { "CHAVEZ_MINIMUM_ORDER_30_BS" }
+    val orderRef = "CHV-INSTALEAP-${city.name}-${UUID.randomUUID().toString().take(6).uppercase()}"
+    val rawQr = "BCB1:ENC:CHAVEZ_PAYMENT_LINK_$orderRef"
+    val expIso = OffsetDateTime.now(ZoneOffset.ofHours(-4)).plusMinutes(15).toString()
+    qrRail.putCustomQrFixture(
+        rawQr,
+        ProviderDecryptedQrCobro(
+            idQR = "QRC-$orderRef",
+            codMoneda = CurrencyCode.BOB,
+            importeMinor = expectedTotalMinor,
+            glosa = "FARMACIAS CHAVEZ INSTALEAP $orderRef",
+            codEIF = "BNB",
+            cuentaDestino = "1040776655",
+            cuentaDestinoMasked = "****6655",
+            titularDestino = "FARMACIAS CHAVEZ S.A.",
+            ciDestinatario = "1025678029",
+            fechaVencimientoIso = expIso,
+            usoUnico = true,
+            codigoLectura = "LEC-$orderRef",
+        ))
+    return PartnerCartQrOrder(
+        orderRef = orderRef,
+        merchantId = "chavez",
+        importeMinor = expectedTotalMinor,
+        codMoneda = CurrencyCode.BOB,
+        expiresAtIso = expIso,
+        rawQr = rawQr,
+        fulfillmentSlaEs =
+            "Modalidad Instaleap PAYMENT_LINK verificada: despacho gestionado por Farmacias Chávez S.A. (entrega estimada 45–90 min en zona urbana).",
+    )
+  }
+}
+
+/** REQ-B18: Builds a real `.zip` archive (`CSV + JSON + XMLs`) encoded in Base64 for `F-110 v4`. */
+@Serializable
+data class F110ExportZipBundle(
+    val periodYm: String,
+    val eligibleInvoiceCount: Int,
+    val totalEligibleCredit13Minor: Long,
+    val entryFileNames: List<String>,
+    val zipBase64: String,
+)
+
+object F110ZipBundleBuilder {
+  private val PERIOD_YM_REGEX = Regex("^\\d{4}-(0[1-9]|1[0-2])$")
+  private val SAFE_ENTRY_SLUG = Regex("[^A-Za-z0-9_-]")
+  private val FORMULA_PREFIXES = setOf('=', '+', '-', '@', '\t', '\r')
+  private val prettyJson = Json {
+    encodeDefaults = true
+    prettyPrint = true
+  }
+
+  private fun escapeXml(s: String): String =
+      buildString(s.length) {
+        for (ch in s) {
+          when (ch) {
+            '&' -> append("&amp;")
+            '<' -> append("&lt;")
+            '>' -> append("&gt;")
+            '"' -> append("&quot;")
+            '\'' -> append("&apos;")
+            else -> append(ch)
+          }
+        }
+      }
+
+  private fun safeCsvCell(raw: String): String {
+    val trimmed = raw.replace("\r", " ").replace("\n", " ")
+    val neutralized =
+        if (trimmed.isNotEmpty() && trimmed[0] in FORMULA_PREFIXES) "'$trimmed" else trimmed
+    return "\"${neutralized.replace("\"", "\"\"")}\""
+  }
+
+  fun buildZipBundle(periodYm: String, invoices: List<SiatInvoiceRecord>): F110ExportZipBundle {
+    val cleanPeriod = periodYm.trim()
+    require(PERIOD_YM_REGEX.matches(cleanPeriod)) { "INVALID_F110_PERIOD_YM" }
+    val eligible =
+        invoices.filter {
+          it.within120Days &&
+              it.fiscalState != "ANULADA_O_RECTIFICADA" &&
+              it.buyerEligibleF110 &&
+              it.totalMinor > 0L &&
+              it.issuedDateIso.startsWith(cleanPeriod)
+        }
+    val csvLines = buildList {
+      add("NIT_EMISOR,NRO_FACTURA,CUF,FECHA,TOTAL_MINOR,CREDITO_13_MINOR,ESTADO")
+      for (i in eligible) {
+        add(
+            listOf(
+                    safeCsvCell(i.nitEmisor),
+                    safeCsvCell(i.numeroFactura),
+                    safeCsvCell(i.cuf),
+                    safeCsvCell(i.issuedDateIso),
+                    i.totalMinor.toString(),
+                    i.credit13Minor.toString(),
+                    safeCsvCell(i.fiscalState),
+                )
+                .joinToString(","))
+      }
+    }
+    val entries = mutableListOf<String>()
+    val baos = ByteArrayOutputStream()
+    ZipOutputStream(baos, StandardCharsets.UTF_8).use { zos ->
+      fun putEntry(name: String, bytes: ByteArray) {
+        check(!name.contains("..") && !name.startsWith("/")) { "UNSAFE_ZIP_ENTRY_BLOCKED" }
+        entries.add(name)
+        zos.putNextEntry(ZipEntry(name))
+        zos.write(bytes)
+        zos.closeEntry()
+      }
+      putEntry(
+          "f110_${cleanPeriod}_resumen.csv",
+          (csvLines.joinToString("\n") + "\n").toByteArray(StandardCharsets.UTF_8))
+      putEntry(
+          "f110_${cleanPeriod}_facturas.json",
+          prettyJson.encodeToString(eligible).toByteArray(StandardCharsets.UTF_8))
+      for ((idx, inv) in eligible.withIndex()) {
+        val safeId = inv.id.replace(SAFE_ENTRY_SLUG, "").ifEmpty { "inv" }
+        val safeNro = inv.numeroFactura.replace(SAFE_ENTRY_SLUG, "").take(16).ifEmpty { "0" }
+        val syntheticXmlStub =
+            "<facturaRespaldoF110><cuf>${escapeXml(inv.cuf)}</cuf><nitEmisor>${escapeXml(inv.nitEmisor)}</nitEmisor><montoMinor>${inv.totalMinor}</montoMinor></facturaRespaldoF110>"
+        putEntry(
+            "respaldos_xml/factura_${idx + 1}_${safeNro}_${safeId}.xml",
+            syntheticXmlStub.toByteArray(StandardCharsets.UTF_8))
+      }
+    }
+    return F110ExportZipBundle(
+        periodYm = cleanPeriod,
+        eligibleInvoiceCount = eligible.size,
+        totalEligibleCredit13Minor = eligible.sumOf { it.credit13Minor },
+        entryFileNames = entries,
+        zipBase64 = Base64.getEncoder().encodeToString(baos.toByteArray()),
+    )
+  }
+}
+
+/** REQ-B12: User-bound single-use auto-expiring Clean Reshare token (`TTL 180s`). */
+@Serializable
+data class CleanReshareEphemeralToken(
+    val token: String,
+    val vaultItemId: String,
+    val ttlSeconds: Long,
+    val expiresAtEpochMs: Long,
+)
+
+class CleanReshareTokenManager {
+  private data class BoundToken(val userId: String, val vaultItemId: String, val expiresAtMs: Long)
+
+  private val random = SecureRandom()
+  private val activeTokens = ConcurrentHashMap<String, BoundToken>()
+
+  fun issue(
+      userId: UserId,
+      vaultItemId: String,
+      nowMs: Long = Instant.now().toEpochMilli(),
+  ): CleanReshareEphemeralToken {
+    activeTokens.entries.removeIf { it.value.expiresAtMs <= nowMs }
+    val raw = ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it) }
+    val token = "rsh_$raw"
+    val exp = nowMs + 180_000L
+    activeTokens[token] = BoundToken(userId.value, vaultItemId, exp)
+    return CleanReshareEphemeralToken(
+        token = token,
+        vaultItemId = vaultItemId,
+        ttlSeconds = 180L,
+        expiresAtEpochMs = exp,
+    )
+  }
+
+  fun consumeOnce(
+      userId: UserId,
+      token: String,
+      nowMs: Long = Instant.now().toEpochMilli(),
+  ): String? {
+    val bound = activeTokens.remove(token) ?: return null
+    return if (bound.expiresAtMs > nowMs && bound.userId == userId.value) bound.vaultItemId
+    else null
+  }
+}

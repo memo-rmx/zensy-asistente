@@ -52,8 +52,11 @@ data class ChallengeHttpResp(
     val deviceKeyId: String,
     val demoSignatureBase64: String? = null,
     val requiresStepUp: Boolean,
-    val stepUpChallengeCode: String? = null,
 )
+
+@Serializable data class StepUpOtpHttpReq(val challengeId: String)
+
+@Serializable data class StepUpOtpHttpResp(val simulatedSandboxOtp: String?)
 
 @Serializable
 data class AuthorizePayHttpReq(
@@ -186,6 +189,46 @@ data class NubefinTokenizeHttpReq(
     val rawStructuredTarget: String,
 )
 
+@Serializable
+data class ReceiptOcrHttpReq(
+    val rawOcrText: String,
+    val confidenceBps: Int = 9_200,
+)
+
+@Serializable
+data class VoiceDraftHttpReq(
+    val transcriptEsBo: String,
+)
+
+@Serializable
+data class DiasporaBillHttpReq(
+    val beneficiaryAliasBo: String,
+    val ecosystem: BillerEcosystem = BillerEcosystem.SINTESIS_PAGOSNET,
+    val billerCode: String = "CRE",
+    val customerReference: String,
+    val billAmountBobMinor: Long,
+)
+
+@Serializable
+data class MobileTopUpHttpReq(
+    val operatorCode: String = "ENTEL",
+    val boliviaPhone8Digits: String,
+    val packageBobMinor: Long = 3_000L,
+)
+
+@Serializable
+data class CartExpiryActionHttpReq(
+    val vaultItemId: String,
+    val action: String = "REGENERATE",
+)
+
+@Serializable
+data class RegulatoryGateHttpReq(
+    val targetEnvironment: BoliviaOperatingEnvironment =
+        BoliviaOperatingEnvironment.SANDBOX_SYNTHETIC,
+    val signoffs: RegulatoryComplianceSignoffs = RegulatoryComplianceSignoffs(),
+)
+
 class BoliviaAiHttpBridgeServer(
     private val service: BoliviaAiWorkspaceService = BoliviaAiWorkspaceService(),
     private val port: Int = 8091,
@@ -301,8 +344,17 @@ class BoliviaAiHttpBridgeServer(
                 deviceKeyId = keyId,
                 demoSignatureBase64 = demoSig,
                 requiresStepUp = ch.requiresStepUp,
-                stepUpChallengeCode = ch.stepUpChallengeCode,
             ))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/request-stepup-otp") { ex ->
+      handlePost(ex) { uid, body ->
+        check(allowDemoSignatureHelper || allowEphemeralDemoSessions) {
+          "SANDBOX_STEPUP_SIMULATOR_DISABLED"
+        }
+        val req = json.decodeFromString<StepUpOtpHttpReq>(body)
+        val otp = service.issueSandboxStepUpOtp(uid, req.challengeId)
+        json.encodeToString(StepUpOtpHttpResp(simulatedSandboxOtp = otp))
       }
     }
     srv.createContext("/api/bolivia/v1/authorize-pay") { ex ->
@@ -513,6 +565,77 @@ class BoliviaAiHttpBridgeServer(
         val req = json.decodeFromString<ResetHttpReq>(body)
         service.resetDemo(uid, req.scope)
         json.encodeToString(service.snapshot(uid))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/clean-reshare") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<VaultActionReq>(body)
+        json.encodeToString(service.prepareCleanReshareToken(uid, req.vaultItemId))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/siat-export-zip") { ex ->
+      handleGet(ex) { uid -> json.encodeToString(service.exportF110ZipBundle(uid)) }
+    }
+    srv.createContext("/api/bolivia/v1/receipt-ocr") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<ReceiptOcrHttpReq>(body)
+        json.encodeToString(service.ingestSharedReceiptOcr(uid, req.rawOcrText, req.confidenceBps))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/voice-draft") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<VoiceDraftHttpReq>(body)
+        json.encodeToString(service.parseVoiceExpenseDraft(uid, req.transcriptEsBo))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/diaspora-bill-pay") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<DiasporaBillHttpReq>(body)
+        json.encodeToString(
+            service.payDiasporaFamilyBill(
+                uid,
+                req.beneficiaryAliasBo,
+                req.ecosystem,
+                req.billerCode,
+                req.customerReference,
+                req.billAmountBobMinor,
+            ))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/mobile-topup") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<MobileTopUpHttpReq>(body)
+        json.encodeToString(
+            service.executeMobileTopUp(
+                uid, req.operatorCode, req.boliviaPhone8Digits, req.packageBobMinor))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/chavez-cart-qr") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<FarmacorpCartHttpReq>(body)
+        val (handoff, vaultItem) =
+            service.buildAndVerifyChavezPaymentLinkQr(
+                uid, req.city, req.quantitiesBySku, req.buyerRazonSocial)
+        json.encodeToString(FarmacorpCartHttpResp(handoff, vaultItem))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/cart-expiry-action") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<CartExpiryActionHttpReq>(body)
+        json.encodeToString(service.regenerateOrCancelCartQr(uid, req.vaultItemId, req.action))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/cidre-70s-saga") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<VaultActionReq>(body)
+        json.encodeToString(service.runDurable70sCidreSaga(uid, req.vaultItemId))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/regulatory-gate") { ex ->
+      if (ex.requestMethod == "GET") {
+        handleGet(ex) { json.encodeToString(service.currentRegulatoryGateStatus()) }
+      } else {
+        handlePost(ex) { _, _ -> json.encodeToString(service.currentRegulatoryGateStatus()) }
       }
     }
     srv.start()

@@ -22,7 +22,9 @@ class BoliviaAiServiceAndHttpBridgeTest {
   @Test
   fun `end-to-end hardened Vault, BO-12 dedupe escalation, VENCIDO expiry, CIDRE idempotency, Bearer auth, and Host-CT guards`() {
     val rail = SyntheticTesabizQrRailAdapter()
-    val svc = BoliviaAiWorkspaceService(qrRail = rail)
+    val sharedJdbc =
+        "jdbc:h2:mem:bolivia_rehydrate_${java.util.UUID.randomUUID().toString().take(8)};MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1"
+    val svc = BoliviaAiWorkspaceService(qrRail = rail, jdbcUrl = sharedJdbc)
     val userA = UserId("persona_elena_scz")
     val userB = UserId("persona_marco_lpz")
 
@@ -433,7 +435,7 @@ class BoliviaAiServiceAndHttpBridgeTest {
       ShareQrHttpReq("raw").copy(sourceHint = "S", userNote = "N").rawPayload shouldBe "raw"
       RegisterKeyHttpReq("k", "spki").copy(platform = "STRONGBOX").keyId shouldBe "k"
       ChallengeHttpReq("v").copy(includeDemoSignature = true).vaultItemId shouldBe "v"
-      ChallengeHttpResp("c", "{}", "h", "k", null, false, null)
+      ChallengeHttpResp("c", "{}", "h", "k", null, false)
           .copy(requiresStepUp = true)
           .challengeId shouldBe "c"
       AuthorizePayHttpReq("v", "c", "k", "s").copy(stepUpChallengeCode = "st").vaultItemId shouldBe
@@ -604,5 +606,513 @@ class BoliviaAiServiceAndHttpBridgeTest {
       cloudSrv.stop()
       staticTmp.toFile().deleteRecursively()
     }
+  }
+
+  @Test
+  fun `verifies Ola Cierre-1 to 4 SQL persistence, AES-256-GCM, 5 gRPC services, 70s CIDRE saga, Tri-Router 24 tools, OCR, Voice, Diaspora, TopUp, Chavez & ZIP F-110`() {
+    val rail = SyntheticTesabizQrRailAdapter()
+    val sharedJdbc =
+        "jdbc:h2:mem:bolivia_rehydrate_${java.util.UUID.randomUUID().toString().take(8)};MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1"
+    val svc = BoliviaAiWorkspaceService(qrRail = rail, jdbcUrl = sharedJdbc)
+    val userA = UserId("persona_elena_scz")
+
+    // 1. AES-256-GCM Envelope Encryption (`REQ-B11`)
+    val vaultCrypto = Aes256GcmEnvelopeVault()
+    val ct = vaultCrypto.encrypt("BCB1:ENC:SECRET_PAYLOAD_999", "persona_elena_scz:sha123")
+    ct.startsWith("AES256GCMv1:") shouldBe true
+    vaultCrypto.decrypt(ct, "persona_elena_scz:sha123") shouldBe "BCB1:ENC:SECRET_PAYLOAD_999"
+    shouldThrow<Exception> { vaultCrypto.decrypt(ct, "attacker_user:sha123") }
+    shouldThrow<IllegalArgumentException> { Aes256GcmEnvelopeVault(ByteArray(16)) }
+    shouldThrow<IllegalArgumentException> { vaultCrypto.decrypt("PLAIN:abc", "x") }
+
+    // Verify SQL rows persisted via Liquibase + Exposed 0.57 (`Ola Cierre-1`)
+    val countsInit = svc.sqlRepo.countPersistedRowsForUser(userA.value)
+    (countsInit.qrVaultItems >= 3L) shouldBe true
+    (countsInit.verifiedMerchants >= 6L) shouldBe true
+    val firstVault = svc.snapshot(userA).vaultItems.first()
+    val sqlEnc = svc.sqlRepo.loadEncryptedRawQrById(userA.value, firstVault.id)
+    (sqlEnc != null && sqlEnc.startsWith("AES256GCMv1:")) shouldBe true
+
+    // 2. Durable 70s CIDRE Saga (`REQ-B10`) & Clean Reshare (`REQ-B12`) & F-110 ZIP (`REQ-B18`)
+    val cidreItem =
+        requireNotNull(
+            svc.shareAndIntake(
+                    userA, SyntheticTesabizQrRailAdapter.QR_CIDRE_SILENT_TIMEOUT, "CRE", "CRE")
+                .vaultItem)
+    val ch =
+        svc.createDynamicLinkingChallenge(
+            userA, cidreItem.id, svc.snapshot(userA).defaultDemoDeviceKeyId)
+    val (_, sig) = svc.signWithDemoHardwareKey(userA, ch.canonicalJson)
+    svc.authorizeAndPay(
+            userA,
+            cidreItem.id,
+            ch.challengeId,
+            svc.snapshot(userA).defaultDemoDeviceKeyId,
+            sig,
+            ch.stepUpChallengeCode)
+        .state shouldBe VaultState.EN_PROCESO
+    val sagaRes = svc.runDurable70sCidreSaga(userA, cidreItem.id)
+    sagaRes.finalState shouldBe VaultState.PAGADO
+    sagaRes.zeroDuplicatePayInvocations shouldBe true
+
+    shouldThrow<IllegalStateException> { svc.prepareCleanReshareToken(userA, firstVault.id) }
+    val safeVault =
+        svc.snapshot(userA).vaultItems.first {
+          it.state == VaultState.PENDIENTE &&
+              it.antiQuishLevel != AntiQuishingLevel.QUISHING_SUSPECT_MISMATCH
+        }
+    val reshare = svc.prepareCleanReshareToken(userA, safeVault.id)
+    reshare.token.startsWith("rsh_") shouldBe true
+    val tm = CleanReshareTokenManager()
+    val issued = tm.issue(userA, "v_test", 1_000L)
+    tm.consumeOnce(UserId("attacker"), issued.token, 2_000L) shouldBe null
+    val issued2 = tm.issue(userA, "v_test2", 1_000L)
+    tm.consumeOnce(userA, issued2.token, 2_000L) shouldBe "v_test2"
+    tm.consumeOnce(userA, issued2.token, 2_000L) shouldBe null
+
+    val zipBundle = svc.exportF110ZipBundle(userA, "2026-11")
+    (zipBundle.eligibleInvoiceCount >= 1) shouldBe true
+    val zipRaw = Base64.getDecoder().decode(zipBundle.zipBase64)
+    (zipRaw[0].toInt() == 0x50 && zipRaw[1].toInt() == 0x4B) shouldBe true
+
+    // 3. Safe-Abstaining OCR (`KB-10`), Voice Draft (`REQ-B58`), Diaspora (`REQ-B35`), Top-Up
+    // (`REQ-B38`)
+    val ocrEngine = SafeAbstainingReceiptOcrEngine()
+    ocrEngine.extractStructuredReceipt(userA, "NIT: 1028113024 Bs 150.00", 7_000).accepted shouldBe
+        false
+    ocrEngine.extractStructuredReceipt(userA, "SIN NIT Bs 150.00", 9_200).accepted shouldBe false
+    ocrEngine
+        .extractStructuredReceipt(userA, "NIT: 1028113024 FAC: 10 Bs 1.234,56", 9_500)
+        .accepted shouldBe false
+    ocrEngine
+        .extractStructuredReceipt(userA, "NIT: 1028113024 FAC: 10 Bs 100.00 y Bs 150.00", 9_200)
+        .accepted shouldBe false
+    svc.ingestSharedReceiptOcr(
+            userA, "CRE NIT: 1028113024 FAC: 8891 FECHA 2026-11-25 TOTAL Bs 184.00", 9_300)
+        .accepted shouldBe true
+    svc.ingestSharedReceiptOcr(userA, "COMERCIO NIT: 5910234 COMP: EXT-12 TOTAL Bs 75.00", 9_300)
+        .docKind shouldBe "MERCHANT_EXTERNAL_QR_DRAFT_A1"
+
+    svc.parseVoiceExpenseDraft(userA, "Anotame 45 bolivianos de taxi")
+        .acceptedAsEditableDraft shouldBe true
+    svc.parseVoiceExpenseDraft(userA, "Anotame 40 digo 45 bolivianos de luz")
+        .acceptedAsEditableDraft shouldBe false
+    svc.parseVoiceExpenseDraft(userA, "Anotame 10 y 20 bolivianos").acceptedAsEditableDraft shouldBe
+        false
+    svc.parseVoiceExpenseDraft(userA, "ok").acceptedAsEditableDraft shouldBe false
+
+    val diaspReceipt =
+        svc.payDiasporaFamilyBill(
+            userA,
+            "Hogar Madre SCZ",
+            com.zensy.bolivia.ports.BillerEcosystem.SINTESIS_PAGOSNET,
+            "CRE",
+            "MED-99210",
+            35_000L)
+    diaspReceipt.totalChargedUsdMinor shouldBe 5_128L
+    shouldThrow<IllegalArgumentException> {
+      svc.payDiasporaFamilyBill(
+          userA,
+          "Hogar",
+          com.zensy.bolivia.ports.BillerEcosystem.RUAT_REMINDER_ONLY,
+          "RUAT",
+          "1234",
+          10_000L)
+    }
+
+    svc.executeMobileTopUp(userA, "ENTEL", "70012345", 3_000L).status shouldBe
+        "SIMULADO_SANDBOX_B2B"
+    shouldThrow<IllegalArgumentException> { svc.executeMobileTopUp(userA, "ENTEL", "1234", 3_000L) }
+    shouldThrow<IllegalArgumentException> {
+      svc.regenerateOrCancelCartQr(userA, safeVault.id, "REGENERATE")
+    }
+
+    // 4. Chávez Instaleap (`REQ-B53`), Cart Expiry Regenerate/Cancel (`REQ-B52`), Tri-Router (`24`
+    // tools), Regulatory Gate (`REQ-B71..B74`)
+    BoliviaAgentToolRegistry.ALL_24_TOOLS.size shouldBe 24
+    for (p in
+        listOf(
+            "firmar pago",
+            "carrito chavez",
+            "armar carrito farmacorp",
+            "nota de voz",
+            "alerta quishing",
+            "factura siat 110",
+            "vista gremial",
+            "expensa colegio",
+            "cuotas tea",
+            "consumo kwh luz",
+            "pago diaspora exterior",
+            "disponible general")) {
+      BoliviaAgentToolRegistry.selectToolForPrompt(p).toolName.isNotBlank() shouldBe true
+    }
+    val hallucinatingRouter =
+        ResilientTriRouter(customModelCandidateProvider = { _, _, _ -> "Inventado Bs 99.999,00" })
+    val fallbackRes =
+        hallucinatingRouter.routeScopedTurn(
+            userA, "saldo", true, mapOf("ats" to "Bs 100.00"), "Resumen exacto Bs 100.00")
+    fallbackRes.usedDeterministicFallback shouldBe true
+
+    val (_, chavezVault) =
+        svc.buildAndVerifyChavezPaymentLinkQr(
+            userA,
+            com.zensy.bolivia.ports.BoliviaCityCode.SCZ,
+            mapOf("CH-DERM-01" to 1),
+            "ELENA FLORES")
+    chavezVault.decryptedCobro?.titularDestino shouldBe "FARMACIAS CHAVEZ S.A."
+    val regenVault = svc.regenerateOrCancelCartQr(userA, chavezVault.id, "REGENERATE")
+    regenVault.state shouldBe VaultState.PENDIENTE
+    regenVault.decryptedCobro?.titularDestino shouldBe "FARMACIAS CHAVEZ S.A."
+    svc.regenerateOrCancelCartQr(userA, regenVault.id, "CANCEL").state shouldBe VaultState.ARCHIVADO
+
+    svc.evaluateRegulatoryGate(
+            BoliviaOperatingEnvironment.SANDBOX_SYNTHETIC,
+            RegulatoryComplianceSignoffs(ds5519AgeticCopySeparationVerified = true))
+        .greenInformativeFeaturesEnabled shouldBe true
+    svc.evaluateRegulatoryGate(
+            BoliviaOperatingEnvironment.LIVE_EIF_PRODUCTION, RegulatoryComplianceSignoffs())
+        .greenInformativeFeaturesEnabled shouldBe false
+    svc.evaluateRegulatoryGate(
+            BoliviaOperatingEnvironment.LIVE_EIF_PRODUCTION, RegulatoryComplianceSignoffs())
+        .yellowIepRealMoneyEnabled shouldBe false
+    svc.evaluateRegulatoryGate(
+            BoliviaOperatingEnvironment.LIVE_EIF_PRODUCTION,
+            RegulatoryComplianceSignoffs(
+                ds5384Reviewed = true,
+                resAsfi540_2025AndCirc945_2026Compliant = true,
+                resAsfi373_2026BcbNoObjectionRef = "BCB-NO-OBJ-2026-01",
+                rdBcb140_2025QrInteroperableCompliant = true,
+                uifCaronteV2ReportingReady = true,
+                ds5519AgeticCopySeparationVerified = true,
+                authorizedEifPartnerCode = "BNB",
+                externalLegalOpinionRef = "LEGAL-BO-2026-09",
+            ))
+        .yellowIepRealMoneyEnabled shouldBe true
+
+    // 5. All 5 Consolidated gRPC Services (`<= 8` RPCs/service) + Bearer Auth Interceptor (`Ola
+    // Cierre-2`)
+    val grpcToken = "grpc_secret_tok_01"
+    BoliviaGrpcServerRuntime(svc, grpcToken, userA).use { nettyRt ->
+      (nettyRt.startNetty(0) > 0) shouldBe true
+    }
+    val inProcName = "bolivia-grpc-test-${java.util.UUID.randomUUID()}"
+    BoliviaGrpcServerRuntime(svc, grpcToken, userA).use { rt ->
+      rt.startInProcess(inProcName)
+      val channel =
+          io.grpc.inprocess.InProcessChannelBuilder.forName(inProcName).directExecutor().build()
+      try {
+        // Unauthenticated call MUST fail with UNAUTHENTICATED
+        val unauthVault =
+            com.zensy.bolivia.contracts.v1.UniversalQrAndVaultServiceGrpc.newBlockingStub(channel)
+        val unauthErr =
+            shouldThrow<io.grpc.StatusRuntimeException> {
+              unauthVault.listVaultQrs(
+                  com.zensy.bolivia.contracts.v1.ListVaultQrsRequest.getDefaultInstance())
+            }
+        unauthErr.status.code shouldBe io.grpc.Status.Code.UNAUTHENTICATED
+
+        val authInterceptor =
+            object : io.grpc.ClientInterceptor {
+              override fun <ReqT : Any?, RespT : Any?> interceptCall(
+                  method: io.grpc.MethodDescriptor<ReqT, RespT>,
+                  callOptions: io.grpc.CallOptions,
+                  next: io.grpc.Channel,
+              ): io.grpc.ClientCall<ReqT, RespT> =
+                  object :
+                      io.grpc.ForwardingClientCall.SimpleForwardingClientCall<ReqT, RespT>(
+                          next.newCall(method, callOptions)) {
+                    override fun start(
+                        responseListener: Listener<RespT>,
+                        headers: io.grpc.Metadata,
+                    ) {
+                      headers.put(
+                          io.grpc.Metadata.Key.of(
+                              "authorization", io.grpc.Metadata.ASCII_STRING_MARSHALLER),
+                          "Bearer $grpcToken")
+                      headers.put(
+                          io.grpc.Metadata.Key.of(
+                              "x-zensy-user-id", io.grpc.Metadata.ASCII_STRING_MARSHALLER),
+                          userA.value)
+                      super.start(responseListener, headers)
+                    }
+                  }
+            }
+        val authedCh = io.grpc.ClientInterceptors.intercept(channel, authInterceptor)
+        val s1 =
+            com.zensy.bolivia.contracts.v1.UniversalQrAndVaultServiceGrpc.newBlockingStub(authedCh)
+        s1.classifySharedPayload(
+                com.zensy.bolivia.contracts.v1.ClassifySharedPayloadRequest.newBuilder()
+                    .setRawText(SyntheticTesabizQrRailAdapter.QR_STATIC_REUSABLE_MARKET)
+                    .setDetectedQrCount(1)
+                    .build())
+            .payableCandidate shouldBe true
+        (s1.listVaultQrs(com.zensy.bolivia.contracts.v1.ListVaultQrsRequest.getDefaultInstance())
+            .itemsCount >= 1) shouldBe true
+        s1.prepareCleanReshare(
+                com.zensy.bolivia.contracts.v1.PrepareCleanReshareRequest.newBuilder()
+                    .setVaultItemId(safeVault.id)
+                    .build())
+            .ephemeralShareToken shouldContain "rsh_"
+
+        val s2 =
+            com.zensy.bolivia.contracts.v1.SiatAndRcIvaOrganizerServiceGrpc.newBlockingStub(
+                authedCh)
+        (s2.getRcIvaF110MonthlySummary(
+                com.zensy.bolivia.contracts.v1.ListSiatInvoicesRequest.getDefaultInstance())
+            .deduplicatedCount >= 1) shouldBe true
+        s2.exportRcIvaF110BackupZip(
+                com.zensy.bolivia.contracts.v1.ExportRcIvaBackupRequest.newBuilder()
+                    .setPeriodYm("2026-11")
+                    .build())
+            .csvPayload
+            .isNotBlank() shouldBe true
+
+        val s3 =
+            com.zensy.bolivia.contracts.v1.HardwareAuthAndGroupConciliationServiceGrpc
+                .newBlockingStub(authedCh)
+        (s3.getExpenseSplitStatus(
+                com.zensy.bolivia.contracts.v1.DirectExpenseSplitRequest.getDefaultInstance())
+            .unitCount >= 1) shouldBe true
+        s3.recordPasanakuCalendarNote(
+                com.zensy.bolivia.contracts.v1.PasanakuNoteRequest.newBuilder()
+                    .setGroupAlias("Grupo gRPC")
+                    .build())
+            .notebookId
+            .isNotBlank() shouldBe true
+        s3.toggleMerchantAnalyticalView(
+                com.zensy.bolivia.contracts.v1.ToggleMerchantViewRequest.newBuilder()
+                    .setPlannerTxId("tx_grpc_1")
+                    .setViewScope("MERCHANT_SALE_QR")
+                    .build())
+            .updated shouldBe true
+        s3.freezeFastAuthorizations(
+                com.zensy.bolivia.contracts.v1.FreezeAuthRequest.newBuilder()
+                    .setFreeze(false)
+                    .build())
+            .frozen shouldBe false
+
+        val s4 =
+            com.zensy.bolivia.contracts.v1.BoliviaComparatorAndAssistedCartServiceGrpc
+                .newBlockingStub(authedCh)
+        s4.searchPersonalCareCatalog(
+                com.zensy.bolivia.contracts.v1.CatalogQueryRequest.newBuilder()
+                    .setCity("SCZ")
+                    .setQuery("solar")
+                    .build())
+            .resultsJson shouldContain "FC-SUN-50"
+        s4.compareSkuDeliveredAndInstallments(
+                com.zensy.bolivia.contracts.v1.CatalogQueryRequest.getDefaultInstance())
+            .resultsJson
+            .isNotBlank() shouldBe true
+        s4.comparePublicTelcoPlans(
+                com.zensy.bolivia.contracts.v1.CatalogQueryRequest.getDefaultInstance())
+            .resultsJson
+            .isNotBlank() shouldBe true
+        s4.simulateElectricityBlockTariff(
+                com.zensy.bolivia.contracts.v1.CatalogQueryRequest.newBuilder()
+                    .setQuery("65")
+                    .build())
+            .resultsJson
+            .isNotBlank() shouldBe true
+        s4.getInformativeCardBenefitsRadar(
+                com.zensy.bolivia.contracts.v1.CatalogQueryRequest.getDefaultInstance())
+            .resultsJson
+            .isNotBlank() shouldBe true
+        s4.buildEditableMerchantCart(
+                com.zensy.bolivia.contracts.v1.CatalogQueryRequest.getDefaultInstance())
+            .resultsJson shouldContain "FARMACORP"
+        s4.requestPartnerMerchantQr(
+                com.zensy.bolivia.contracts.v1.CatalogQueryRequest.getDefaultInstance())
+            .resultsJson shouldContain "FARMACIAS CHAVEZ"
+
+        val s5 =
+            com.zensy.bolivia.contracts.v1.BoliviaAssistantAndGovernanceServiceGrpc.newBlockingStub(
+                authedCh)
+        s5.handleScopedAssistantTurn(
+                com.zensy.bolivia.contracts.v1.AssistantTurnRequest.newBuilder()
+                    .setPrompt("¿Cómo está mi bóveda?")
+                    .setAiEnabled(true)
+                    .build())
+            .replyMarkdown
+            .isNotBlank() shouldBe true
+        s5.ingestSharedReceiptOcr(
+                com.zensy.bolivia.contracts.v1.AssistantTurnRequest.newBuilder()
+                    .setPrompt("CRE NIT: 1028113024 FAC: 9912 TOTAL Bs 120.00")
+                    .build())
+            .statusJson shouldContain "accepted\":true"
+        s5.updateGranularBoliviaConsents(
+                com.zensy.bolivia.contracts.v1.AssistantTurnRequest.newBuilder()
+                    .setAiEnabled(false)
+                    .build())
+            .statusJson shouldContain "false"
+        s5.manageVerifiedMerchantRegistry4Eyes(
+                com.zensy.bolivia.contracts.v1.AssistantTurnRequest.getDefaultInstance())
+            .statusJson shouldContain "chavez"
+        s5.getSupportPaymentEvidenceView(
+                com.zensy.bolivia.contracts.v1.EmptyGovernanceRequest.getDefaultInstance())
+            .statusJson
+            .isNotBlank() shouldBe true
+
+        // Exercise remaining gRPC RPCs across all 5 services (`Claude P1-2` challenge-bound pay!)
+        val savedMarket =
+            s1.saveQrToVault(
+                    com.zensy.bolivia.contracts.v1.SaveQrToVaultRequest.newBuilder()
+                        .setRawPayload(SyntheticTesabizQrRailAdapter.QR_STATIC_REUSABLE_MARKET)
+                        .setSourceAppHint("Mercado")
+                        .build())
+                .item
+        s1.resolveQrViaProvider(
+                com.zensy.bolivia.contracts.v1.ResolveQrViaProviderRequest.newBuilder()
+                    .setHashQr(SyntheticTesabizQrRailAdapter.QR_STATIC_REUSABLE_MARKET)
+                    .build())
+            .item
+            .id
+            .isNotBlank() shouldBe true
+        val grpcCh =
+            s3.createDynamicLinkingChallenge(
+                com.zensy.bolivia.contracts.v1.CreateChallengeRequest.newBuilder()
+                    .setVaultItemId(savedMarket.id)
+                    .build())
+        val (demoKId, demoSigGrpc) = svc.signWithDemoHardwareKey(userA, grpcCh.canonicalJsonToSign)
+        s3.authorizeAndPayResolvedQr(
+                com.zensy.bolivia.contracts.v1.AuthorizeAndPayRequest.newBuilder()
+                    .setChallengeId(grpcCh.challengeId)
+                    .setDeviceKeyId(demoKId)
+                    .setSignatureDerB64(demoSigGrpc)
+                    .build())
+            .railStage shouldContain "SETTLED"
+        val kpGrpc = P256DynamicLinkingEngine.generateP256KeyPair()
+        s3.registerHardwareSigningKey(
+                com.zensy.bolivia.contracts.v1.RegisterHardwareKeyRequest.newBuilder()
+                    .setKeyId("grpc_k1")
+                    .setPublicKeySpkiB64(Base64.getEncoder().encodeToString(kpGrpc.public.encoded))
+                    .build())
+            .stepUpCoolingActive shouldBe true
+        s3.createDirectBeneficiaryExpenseSplit(
+                com.zensy.bolivia.contracts.v1.DirectExpenseSplitRequest.newBuilder()
+                    .setKind("CONDO_EXPENSA")
+                    .setPeriodKey("2026-12")
+                    .setBeneficiaryMerchantId("condominio_equipetrol")
+                    .addOpaqueUnitCodes("DPTO-9A")
+                    .setUnitAmountMinor(35_000L)
+                    .build())
+            .unitCount shouldBe 1
+        s2.importSiatQrOrDocument(
+                com.zensy.bolivia.contracts.v1.ImportSiatRequest.newBuilder()
+                    .setRawQrOrXml(
+                        "1028113024|77199|390400112233|2026-11-21|120.00|120.00|AB|4829104|0|0|0|0")
+                    .build())
+            .numeroFactura shouldBe "77199"
+        (s2.listSiatInvoices(
+                com.zensy.bolivia.contracts.v1.ListSiatInvoicesRequest.getDefaultInstance())
+            .invoicesCount >= 1) shouldBe true
+        val toArchive = svc.snapshot(userA).vaultItems.first { it.state == VaultState.PENDIENTE }.id
+        s1.reconcilePendingQrStatus(
+                com.zensy.bolivia.contracts.v1.ReconcilePendingQrStatusRequest.newBuilder()
+                    .setVaultItemId(toArchive)
+                    .build())
+            .item
+            .id shouldBe toArchive
+        s1.transitionVaultQrState(
+                com.zensy.bolivia.contracts.v1.TransitionVaultQrStateRequest.newBuilder()
+                    .setVaultItemId(toArchive)
+                    .build())
+            .item
+            .state shouldBe com.zensy.bolivia.contracts.v1.VaultQrState.VAULT_QR_STATE_ARCHIVADO
+      } finally {
+        channel.shutdownNow()
+      }
+    }
+
+    // 6. Exercise all HTTP Bridge endpoints (`Ola Cierre-2..4` + `request-stepup-otp`)
+    val http = BoliviaAiHttpBridgeServer(service = svc, port = 0, allowDemoSignatureHelper = true)
+    val port = http.start()
+    try {
+      val client = HttpClient.newHttpClient()
+      val tok = http.sandboxSessionToken
+      fun post(path: String, body: String): HttpResponse<String> =
+          client.send(
+              HttpRequest.newBuilder(URI("http://127.0.0.1:$port$path"))
+                  .header("Content-Type", "application/json")
+                  .header("Authorization", "Bearer $tok")
+                  .POST(HttpRequest.BodyPublishers.ofString(body))
+                  .build(),
+              HttpResponse.BodyHandlers.ofString(),
+          )
+
+      post("/api/bolivia/v1/clean-reshare", """{"vaultItemId":"${safeVault.id}"}""")
+          .statusCode() shouldBe 200
+      client
+          .send(
+              HttpRequest.newBuilder(URI("http://127.0.0.1:$port/api/bolivia/v1/siat-export-zip"))
+                  .header("Authorization", "Bearer $tok")
+                  .GET()
+                  .build(),
+              HttpResponse.BodyHandlers.ofString(),
+          )
+          .statusCode() shouldBe 200
+      post(
+              "/api/bolivia/v1/receipt-ocr",
+              """{"rawOcrText":"CRE NIT: 1028113024 FAC: 1002 TOTAL Bs 115.00","confidenceBps":9200}""")
+          .statusCode() shouldBe 200
+      post(
+              "/api/bolivia/v1/voice-draft",
+              """{"transcriptEsBo":"Anotame 35 bolivianos de almuerzo"}""")
+          .statusCode() shouldBe 200
+      post(
+              "/api/bolivia/v1/diaspora-bill-pay",
+              """{"beneficiaryAliasBo":"Madre","ecosystem":"SINTESIS_PAGOSNET","billerCode":"CRE","customerReference":"DPTO-4B","billAmountBobMinor":35000}""")
+          .statusCode() shouldBe 200
+      post(
+              "/api/bolivia/v1/mobile-topup",
+              """{"operatorCode":"TIGO","boliviaPhone8Digits":"71234567","packageBobMinor":2000}""")
+          .statusCode() shouldBe 200
+      val chvHttp =
+          post(
+              "/api/bolivia/v1/chavez-cart-qr",
+              """{"city":"SCZ","quantitiesBySku":{"CH-DERM-01":1},"buyerRazonSocial":"ELENA"}""")
+      chvHttp.statusCode() shouldBe 200
+      val latestPending =
+          svc.snapshot(userA).vaultItems.first {
+            it.state == VaultState.PENDIENTE && it.sourceHint.contains("Chávez")
+          }
+      post(
+              "/api/bolivia/v1/cart-expiry-action",
+              """{"vaultItemId":"${latestPending.id}","action":"CANCEL"}""")
+          .statusCode() shouldBe 200
+      post("/api/bolivia/v1/cidre-70s-saga", """{"vaultItemId":"${cidreItem.id}"}""")
+          .statusCode() shouldBe 200
+      post("/api/bolivia/v1/regulatory-gate", """{}""").statusCode() shouldBe 200
+      client
+          .send(
+              HttpRequest.newBuilder(URI("http://127.0.0.1:$port/api/bolivia/v1/regulatory-gate"))
+                  .header("Authorization", "Bearer $tok")
+                  .GET()
+                  .build(),
+              HttpResponse.BodyHandlers.ofString(),
+          )
+          .statusCode() shouldBe 200
+      val stepUpTarget = svc.snapshot(userA).vaultItems.first { it.state == VaultState.PENDIENTE }
+      val stepUpCh =
+          svc.createDynamicLinkingChallenge(
+              userA, stepUpTarget.id, svc.snapshot(userA).defaultDemoDeviceKeyId)
+      post("/api/bolivia/v1/request-stepup-otp", """{"challengeId":"${stepUpCh.challengeId}"}""")
+          .statusCode() shouldBe 200
+    } finally {
+      http.stop()
+    }
+
+    // 7. Verify non-destructive SQL rehydration across restart (`Claude P1-3`) & key ownership
+    // conflict (`Codex P1-04`)
+    shouldThrow<IllegalArgumentException> {
+      svc.sqlRepo.upsertHardwareKey("grpc_k1", "other_user_bo", "STRONGBOX", "SPKI_X", false, 100L)
+    }
+    val svcRehydrated =
+        BoliviaAiWorkspaceService(
+            qrRail = rail, cryptoVault = svc.cryptoVault, jdbcUrl = sharedJdbc)
+    (svcRehydrated.snapshot(userA).vaultItems.size >= 3) shouldBe true
+    svcRehydrated.sqlRepo.close()
+    svc.sqlRepo.purgeUserState("nonexistent_test_user")
+    svc.sqlRepo.close()
   }
 }

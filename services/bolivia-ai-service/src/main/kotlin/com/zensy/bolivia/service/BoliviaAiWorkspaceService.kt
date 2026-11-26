@@ -37,14 +37,24 @@ import com.zensy.bolivia.ports.AssistedWebToQrPort
 import com.zensy.bolivia.ports.BillerEcosystem
 import com.zensy.bolivia.ports.BillerLookupResult
 import com.zensy.bolivia.ports.BoliviaCityCode
+import com.zensy.bolivia.ports.CommerceCatalogItemDto
+import com.zensy.bolivia.ports.CommerceCatalogPort
+import com.zensy.bolivia.ports.DiasporaBillSettlementReceipt
+import com.zensy.bolivia.ports.DiasporaQuoteAndBillPort
 import com.zensy.bolivia.ports.DynamicLinkingChallenge
 import com.zensy.bolivia.ports.GroupCollectionKind
 import com.zensy.bolivia.ports.LedgerEnvelopeScope
+import com.zensy.bolivia.ports.MobileTopUpB2BPort
+import com.zensy.bolivia.ports.MobileTopUpExecutionDto
+import com.zensy.bolivia.ports.ProductSafetyCategory
 import com.zensy.bolivia.ports.ProviderDecryptedQrCobro
 import com.zensy.bolivia.ports.QrKind
 import com.zensy.bolivia.ports.QrRailResolutionAndPayPort
 import com.zensy.bolivia.ports.RailSettlementStage
+import com.zensy.bolivia.ports.ReceiptAndInvoiceOcrPort
+import com.zensy.bolivia.ports.ReceiptOcrExtractionResult
 import com.zensy.bolivia.ports.SiatInvoiceRecord
+import com.zensy.bolivia.ports.SovereignLlmRouterPort
 import com.zensy.bolivia.ports.UserId
 import com.zensy.bolivia.ports.VaultQrItem
 import com.zensy.bolivia.ports.VaultState
@@ -83,6 +93,8 @@ data class AssistantTurnOutcome(
     val deterministicFallbackUsed: Boolean,
     val remainingSessionTurns: Int,
     val blockedByGuardrail: Boolean = false,
+    val modelVersionTag: String = "deterministic-rules-bo-v1",
+    val executedToolName: String = "budget_single_count_ats",
 )
 
 @Serializable
@@ -141,9 +153,21 @@ class BoliviaAiWorkspaceService(
         SovereignGemma4DistillationAndEvalFactory(),
     private val partnerCartPort: AssistedWebToQrPort? = null,
     val dynamicLinking: P256DynamicLinkingEngine = P256DynamicLinkingEngine(),
+    val triRouter: SovereignLlmRouterPort = ResilientTriRouter(mlopsFactory),
+    private val receiptOcr: ReceiptAndInvoiceOcrPort = SafeAbstainingReceiptOcrEngine(),
+    private val voiceEngine: PrivateVoiceExpenseDraftEngine = PrivateVoiceExpenseDraftEngine(),
+    private val diasporaEngine: DiasporaQuoteAndBillPort = DeterministicDiasporaBillEngine(),
+    private val topUpEngine: MobileTopUpB2BPort = AuthorizedBoliviaMobileTopUpEngine(),
+    private val catalogPort: CommerceCatalogPort = ChavezAndFarmacorpCatalogAdapter(),
     private val clock: Clock = Clock.systemUTC(),
     jdbcUrl: String =
-        "jdbc:h2:mem:bolivia_ai_${UUID.randomUUID().toString().take(8)};MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
+        System.getenv("BOLIVIA_JDBC_URL")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "jdbc:h2:mem:bolivia_ai_${UUID.randomUUID().toString().take(8)};MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
+    val cryptoVault: Aes256GcmEnvelopeVault = Aes256GcmEnvelopeVault.forJdbcUrl(jdbcUrl),
+    private val operatingEnvironment: BoliviaOperatingEnvironment =
+        BoliviaOperatingEnvironment.SANDBOX_SYNTHETIC,
+    private val serverRegulatorySignoffs: RegulatoryComplianceSignoffs =
+        RegulatoryComplianceSignoffs(ds5519AgeticCopySeparationVerified = true),
 ) {
 
   companion object {
@@ -177,12 +201,31 @@ class BoliviaAiWorkspaceService(
 
   private data class SettledTx(val txId: String, val amountMinor: Long)
 
+  private data class CartOrderMetadata(
+      val merchantId: String,
+      val city: BoliviaCityCode,
+      val expectedTotalMinor: Long,
+      val buyerNit: String,
+      val buyerRazonSocial: String,
+  )
+
+  private data class IssuedChallengeMeta(
+      val userId: String,
+      val vaultItemId: String,
+      val sandboxStepUpCode: String?,
+      var otpAttempts: Int = 0,
+  )
+
   private val userLocks = ConcurrentHashMap<String, Any>()
   private val vaultByUser = ConcurrentHashMap<String, MutableList<VaultQrItem>>()
   private val rawPayloadByVaultId = ConcurrentHashMap<String, String>()
   private val hintByVaultId = ConcurrentHashMap<String, String>()
   private val txCodeByVaultItem = ConcurrentHashMap<String, String>()
   private val expectedCartTotalByVaultId = ConcurrentHashMap<String, Long>()
+  private val cartMetaByVaultId = ConcurrentHashMap<String, CartOrderMetadata>()
+  private val challengeMetaById = ConcurrentHashMap<String, IssuedChallengeMeta>()
+  private val diasporaIdempotencyByKey = ConcurrentHashMap<String, DiasporaBillSettlementReceipt>()
+  private val topUpIdempotencyByKey = ConcurrentHashMap<String, MobileTopUpExecutionDto>()
   private val siatByUser = ConcurrentHashMap<String, MutableList<SiatInvoiceRecord>>()
   private val siatLinksByUser = ConcurrentHashMap<String, MutableList<SiatLedgerLink>>()
   private val collectionsByUser =
@@ -196,16 +239,30 @@ class BoliviaAiWorkspaceService(
   private val userCiByUser = ConcurrentHashMap<String, String>()
   private val aiTurnsUsedByUser = ConcurrentHashMap<String, Int>()
   private val demoKeyPairs = ConcurrentHashMap<String, Pair<String, KeyPair>>()
+  private val reshareTokens = CleanReshareTokenManager()
+  private val diasporaReceiptsByUser =
+      ConcurrentHashMap<
+          String, java.util.concurrent.CopyOnWriteArrayList<DiasporaBillSettlementReceipt>>()
+  val sqlRepo: BoliviaExposedSqlRepository
 
   init {
-    runLiquibaseMigrations(jdbcUrl)
+    val dbUser = System.getenv("BOLIVIA_DB_USER") ?: "sa"
+    val dbPass = System.getenv("BOLIVIA_DB_PASS") ?: ""
+    runLiquibaseMigrations(jdbcUrl, dbUser, dbPass)
+    sqlRepo = BoliviaExposedSqlRepository(jdbcUrl, dbUser, dbPass)
     seedDefaults()
   }
 
   private fun lockFor(userId: UserId): Any = userLocks.computeIfAbsent(userId.value) { Any() }
 
-  private fun runLiquibaseMigrations(jdbcUrl: String) {
-    DriverManager.getConnection(jdbcUrl, "sa", "").use { conn ->
+  private fun runLiquibaseMigrations(jdbcUrl: String, dbUser: String, dbPass: String) {
+    DriverManager.getConnection(jdbcUrl, dbUser, dbPass).use { conn ->
+      if (jdbcUrl.startsWith("jdbc:h2:", ignoreCase = true)) {
+        conn
+            .prepareStatement(
+                "SELECT 1 FROM information_schema.tables WHERE LOWER(table_name) = 'qr_vault_item'")
+            .use { ps -> ps.executeQuery().use { rs -> if (rs.next()) return } }
+      }
       val database =
           DatabaseFactory.getInstance().findCorrectDatabaseImplementation(JdbcConnection(conn))
       val liquibase =
@@ -221,8 +278,13 @@ class BoliviaAiWorkspaceService(
   private fun seedDefaults() {
     SyntheticTesabizQrRailAdapter.defaultVerifiedMerchants().forEach {
       dynamicLinking.upsertMerchant4Eyes(it)
+      sqlRepo.upsertVerifiedMerchant(it)
     }
-    seedPersona(UserId("persona_elena_scz"))
+    sqlRepo.seedPublicTariffsAndCardRadar(
+        BoliviaTransparentComparatorAndAssistedCartEngine.defaultPublicTelcoCatalog(),
+        BoliviaTransparentComparatorAndAssistedCartEngine.defaultInformativeCardRadar(),
+    )
+    ensurePersona(UserId("persona_elena_scz"))
   }
 
   fun seedPersona(userId: UserId) {
@@ -234,6 +296,7 @@ class BoliviaAiWorkspaceService(
         hintByVaultId.remove(old.id)
         txCodeByVaultItem.remove(old.id)
         expectedCartTotalByVaultId.remove(old.id)
+        cartMetaByVaultId.remove(old.id)
       }
       vaultByUser[uid] = mutableListOf()
       siatByUser[uid] = mutableListOf()
@@ -278,14 +341,19 @@ class BoliviaAiWorkspaceService(
       val kp = P256DynamicLinkingEngine.generateP256KeyPair()
       val keyId = "hw_strongbox_${uid.takeLast(6)}_${UUID.randomUUID().toString().take(4)}"
       val spkiB64 = Base64.getEncoder().encodeToString(kp.public.encoded)
+      val enrolledMs = clock.millis() - (7L * 86_400_000L)
       dynamicLinking.registerDeviceKey(
           userId = userId,
           keyId = keyId,
           platform = "STRONGBOX",
           publicKeySpkiBase64 = spkiB64,
           attestationVerified = true,
-          enrolledAtMs = clock.millis() - (7L * 86_400_000L),
+          enrolledAtMs = enrolledMs,
       )
+      sqlRepo.upsertHardwareKey(keyId, uid, "STRONGBOX", spkiB64, true, enrolledMs)
+      gremialByUser[uid].orEmpty().forEach { e ->
+        sqlRepo.upsertMerchantAnalyticalTag(uid, e.txId, e.scope.name)
+      }
       demoKeyPairs[uid] = keyId to kp
 
       shareAndIntake(
@@ -382,19 +450,56 @@ class BoliviaAiWorkspaceService(
       platform: String = "WEBAUTHN_SANDBOX",
   ) {
     ensurePersona(userId)
+    check(operatingEnvironment == BoliviaOperatingEnvironment.SANDBOX_SYNTHETIC) {
+      "UNATTESTED_BROWSER_KEY_FORBIDDEN_IN_PRODUCTION"
+    }
+    val now = clock.millis()
+    sqlRepo.upsertHardwareKey(keyId, userId.value, platform, publicKeySpkiBase64, false, now)
     dynamicLinking.registerDeviceKey(
         userId = userId,
         keyId = keyId,
         platform = platform,
         publicKeySpkiBase64 = publicKeySpkiBase64,
         attestationVerified = false,
-        enrolledAtMs = clock.millis(),
+        enrolledAtMs = now,
     )
   }
 
   private fun ensurePersona(userId: UserId) {
-    if (!vaultByUser.containsKey(userId.value)) {
-      seedPersona(userId)
+    if (vaultByUser.containsKey(userId.value)) return
+    synchronized(lockFor(userId)) {
+      if (vaultByUser.containsKey(userId.value)) return
+      val uid = userId.value
+      if (sqlRepo.hasPersistedVaultForUser(uid)) {
+        val rehydrated = sqlRepo.loadRehydratedVaultItems(uid, cryptoVault)
+        val items = mutableListOf<VaultQrItem>()
+        for ((item, rawPlain) in rehydrated) {
+          items.add(item)
+          if (rawPlain != null) rawPayloadByVaultId[item.id] = rawPlain
+        }
+        vaultByUser[uid] = items
+        txCodeByVaultItem.putAll(sqlRepo.loadPersistedExecutionTxCodes(uid))
+        siatByUser.putIfAbsent(uid, mutableListOf())
+        siatLinksByUser.putIfAbsent(uid, mutableListOf())
+        collectionsByUser.putIfAbsent(uid, mutableListOf())
+        pasanakusByUser.putIfAbsent(uid, mutableListOf())
+        gremialByUser.putIfAbsent(uid, mutableListOf())
+        settledLedgerDebitsByUser.putIfAbsent(uid, mutableListOf())
+        knownRecipientsByUser.putIfAbsent(uid, mutableSetOf())
+        walletBalanceByUser.putIfAbsent(uid, 320_000L)
+        userCiByUser.putIfAbsent(uid, DEFAULT_USER_CI_NIT)
+        aiTurnsUsedByUser.putIfAbsent(uid, 0)
+        demoKeyPairs.computeIfAbsent(uid) {
+          val kp = P256DynamicLinkingEngine.generateP256KeyPair()
+          val kId = "hw_rehydrated_${uid.takeLast(6)}_${UUID.randomUUID().toString().take(4)}"
+          val spki = Base64.getEncoder().encodeToString(kp.public.encoded)
+          val ts = clock.millis() - (7L * 86_400_000L)
+          dynamicLinking.registerDeviceKey(userId, kId, "STRONGBOX", spki, true, ts)
+          kId to kp
+        }
+      } else {
+        seedPersona(userId)
+      }
     }
   }
 
@@ -528,7 +633,10 @@ class BoliviaAiWorkspaceService(
               userId = userId.value,
               rawQrSha256 = classification.sha256Hex,
               encryptedRawQr =
-                  "AES256GCM:" + Sha256Hex.of("local_wrap:" + classification.normalizedPayload),
+                  cryptoVault.encrypt(
+                      classification.normalizedPayload,
+                      "${userId.value}:${classification.sha256Hex}",
+                  ),
               qrKind = classification.qrKind,
               usoUnico = usoUnico,
               state = initialState,
@@ -554,6 +662,7 @@ class BoliviaAiWorkspaceService(
       rawPayloadByVaultId[item.id] = classification.normalizedPayload
       hintByVaultId[item.id] = expectedMerchantHint
       list.add(0, item)
+      sqlRepo.upsertVaultQrItem(item, decrypted?.cuentaDestino?.let(Sha256Hex::of))
       return ShareIntakeOutcome(accepted = true, routedTo = "QR_VAULT", vaultItem = item)
     }
   }
@@ -616,14 +725,41 @@ class BoliviaAiWorkspaceService(
           "CART_QR_AMOUNT_DRIFT_BLOCKED"
         }
       }
-      return dynamicLinking.issueChallenge(
-          userId = userId,
-          vaultItem = item,
-          deviceKeyId = deviceKeyId,
-          orderRef = orderRef,
-          nowMs = clock.millis(),
-      )
+      return dynamicLinking
+          .issueChallenge(
+              userId = userId,
+              vaultItem = item,
+              deviceKeyId = deviceKeyId,
+              orderRef = orderRef,
+              nowMs = clock.millis(),
+          )
+          .also { ch ->
+            challengeMetaById[ch.challengeId] =
+                IssuedChallengeMeta(
+                    userId = userId.value,
+                    vaultItemId = item.id,
+                    sandboxStepUpCode = ch.stepUpChallengeCode,
+                )
+            sqlRepo.recordDynamicLinkingChallenge(ch, deviceKeyId)
+          }
     }
+  }
+
+  fun resolveChallengeTargetVaultItem(userId: UserId, challengeId: String): String {
+    val meta = challengeMetaById[challengeId] ?: throw NoSuchElementException("NOT_FOUND")
+    if (meta.userId != userId.value) throw NoSuchElementException("NOT_FOUND")
+    return meta.vaultItemId
+  }
+
+  fun issueSandboxStepUpOtp(userId: UserId, challengeId: String): String? {
+    check(operatingEnvironment == BoliviaOperatingEnvironment.SANDBOX_SYNTHETIC) {
+      "OUT_OF_BAND_STEPUP_REQUIRED_IN_PRODUCTION"
+    }
+    val meta = challengeMetaById[challengeId] ?: throw NoSuchElementException("NOT_FOUND")
+    if (meta.userId != userId.value) throw NoSuchElementException("NOT_FOUND")
+    check(meta.otpAttempts < 3) { "STEPUP_OTP_MAX_ATTEMPTS_EXCEEDED" }
+    meta.otpAttempts += 1
+    return meta.sandboxStepUpCode
   }
 
   fun authorizeAndPay(
@@ -703,6 +839,8 @@ class BoliviaAiWorkspaceService(
                   nowMs = clock.millis(),
               )
           check(sigOk) { "DYNAMIC_LINKING_SIGNATURE_REJECTED" }
+          challengeMetaById.remove(challengeId)
+          sqlRepo.markChallengeConsumed(userId.value, challengeId)
 
           val derivedTxCode =
               txCodeByVaultItem.computeIfAbsent(current.id) {
@@ -710,18 +848,32 @@ class BoliviaAiWorkspaceService(
                   "ZBO-" + Sha256Hex.of("${userId.value}:${liveCobro.idQR}").take(24).uppercase()
                 } else {
                   "ZBO-" +
-                      Sha256Hex.of("${userId.value}:${current.id}:${UUID.randomUUID()}")
+                      Sha256Hex.of("${userId.value}:${current.id}:${challengeId}")
                           .take(24)
                           .uppercase()
                 }
               }
 
-          list[idx] =
+          val preRailInProcess =
               current.copy(
                   decryptedCobro = liveCobro,
                   state = VaultState.EN_PROCESO,
                   railStage = RailSettlementStage.INTERMEDIARY_RECEIVED,
               )
+          list[idx] = preRailInProcess
+          // Claude P1-3 remediated: durably persist EN_PROCESO + derivedTxCode BEFORE calling rail!
+          sqlRepo.upsertVaultQrItem(preRailInProcess, Sha256Hex.of(liveCobro.cuentaDestino))
+          sqlRepo.recordPaymentExecution(
+              executionIdVal = "exec_pre_${Sha256Hex.of(derivedTxCode).take(16)}",
+              userIdVal = userId.value,
+              vaultItemIdVal = preRailInProcess.id,
+              codTrans = derivedTxCode,
+              lecturaHash = Sha256Hex.of(liveCobro.codigoLectura),
+              idEif = null,
+              idQrc = null,
+              stage = RailSettlementStage.INTERMEDIARY_RECEIVED.name,
+              statusVal = VaultState.EN_PROCESO.name,
+          )
           liveCobro to derivedTxCode
         }
 
@@ -748,6 +900,18 @@ class BoliviaAiWorkspaceService(
                   else current.plannerCommitmentId,
           )
       list[idx] = updated
+      sqlRepo.upsertVaultQrItem(updated, cobroToPay.cuentaDestino.let(Sha256Hex::of))
+      sqlRepo.recordPaymentExecution(
+          executionIdVal = "exec_pre_${Sha256Hex.of(txCode).take(16)}",
+          userIdVal = userId.value,
+          vaultItemIdVal = updated.id,
+          codTrans = railRes.codTransComercio,
+          lecturaHash = Sha256Hex.of(cobroToPay.codigoLectura),
+          idEif = railRes.idTransEIF,
+          idQrc = railRes.idTransQRC,
+          stage = railRes.stage.name,
+          statusVal = railRes.vaultState.name,
+      )
 
       if (wasNotPaid && railRes.vaultState == VaultState.PAGADO) {
         val ledgerTxId = "tx_${txCode.lowercase()}"
@@ -812,6 +976,7 @@ class BoliviaAiWorkspaceService(
                   if (status.vaultState == VaultState.PAGADO) null else current.plannerCommitmentId,
           )
       list[idx] = updated
+      sqlRepo.upsertVaultQrItem(updated, cobro.cuentaDestino.let(Sha256Hex::of))
       if (status.vaultState == VaultState.PAGADO) {
         val ledgerTxId = "tx_${txCode.lowercase()}"
         val debits = settledLedgerDebitsByUser.getValue(userId.value)
@@ -844,6 +1009,7 @@ class BoliviaAiWorkspaceService(
       check(current.state != VaultState.EN_PROCESO) { "CANNOT_ARCHIVE_IN_PROCESS_QR" }
       val updated = current.copy(state = VaultState.ARCHIVADO, plannerCommitmentId = null)
       list[idx] = updated
+      sqlRepo.upsertVaultQrItem(updated)
       return updated
     }
   }
@@ -873,6 +1039,7 @@ class BoliviaAiWorkspaceService(
       val existing = list.firstOrNull { it.cuf == parsed.cuf }
       if (existing != null) return existing
       list.add(0, parsed)
+      sqlRepo.upsertSiatInvoice(parsed)
       if (!linkedTxId.isNullOrBlank() && parsed.totalMinor > 0L) {
         val settled =
             settledLedgerDebitsByUser.getValue(userId.value).firstOrNull { it.txId == linkedTxId }
@@ -926,6 +1093,7 @@ class BoliviaAiWorkspaceService(
         return prev
       }
       list.add(0, parsed)
+      sqlRepo.upsertSiatInvoice(parsed)
       return parsed
     }
   }
@@ -960,6 +1128,8 @@ class BoliviaAiWorkspaceService(
               existingActiveLinks = links,
           )
       links.add(link)
+      sqlRepo.insertSiatReconciliationLink(
+          link.id, userId.value, inv.id, plannerTxId, allocatedMinor, linkKind)
       val updatedTxIds = (inv.linkedPlannerTxIds + plannerTxId).distinct()
       invoices[invIdx] = inv.copy(linkedPlannerTxIds = updatedTxIds)
       return link
@@ -1025,6 +1195,7 @@ class BoliviaAiWorkspaceService(
             unitAmountMinor = unitAmountMinor,
         )
     synchronized(lockFor(userId)) { collectionsByUser.getValue(userId.value).add(0, created) }
+    sqlRepo.upsertDirectCollection(created)
     return created
   }
 
@@ -1044,6 +1215,7 @@ class BoliviaAiWorkspaceService(
           billerAndGremial.reconcileDirectSlotConfirmation(
               list[idx], slotId, confirmedAmountMinor, providerTxId)
       list[idx] = updated
+      sqlRepo.upsertDirectCollection(updated)
       return updated
     }
   }
@@ -1060,6 +1232,10 @@ class BoliviaAiWorkspaceService(
         billerAndGremial.createZeroCustodyPasanakuNotebook(
             userId, groupAlias, participantAliases, startDateIso, disclaimerAccepted)
     synchronized(lockFor(userId)) { pasanakusByUser.getValue(userId.value).add(0, nb) }
+    sqlRepo.upsertPasanakuNotebook(
+        nb,
+        kotlinx.serialization.json.Json.encodeToString(
+            ZeroCustodyPasanakuNotebook.serializer(), nb))
     return nb
   }
 
@@ -1181,6 +1357,14 @@ class BoliviaAiWorkspaceService(
           "CART_VAULT_VERIFICATION_DRIFT_BLOCKED"
         }
     expectedCartTotalByVaultId[vaultItem.id] = cart.totalWithDeliveryMinor
+    cartMetaByVaultId[vaultItem.id] =
+        CartOrderMetadata(
+            merchantId = "farmacorp",
+            city = city,
+            expectedTotalMinor = cart.totalWithDeliveryMinor,
+            buyerNit = userNit,
+            buyerRazonSocial = UntrustedTextSanitizer.sanitizeForDisplay(buyerRazonSocial),
+        )
     return handoff to vaultItem
   }
 
@@ -1243,10 +1427,12 @@ class BoliviaAiWorkspaceService(
   fun updateTrainingConsent(userId: UserId, granted: Boolean) {
     ensurePersona(userId)
     trainingConsentByUser[userId.value] = granted
+    sqlRepo.upsertGranularConsent(userId.value, "ai_anonymous_bolivia_training", granted)
     if (!granted) {
       nubefinOutboxByUser[userId.value]?.removeIf {
         it.provenance == DistillationProvenance.CONSENTED_USER_ANONYMIZED
       }
+      sqlRepo.purgeConsentedTracesFromOutbox()
     }
   }
 
@@ -1297,6 +1483,7 @@ class BoliviaAiWorkspaceService(
     nubefinOutboxByUser
         .computeIfAbsent(userId.value) { java.util.concurrent.CopyOnWriteArrayList() }
         .add(trace)
+    sqlRepo.insertNubefinOutboxTrace(trace)
     return trace
   }
 
@@ -1316,8 +1503,360 @@ class BoliviaAiWorkspaceService(
       input: CoarseZoneAggregateInput,
   ): Boolean {
     ensurePersona(userId)
-    return mlopsFactory.isSafeToPublishCoarseZoneAggregate(input)
+    val safe = mlopsFactory.isSafeToPublishCoarseZoneAggregate(input)
+    if (safe) {
+      sqlRepo.upsertCoarseZoneAggregate(input)
+    }
+    return safe
   }
+
+  // ==========================================================================
+  // Ola Cierre-2..4: Clean Reshare, F-110 ZIP, Receipt OCR, Voice, Diaspora,
+  // Mobile Top-Up, Chávez Instaleap, Cart Expiry Regen/Cancel, 70s Saga & Flags
+  // ==========================================================================
+
+  fun prepareCleanReshareToken(userId: UserId, vaultItemId: String): CleanReshareEphemeralToken {
+    ensurePersona(userId)
+    synchronized(lockFor(userId)) {
+      val item =
+          vaultByUser.getValue(userId.value).firstOrNull { it.id == vaultItemId }
+              ?: throw NoSuchElementException("NOT_FOUND")
+      check(item.antiQuishLevel != AntiQuishingLevel.QUISHING_SUSPECT_MISMATCH) {
+        "CANNOT_RESHARE_QUISHING_SUSPECT_QR"
+      }
+      check(item.state == VaultState.PENDIENTE || item.state == VaultState.REQUIERE_REVISION) {
+        "RESHARE_ONLY_ALLOWED_FOR_UNPAID_QR"
+      }
+      return reshareTokens.issue(userId, item.id, clock.millis())
+    }
+  }
+
+  fun consumeCleanReshareToken(userId: UserId, token: String): String? =
+      reshareTokens.consumeOnce(userId, token, clock.millis())
+
+  fun exportF110ZipBundle(userId: UserId, periodYm: String = "2026-11"): F110ExportZipBundle {
+    ensurePersona(userId)
+    val invoices = synchronized(lockFor(userId)) { siatByUser[userId.value].orEmpty().toList() }
+    return F110ZipBundleBuilder.buildZipBundle(periodYm, invoices)
+  }
+
+  fun ingestSharedReceiptOcr(
+      userId: UserId,
+      rawOcrTextOrMetadata: String,
+      statedConfidenceBps: Int,
+  ): ReceiptOcrExtractionResult {
+    ensurePersona(userId)
+    // Claude P1-6 remediated: returns verified A1 editable draft only; never auto-posts gremial
+    // sales or fabricates fake SFC fiscal authorization numbers!
+    return receiptOcr.extractStructuredReceipt(userId, rawOcrTextOrMetadata, statedConfidenceBps)
+  }
+
+  fun parseVoiceExpenseDraft(userId: UserId, transcriptEsBo: String): VoiceExpenseDraftResult {
+    ensurePersona(userId)
+    return voiceEngine.parseShortVoiceTranscript(transcriptEsBo)
+  }
+
+  fun payDiasporaFamilyBill(
+      senderUserId: UserId,
+      beneficiaryAliasBo: String,
+      ecosystem: BillerEcosystem,
+      billerCode: String,
+      customerReference: String,
+      billAmountBobMinor: Long,
+      idempotencyKey: String = "",
+  ): DiasporaBillSettlementReceipt {
+    ensurePersona(senderUserId)
+    if (operatingEnvironment == BoliviaOperatingEnvironment.LIVE_EIF_PRODUCTION) {
+      check(currentRegulatoryGateStatus().yellowIepRealMoneyEnabled) {
+        "BLOCKED_BY_REGULATORY_GATE_YELLOW_IEP"
+      }
+    }
+    val cleanAlias = UntrustedTextSanitizer.sanitizeForDisplay(beneficiaryAliasBo).trim()
+    val idem =
+        idempotencyKey.trim().ifEmpty {
+          "${senderUserId.value}:${ecosystem.name}:${billerCode.trim().uppercase()}:${customerReference.trim()}:$billAmountBobMinor"
+        }
+    diasporaIdempotencyByKey[idem]?.let {
+      return it
+    }
+    val receipt =
+        diasporaEngine.quoteAndSettleBoliviaFamilyBill(
+            senderUserId,
+            cleanAlias,
+            ecosystem,
+            billerCode,
+            customerReference,
+            billAmountBobMinor,
+        )
+    diasporaIdempotencyByKey[idem] = receipt
+    sqlRepo.upsertSavedBillerReference(
+        receipt.quoteId,
+        senderUserId.value,
+        ecosystem.name,
+        receipt.customerReferenceMasked,
+        cleanAlias,
+    )
+    synchronized(lockFor(senderUserId)) {
+      val txId = "tx_diasp_${receipt.quoteId.lowercase()}"
+      val debits = settledLedgerDebitsByUser.getValue(senderUserId.value)
+      if (debits.none { it.txId == txId }) {
+        debits.add(SettledTx(txId, billAmountBobMinor))
+        walletBalanceByUser.computeIfPresent(senderUserId.value) { _, bal ->
+          bal - billAmountBobMinor
+        }
+      }
+    }
+    diasporaReceiptsByUser
+        .computeIfAbsent(senderUserId.value) { java.util.concurrent.CopyOnWriteArrayList() }
+        .add(0, receipt)
+    return receipt
+  }
+
+  fun executeMobileTopUp(
+      userId: UserId,
+      operatorCode: String,
+      boliviaPhone8Digits: String,
+      packageBobMinor: Long,
+      idempotencyKey: String = "",
+  ): MobileTopUpExecutionDto {
+    ensurePersona(userId)
+    if (operatingEnvironment == BoliviaOperatingEnvironment.LIVE_EIF_PRODUCTION) {
+      check(currentRegulatoryGateStatus().yellowIepRealMoneyEnabled) {
+        "BLOCKED_BY_REGULATORY_GATE_YELLOW_IEP"
+      }
+    }
+    val idem =
+        idempotencyKey.trim().ifEmpty {
+          "${userId.value}:${operatorCode.trim().uppercase()}:${boliviaPhone8Digits.trim()}:$packageBobMinor"
+        }
+    topUpIdempotencyByKey[idem]?.let {
+      return it
+    }
+    val dto =
+        topUpEngine.executePrepaidTopUp(userId, operatorCode, boliviaPhone8Digits, packageBobMinor)
+    topUpIdempotencyByKey[idem] = dto
+    synchronized(lockFor(userId)) {
+      val txId = "tx_topup_${dto.topUpId.lowercase()}"
+      val debits = settledLedgerDebitsByUser.getValue(userId.value)
+      if (debits.none { it.txId == txId }) {
+        debits.add(SettledTx(txId, packageBobMinor))
+        walletBalanceByUser.computeIfPresent(userId.value) { _, bal -> bal - packageBobMinor }
+      }
+    }
+    return dto
+  }
+
+  fun searchCatalog(
+      userId: UserId,
+      merchantId: String,
+      city: BoliviaCityCode,
+      query: String,
+  ): List<CommerceCatalogItemDto> {
+    ensurePersona(userId)
+    return catalogPort.searchEligibleCatalog(merchantId, city, query)
+  }
+
+  fun compareRetailSkuTea(
+      userId: UserId
+  ): List<com.zensy.bolivia.comparator.EvaluatedSkuInstallmentOption> {
+    ensurePersona(userId)
+    val quotes =
+        listOf(
+            com.zensy.bolivia.comparator.RetailSkuInstallmentQuote(
+                merchantName = "elGenioX",
+                skuCode = "SAM-A55-256-BO",
+                productTitle = "Samsung Galaxy A55 5G 256GB",
+                city = BoliviaCityCode.SCZ,
+                cashPriceMinor = 310_000L,
+                deliveryFeeMinor = 0L,
+                officialWarrantyMonths = 12,
+                downPaymentMinor = 0L,
+                installmentsCount = 3,
+                monthlyInstallmentMinor = 103_333L,
+                financingLabel = "3 cuotas sin interés Banco Fortaleza",
+                isSponsored = false,
+            ),
+            com.zensy.bolivia.comparator.RetailSkuInstallmentQuote(
+                merchantName = "Dismac",
+                skuCode = "SAM-A55-256-BO",
+                productTitle = "Samsung Galaxy A55 5G 256GB",
+                city = BoliviaCityCode.SCZ,
+                cashPriceMinor = 325_000L,
+                deliveryFeeMinor = 2_500L,
+                officialWarrantyMonths = 12,
+                downPaymentMinor = 25_000L,
+                installmentsCount = 12,
+                monthlyInstallmentMinor = 31_000L,
+                financingLabel = "Minicuotas 12 meses",
+                isSponsored = true,
+            ),
+        )
+    val (org, spon) = comparatorAndCart.evaluateSkuInstallments(quotes)
+    return org + spon
+  }
+
+  fun buildAndVerifyChavezPaymentLinkQr(
+      userId: UserId,
+      city: BoliviaCityCode,
+      quantitiesBySku: Map<String, Int>,
+      buyerRazonSocial: String,
+  ): Pair<VerifiedAssistedCartQrHandoff, VaultQrItem> {
+    ensurePersona(userId)
+    require(quantitiesBySku.isNotEmpty() && quantitiesBySku.values.all { it in 1..10 }) {
+      "INVALID_CHAVEZ_CART_QUANTITIES"
+    }
+    val catalog = catalogPort.searchEligibleCatalog("chavez", city, "").associateBy { it.sku }
+    val lines =
+        quantitiesBySku.map { (sku, qty) ->
+          val item =
+              catalog[sku] ?: throw IllegalArgumentException("DISALLOWED_OR_RX_SKU_SB16:$sku")
+          require(item.safetyCategory != ProductSafetyCategory.RX_PRESCRIPTION_BLOCKED) {
+            "CLINICAL_RX_BLOCKED_SB16"
+          }
+          com.zensy.bolivia.comparator.EditableCartLine(
+              sku = item.sku,
+              sanitizedTitle = item.sanitizedTitle,
+              quantity = qty,
+              unitPriceMinor = item.unitPriceMinor,
+              lineSubtotalMinor = Math.multiplyExact(item.unitPriceMinor, qty.toLong()),
+          )
+        }
+    val subtotal = lines.sumOf { it.lineSubtotalMinor }
+    require(subtotal >= 3_000L) { "CHAVEZ_MINIMUM_ORDER_30_BS" }
+    val shipping = 1_200L
+    val total = Math.addExact(subtotal, shipping)
+    val userNit = userCiByUser.getOrDefault(userId.value, DEFAULT_USER_CI_NIT)
+    val cart =
+        com.zensy.bolivia.comparator.EditableAssistedCart(
+            cartId = "cart_chv_${UUID.randomUUID().toString().take(8)}",
+            userId = userId.value,
+            merchantId = "chavez",
+            city = city,
+            lines = lines,
+            merchandiseSubtotalMinor = subtotal,
+            deliveryFeeMinor = shipping,
+            totalWithDeliveryMinor = total,
+            buyerNit = userNit,
+            buyerRazonSocial = UntrustedTextSanitizer.sanitizeForDisplay(buyerRazonSocial),
+            merchantFulfillmentTermsEs =
+                "Despacho y devoluciones gestionados por Farmacias Chávez S.A. (modalidad Instaleap PAYMENT_LINK).",
+        )
+    val syntheticRail =
+        (qrRail as? SyntheticTesabizQrRailAdapter)
+            ?: throw IllegalStateException("CHAVEZ_SANDBOX_REQUIRES_SYNTHETIC_RAIL")
+    val chavezAdapter = SyntheticChavezInstaleapPartnerAdapter(syntheticRail)
+    val merchant = dynamicLinking.listMerchants().firstOrNull { it.merchantId == "chavez" }
+    val handoff =
+        comparatorAndCart.requestAndVerifyPartnerCartQr(
+            cart = cart,
+            partnerPort = chavezAdapter,
+            qrRail = qrRail,
+            verifiedMerchant = merchant,
+            nowMs = clock.millis(),
+        )
+    val intake =
+        shareAndIntake(
+            userId = userId,
+            rawPayload = handoff.partnerOrder.rawQr,
+            sourceHint = "Chávez Instaleap (${handoff.partnerOrder.orderRef})",
+            expectedMerchantHint = "Chavez",
+            userNote = "Pedido asistido ${handoff.partnerOrder.orderRef}",
+        )
+    val vaultItem = requireNotNull(intake.vaultItem)
+    expectedCartTotalByVaultId[vaultItem.id] = total
+    cartMetaByVaultId[vaultItem.id] =
+        CartOrderMetadata(
+            merchantId = "chavez",
+            city = city,
+            expectedTotalMinor = total,
+            buyerNit = userNit,
+            buyerRazonSocial = UntrustedTextSanitizer.sanitizeForDisplay(buyerRazonSocial),
+        )
+    sqlRepo.upsertAssistedCartEvidence(
+        idVal = cart.cartId,
+        userIdVal = userId.value,
+        merchantIdVal = "chavez",
+        orderRefVal = handoff.partnerOrder.orderRef,
+        itemsJson = lines.joinToString(",") { "${it.sku}x${it.quantity}" },
+        shippingMinorVal = shipping,
+        totalMinorVal = total,
+        resolvedQrId = handoff.verifiedDecryptedCobro.idQR,
+        confirmHash = Sha256Hex.of("${cart.cartId}:$total"),
+        statusVal = "QR_VERIFIED",
+    )
+    return handoff to vaultItem
+  }
+
+  /**
+   * REQ-B52 (`Claude P1-4` remediated): Regenerates or cancels an assisted-cart QR preserving exact
+   * merchant (`farmacorp` vs `chavez`), city, and buyer metadata, archiving the expired item ONLY
+   * after the fresh partner QR is verified.
+   */
+  fun regenerateOrCancelCartQr(
+      userId: UserId,
+      vaultItemId: String,
+      action: String,
+  ): VaultQrItem {
+    ensurePersona(userId)
+    val normalizedAction = action.trim().uppercase()
+    val meta =
+        synchronized(lockFor(userId)) {
+          val old =
+              vaultByUser.getValue(userId.value).firstOrNull { it.id == vaultItemId }
+                  ?: throw NoSuchElementException("NOT_FOUND")
+          check(old.state == VaultState.PENDIENTE || old.state == VaultState.VENCIDO) {
+            "CANNOT_REGENERATE_SETTLED_CART_QR"
+          }
+          cartMetaByVaultId[vaultItemId]
+              ?: throw IllegalArgumentException("NOT_AN_ASSISTED_CART_QR")
+        }
+    if (normalizedAction == "CANCEL") {
+      return archiveVaultQr(userId, vaultItemId)
+    }
+    require(normalizedAction == "REGENERATE") { "UNSUPPORTED_CART_EXPIRY_ACTION" }
+    val syntheticRail =
+        (qrRail as? SyntheticTesabizQrRailAdapter)
+            ?: throw IllegalStateException("REGENERATE_REQUIRES_PARTNER_ADAPTER")
+    val isChavez = meta.merchantId == "chavez"
+    val adapter: AssistedWebToQrPort =
+        if (isChavez) SyntheticChavezInstaleapPartnerAdapter(syntheticRail)
+        else SyntheticFarmacorpPartnerCartAdapter(syntheticRail)
+    val freshOrder =
+        adapter.requestPartnerOrderQr(
+            meta.merchantId,
+            meta.city,
+            meta.expectedTotalMinor,
+            meta.buyerNit,
+            meta.buyerRazonSocial,
+        )
+    val freshItem =
+        requireNotNull(
+            shareAndIntake(
+                    userId,
+                    freshOrder.rawQr,
+                    "${if (isChavez) "Chávez" else "Farmacorp"} QR Regenerado (${freshOrder.orderRef})",
+                    if (isChavez) "Chavez" else "Farmacorp",
+                    "Orden regenerada tras expiración",
+                )
+                .vaultItem) {
+              "REGENERATED_QR_INTAKE_FAILED"
+            }
+    expectedCartTotalByVaultId[freshItem.id] = meta.expectedTotalMinor
+    cartMetaByVaultId[freshItem.id] = meta
+    archiveVaultQr(userId, vaultItemId)
+    return freshItem
+  }
+
+  fun runDurable70sCidreSaga(userId: UserId, vaultItemId: String): Cidre70sSagaResult =
+      DurableCidre70sSagaCoordinator(this).runBounded70sReconciliation(userId, vaultItemId)
+
+  fun currentRegulatoryGateStatus(): RegulatoryGateStatus =
+      BoliviaRegulatoryFeatureFlagGate.evaluate(operatingEnvironment, serverRegulatorySignoffs)
+
+  fun evaluateRegulatoryGate(
+      targetEnv: BoliviaOperatingEnvironment,
+      signoffs: RegulatoryComplianceSignoffs,
+  ): RegulatoryGateStatus = BoliviaRegulatoryFeatureFlagGate.evaluate(targetEnv, signoffs)
 
   fun handleScopedAssistantTurn(
       userId: UserId,
@@ -1354,14 +1893,39 @@ class BoliviaAiWorkspaceService(
 
     val snap = snapshot(userId)
     val deterministicReply = buildDeterministicBoliviaSummary(snap, trimmed)
+    val authMetrics =
+        buildMap<String, String> {
+          put("posted", formatBs(snap.budgetView.postedExpensesMinor))
+          put("reserved", formatBs(snap.budgetView.reservedCommitmentsMinor))
+          snap.budgetView.availableToSpendMinor?.let { put("ats", formatBs(it)) }
+          put("f110", formatBs(snap.f110Pack.totalEligibleCredit13Minor))
+          put("margin", formatBs(snap.gremialSummary.netMerchantMarginMinor))
+          put("custody", "Bs 0.00")
+          put("pendingCount", snap.vaultItems.count { it.state == VaultState.PENDIENTE }.toString())
+          put(
+              "suspectCount",
+              snap.vaultItems
+                  .count { it.antiQuishLevel == AntiQuishingLevel.QUISHING_SUSPECT_MISMATCH }
+                  .toString())
+          put("verifiedCount", "1")
+          put("days20", snap.f110Pack.daysUntil20thDeadline.toString())
+          put("collectionsCount", snap.directCollections.size.toString())
+          put("zero", "0")
+          put("fourEyes", "4")
+          put("thirteenPct", "13")
+        }
 
     if (!aiEnabled) {
+      val routedOff =
+          triRouter.routeScopedTurn(userId, trimmed, false, authMetrics, deterministicReply)
       return AssistantTurnOutcome(
-          replyMarkdown = "**[Modo Sin IA Activo · 100% Determinista]** $deterministicReply",
-          autonomyTier = "A0",
+          replyMarkdown = routedOff.replyMarkdown,
+          autonomyTier = routedOff.autonomyTier,
           aiModeActive = false,
           deterministicFallbackUsed = true,
           remainingSessionTurns = (MAX_DEMO_AI_TURNS - used).coerceAtLeast(0),
+          modelVersionTag = routedOff.modelVersionTag,
+          executedToolName = routedOff.executedToolName,
       )
     }
 
@@ -1379,14 +1943,15 @@ class BoliviaAiWorkspaceService(
 
     val nextUsed = used + 1
     aiTurnsUsedByUser[userId.value] = nextUsed
-    val candidate = "En **Zensy Asistente Bolivia**: $deterministicReply"
-    val safeReply = if (passesCopyLint(candidate)) candidate else deterministicReply
+    val routed = triRouter.routeScopedTurn(userId, trimmed, true, authMetrics, deterministicReply)
     return AssistantTurnOutcome(
-        replyMarkdown = safeReply,
-        autonomyTier = "A0",
+        replyMarkdown = routed.replyMarkdown,
+        autonomyTier = routed.autonomyTier,
         aiModeActive = true,
-        deterministicFallbackUsed = false,
+        deterministicFallbackUsed = routed.usedDeterministicFallback,
         remainingSessionTurns = MAX_DEMO_AI_TURNS - nextUsed,
+        modelVersionTag = routed.modelVersionTag,
+        executedToolName = routed.executedToolName,
     )
   }
 
@@ -1436,6 +2001,7 @@ class BoliviaAiWorkspaceService(
         if (qrRail is SyntheticTesabizQrRailAdapter) {
           qrRail.resetForUser(userId)
         }
+        sqlRepo.purgeUserState(userId.value)
         seedPersona(userId)
       }
     }

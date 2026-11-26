@@ -367,7 +367,8 @@ data class PartnerCartQrOrder(
 )
 
 /**
- * KB-07: Partner-first Assisted Web-to-QR Port (`Farmacorp` Shopify pilot, `0` anti-bot scraping).
+ * KB-07: Partner-first Assisted Web-to-QR Port (`Farmacorp` Shopify & `Chávez` Instaleap pilots,
+ * `0` anti-bot scraping).
  */
 interface AssistedWebToQrPort {
   fun requestPartnerOrderQr(
@@ -377,4 +378,153 @@ interface AssistedWebToQrPort {
       buyerNit: String,
       buyerName: String,
   ): PartnerCartQrOrder
+}
+
+// ============================================================================
+// Remaining Hexagonal Ports (KB-06, KB-08..KB-12 + Diaspora REQ-B35 & TopUp REQ-B38)
+// ============================================================================
+
+@Serializable
+data class CommerceCatalogItemDto(
+    val merchantId: String,
+    val sku: String,
+    val ean13: String,
+    val sanitizedTitle: String,
+    val unitPriceMinor: Long,
+    val stockAvailable: Int,
+    val safetyCategory: ProductSafetyCategory,
+)
+
+/** KB-06: Structured Commerce Catalog Port (`Farmacorp` Shopify, `Chávez` Instaleap). */
+interface CommerceCatalogPort {
+  fun searchEligibleCatalog(
+      merchantId: String,
+      city: BoliviaCityCode,
+      query: String,
+  ): List<CommerceCatalogItemDto>
+}
+
+@Serializable
+data class PlannerSingleCountSnapshotDto(
+    val postedExpensesMinor: Long,
+    val reservedCommitmentsMinor: Long,
+    val fiscalBackedPortionMinor: Long,
+    val availableToSpendMinor: Long?,
+    val atsReliable: Boolean,
+)
+
+/** KB-08: Bridge Port to `Zensy Dynamic Budget Planner` (`0` double counting). */
+interface PlannerCommitmentAndLedgerPort {
+  fun projectSingleCountBudget(
+      userId: UserId,
+      settledDebitsMinor: List<Long>,
+      pendingCommitmentsMinor: List<Long>,
+      linkedSiatMinor: List<Long>,
+      verifiedWalletBalanceMinor: Long?,
+  ): PlannerSingleCountSnapshotDto
+}
+
+/** KB-09: Verified Public Tariff & ASFI Bank Card Radar Port. */
+interface BoliviaTariffAndCardRadarPort {
+  fun listVerifiedTelcoPlans(city: BoliviaCityCode): List<String>
+
+  fun listVerifiedCardRadarSummaries(): List<String>
+}
+
+@Serializable
+data class ReceiptOcrExtractionResult(
+    val accepted: Boolean,
+    val abstainedReasonCode: String? = null,
+    val confidenceBps: Int,
+    val docKind: String,
+    val nitEmisor: String? = null,
+    val numeroDocumentoRef: String? = null,
+    val amountMinor: Long? = null,
+    val issuedDateIso: String? = null,
+)
+
+/** KB-10: Safe-Abstaining Multimodal Receipt & Utility Bill OCR Port (`REQ-B14`, `REQ-B34`). */
+interface ReceiptAndInvoiceOcrPort {
+  fun extractStructuredReceipt(
+      userId: UserId,
+      rawOcrTextOrMetadata: String,
+      statedConfidenceBps: Int,
+  ): ReceiptOcrExtractionResult
+}
+
+/** KB-11: `0% PII` Apache-2.0 Nubefin Distillation Sink Port (`JSONL` + `Parquet`). */
+interface DistillationSinkPort {
+  fun recordVerifiedCleanTrace(traceId: String, sanitizedPrompt: String, structuredTarget: String)
+}
+
+@Serializable
+data class RoutedAssistantGeneration(
+    val replyMarkdown: String,
+    val modelVersionTag: String,
+    val executedToolName: String,
+    val autonomyTier: String,
+    val usedDeterministicFallback: Boolean,
+)
+
+/**
+ * KB-12: Resilient Tri-Router Port (`Gemini Flash` <-> `Claude` <-> `Gemma 4` Shadow + Fallback).
+ */
+interface SovereignLlmRouterPort {
+  fun routeScopedTurn(
+      userId: UserId,
+      sanitizedPrompt: String,
+      aiEnabled: Boolean,
+      authoritativeMetrics: Map<String, String>,
+      deterministicSummary: String,
+  ): RoutedAssistantGeneration
+}
+
+@Serializable
+data class DiasporaBillSettlementReceipt(
+    val quoteId: String,
+    val senderUserId: String,
+    val beneficiaryAliasBo: String,
+    val ecosystem: BillerEcosystem,
+    val billerCode: String,
+    val customerReferenceMasked: String,
+    val billAmountBobMinor: Long,
+    val fxRateBobPerUsdScaled10000: Long,
+    val senderFeeUsdMinor: Long,
+    val totalChargedUsdMinor: Long,
+    val senderReceiptCode: String,
+    val boliviaConciliatedReceiptCode: String,
+)
+
+/**
+ * REQ-B35 (`JB-04`): Diaspora Direct Family Bill Payment Port (`USD -> BOB` via `quote-service`).
+ */
+interface DiasporaQuoteAndBillPort {
+  fun quoteAndSettleBoliviaFamilyBill(
+      senderUserId: UserId,
+      beneficiaryAliasBo: String,
+      ecosystem: BillerEcosystem,
+      billerCode: String,
+      customerReference: String,
+      billAmountBobMinor: Long,
+  ): DiasporaBillSettlementReceipt
+}
+
+@Serializable
+data class MobileTopUpExecutionDto(
+    val topUpId: String,
+    val operatorCode: String,
+    val phoneMasked: String,
+    val packageBobMinor: Long,
+    val status: String,
+    val siatCredit13Minor: Long,
+)
+
+/** REQ-B38: Authorized B2B Mobile Top-Up Port (`Entel`, `Tigo`, `Viva`). */
+interface MobileTopUpB2BPort {
+  fun executePrepaidTopUp(
+      userId: UserId,
+      operatorCode: String,
+      boliviaPhone8Digits: String,
+      packageBobMinor: Long,
+  ): MobileTopUpExecutionDto
 }

@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { decodeQrFromImageFile } from "./qrImageDecoder";
 import {
   createInitialSyntheticSnapshot,
   recomputeBudgetSnapshot,
@@ -61,6 +62,9 @@ interface PendingChallengeModal {
   serverNonce: string;
   expiresAtMs: number;
   requiresStepUp: boolean;
+  deviceKeyId?: string;
+  stepUpChallengeCode?: string | null;
+  fromServer?: boolean;
 }
 
 export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = ({
@@ -82,12 +86,20 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
     createInitialSyntheticSnapshot()
   );
 
-  // QWB-4 & QWB-5 interactive states
+  // QWB-4 & QWB-5 & Ola Cierre-3..4 interactive states
+  const activeSignerRef = useRef<Awaited<ReturnType<typeof createBrowserP256Signer>> | null>(null);
   const [kwhInput, setKwhInput] = useState<number>(68);
+  const [cartMerchant, setCartMerchant] = useState<"farmacorp" | "chavez">("farmacorp");
   const [cartSunQty, setCartSunQty] = useState<number>(1);
   const [cartVitQty, setCartVitQty] = useState<number>(1);
   const [cartCity, setCartCity] = useState<"SCZ" | "LPZ" | "CBBA">("SCZ");
   const [cartBuyerNit, setCartBuyerNit] = useState<string>("4829104");
+  const [diasporaResult, setDiasporaResult] = useState<string>("");
+  const [topupOperator, setTopupOperator] = useState<"ENTEL" | "TIGO" | "VIVA">("ENTEL");
+  const [topupPhone, setTopupPhone] = useState<string>("70012345");
+  const [voiceDraftInput, setVoiceDraftInput] = useState<string>(
+    "Anotame 45 bolivianos de trufi al mercado"
+  );
   const [whatsAppInput, setWhatsAppInput] = useState<string>("");
   const [whatsAppReplyBanner, setWhatsAppReplyBanner] = useState<string>(
     "Canal WhatsApp Business acotado al servicio Zensy (Política Meta 15-ene-2026 · trainingEligible=false)."
@@ -139,15 +151,71 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
 
   const [assistantPrompt, setAssistantPrompt] = useState<string>("");
   const [assistantLog, setAssistantLog] = useState<
-    Array<{ prompt: string; reply: string; aiActive: boolean; blocked?: boolean }>
+    Array<{
+      prompt: string;
+      reply: string;
+      aiActive: boolean;
+      blocked?: boolean;
+      toolTag?: string;
+      modelTag?: string;
+    }>
   >([
     {
       prompt: "Estado inicial de seguridad",
       reply:
         "En Zensy Asistente Bolivia tienes 2 QRs verificados listos en Bóveda y 1 QR retenido por alerta ASFI Anti-Quishing (destinatario bancario distinto a FARMACORP S.A.).",
-      aiActive: true
+      aiActive: true,
+      toolTag: "vault_anti_quish_summary",
+      modelTag: "tri-router:gemma-4-26b-a4b-it-shadow+verified"
     }
   ]);
+
+  function applyServerSnapshot(data: unknown) {
+    if (!data || typeof data !== "object") return;
+    const rec = data as Partial<BoliviaWorkspaceSnapshot> & {
+      f110Pack?: { daysUntil20thDeadline?: number };
+    };
+    if (!Array.isArray(rec.vaultItems)) return;
+    const packDays = rec.f110Pack?.daysUntil20thDeadline;
+    setSnapshot((prev) => ({
+      ...prev,
+      ...(rec as BoliviaWorkspaceSnapshot),
+      daysUntilF110Deadline:
+        typeof rec.daysUntilF110Deadline === "number"
+          ? rec.daysUntilF110Deadline
+          : typeof packDays === "number"
+            ? packDays
+            : prev.daysUntilF110Deadline
+    }));
+  }
+
+  async function apiCallJson<T = unknown>(
+    path: string,
+    method: "GET" | "POST",
+    bodyObj?: unknown
+  ): Promise<T | null> {
+    if (apiBaseUrl === undefined) return null;
+    const headers: Record<string, string> = {};
+    if (method === "POST") headers["Content-Type"] = "application/json";
+    if (sandboxBearerToken) headers.Authorization = `Bearer ${sandboxBearerToken}`;
+    try {
+      const r = await fetch(`${apiBaseUrl}${path}`, {
+        method,
+        headers,
+        credentials: "same-origin",
+        body: method === "POST" ? JSON.stringify(bodyObj ?? {}) : undefined
+      });
+      if (!r.ok) return null;
+      return (await r.json()) as T;
+    } catch {
+      return null;
+    }
+  }
+
+  async function refreshLiveBackendState(): Promise<void> {
+    const data = await apiCallJson("/api/bolivia/v1/state", "GET");
+    if (data) applyServerSnapshot(data);
+  }
 
   useEffect(() => {
     try {
@@ -174,19 +242,8 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
     })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (!cancelled && data && Array.isArray(data.vaultItems)) {
-          const packDays = (data as { f110Pack?: { daysUntil20thDeadline?: number } }).f110Pack
-            ?.daysUntil20thDeadline;
-          setSnapshot((prev) => ({
-            ...prev,
-            ...(data as BoliviaWorkspaceSnapshot),
-            daysUntilF110Deadline:
-              typeof data.daysUntilF110Deadline === "number"
-                ? data.daysUntilF110Deadline
-                : typeof packDays === "number"
-                  ? packDays
-                  : prev.daysUntilF110Deadline
-          }));
+        if (!cancelled && data) {
+          applyServerSnapshot(data);
         }
       })
       .catch(() => {
@@ -238,6 +295,25 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
         paperBg: "#FAF7F0"
       };
 
+  async function handleQrImageUpload(file: File | undefined) {
+    if (!file) return;
+    const decoded = await decodeQrFromImageFile(file);
+    if (!decoded.accepted || !decoded.rawPayload) {
+      const msg =
+        decoded.rejectionCode === "AMBIGUOUS_MULTI_QR_IMAGE"
+          ? "Bloqueado por REQ-B04: se detectaron múltiples QRs distintos en la misma imagen. Recorta únicamente el QR deseado."
+          : `Imagen rechazada sin llamadas de red (${decoded.rejectionCode ?? "SIN_QR"} · ${decoded.elapsedMs}ms).`;
+      setStatusBanner(msg);
+      return;
+    }
+    handleShareIntake({
+      rawPayload: decoded.rawPayload,
+      sourceHint: `Imagen Galería Offline (${decoded.elapsedMs}ms)`,
+      expectedMerchantHint: expectedMerchantDraft,
+      userNote: `Decodificado local: ${file.name.slice(0, 32)}`
+    });
+  }
+
   function handleShareIntake(params: {
     rawPayload: string;
     sourceHint: string;
@@ -248,6 +324,22 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
     if (!raw) {
       setStatusBanner("Rechazado: el contenido compartido está vacío.");
       return;
+    }
+    if (apiBaseUrl !== undefined) {
+      void apiCallJson<{ routedTo?: string; vaultItem?: VaultQrItem }>("/api/bolivia/v1/share-qr", "POST", {
+        rawPayload: raw,
+        sourceHint: params.sourceHint,
+        expectedMerchantHint: params.expectedMerchantHint,
+        userNote: params.userNote,
+        detectedQrCount: 1
+      }).then((res) => {
+        if (res) {
+          void refreshLiveBackendState();
+          if (res.routedTo === "SIAT_ORGANIZER") {
+            setActiveTab("siat");
+          }
+        }
+      });
     }
 
     // 1. Strict HTTPS SIAT URL (`isAllowedSiatUrl`) or 12-field SFC pipe -> route straight to SIAT F-110 v4 (`REQ-B13`)
@@ -394,6 +486,44 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
     }
     if (!item.decryptedCobro) return;
 
+    const signer = await createBrowserP256Signer();
+    activeSignerRef.current = signer;
+
+    if (apiBaseUrl !== undefined) {
+      await apiCallJson("/api/bolivia/v1/register-key", "POST", {
+        keyId: signer.keyId,
+        publicKeySpkiBase64: signer.publicKeySpkiBase64,
+        platform: "WEBAUTHN_SANDBOX"
+      });
+      const srvCh = await apiCallJson<{
+        challengeId: string;
+        canonicalJson: string;
+        digestSha256Hex: string;
+        deviceKeyId: string;
+        requiresStepUp: boolean;
+      }>("/api/bolivia/v1/challenge", "POST", {
+        vaultItemId: item.id,
+        deviceKeyId: signer.keyId,
+        orderRef: `ORD-${item.id.slice(-6).toUpperCase()}`
+      });
+      if (srvCh) {
+        setStepUpChecked(!srvCh.requiresStepUp);
+        setChallengeModal({
+          item,
+          challengeId: srvCh.challengeId,
+          canonicalJson: srvCh.canonicalJson,
+          digestPreview: `sha256:${srvCh.digestSha256Hex.slice(0, 24)}...`,
+          serverNonce: srvCh.challengeId,
+          expiresAtMs: Date.now() + 120_000,
+          requiresStepUp: srvCh.requiresStepUp,
+          deviceKeyId: srvCh.deviceKeyId,
+          stepUpChallengeCode: null,
+          fromServer: true
+        });
+        return;
+      }
+    }
+
     const serverNonce = `nonce_${cryptoRandomHex(12)}`;
     const expiresAtMs = Date.now() + 120_000;
     const canonicalJson = buildCanonicalLinkingJson({
@@ -401,7 +531,7 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
       codEIF: item.decryptedCobro.codEIF,
       codMoneda: item.decryptedCobro.codMoneda,
       cuentaDestino: item.decryptedCobro.cuentaDestino,
-      deviceKeyId: snapshot.defaultDemoDeviceKeyId,
+      deviceKeyId: signer.keyId,
       expiresAtMs,
       idQR: item.decryptedCobro.idQR,
       importeMinor: item.decryptedCobro.importeMinor,
@@ -422,7 +552,9 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
       digestPreview: `sha256:${realDigestHex.slice(0, 24)}...`,
       serverNonce,
       expiresAtMs,
-      requiresStepUp
+      requiresStepUp,
+      deviceKeyId: signer.keyId,
+      fromServer: false
     });
   }
 
@@ -432,12 +564,48 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
       setStatusBanner("Confirma la verificación reforzada (monto > Bs 400 o destinatario nuevo).");
       return;
     }
-    const signer = await createBrowserP256Signer();
+    const signer = activeSignerRef.current ?? (await createBrowserP256Signer());
     const signatureB64 = await signer.signCanonical(challengeModal.canonicalJson);
     setLastSignatureProof(`${signer.keyId}:${signatureB64.slice(0, 24)}...`);
 
     const targetId = challengeModal.item.id;
     const isCidreTimeout = challengeModal.item.decryptedCobro?.idQR === "QRC-CIDRE-50700";
+
+    if (apiBaseUrl !== undefined && challengeModal.fromServer) {
+      let stepUpOtp: string | null = null;
+      if (challengeModal.requiresStepUp && stepUpChecked) {
+        const otpResp = await apiCallJson<{ simulatedSandboxOtp?: string | null }>(
+          "/api/bolivia/v1/request-stepup-otp",
+          "POST",
+          { challengeId: challengeModal.challengeId }
+        );
+        stepUpOtp = otpResp?.simulatedSandboxOtp ?? null;
+      }
+      const paidItem = await apiCallJson<VaultQrItem>("/api/bolivia/v1/authorize-pay", "POST", {
+        vaultItemId: targetId,
+        challengeId: challengeModal.challengeId,
+        deviceKeyId: challengeModal.deviceKeyId ?? signer.keyId,
+        signatureBase64: signatureB64,
+        stepUpChallengeCode: stepUpOtp
+      });
+      setChallengeModal(null);
+      if (!paidItem) {
+        setStatusBanner(
+          "Autorización rechazada o sin confirmación del servidor: el QR permanece sin cobro en tu Bóveda."
+        );
+        return;
+      }
+      await refreshLiveBackendState();
+      setStatusBanner(
+        paidItem.state === "EN_PROCESO"
+          ? "Silencio bancario CIDRE detectado (hasta 70s): QR marcado EN_PROCESO en SQL y protegido contra doble débito."
+          : "Firma ECDSA P-256 verificada en servidor y pago conciliado con el ledger (PAGADO)."
+      );
+      hostAdapter?.onAuditEvent?.("bolivia_qr_authorized", {
+        outcome: paidItem.state === "EN_PROCESO" ? "in_process" : "settled"
+      });
+      return;
+    }
 
     setChallengeModal(null);
     setSnapshot((prev) => {
@@ -471,6 +639,11 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
   }
 
   function handleReconcileQr(itemId: string) {
+    if (apiBaseUrl !== undefined) {
+      void apiCallJson("/api/bolivia/v1/cidre-70s-saga", "POST", { vaultItemId: itemId }).then(() =>
+        refreshLiveBackendState()
+      );
+    }
     setSnapshot((prev) => {
       const nextItems = prev.vaultItems.map((it): VaultQrItem =>
         it.id === itemId
@@ -480,11 +653,66 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
       return recomputeBudgetSnapshot({ ...prev, vaultItems: nextItems });
     });
     setStatusBanner(
-      "Reconciliación idempotente completada vía payment-status: QR confirmado como PAGADO (0 cobros duplicados)."
+      "Saga durable CIDRE 70s completada vía payment-status: QR confirmado como PAGADO (0 cobros duplicados)."
     );
   }
 
+  function handleCleanReshare(item: VaultQrItem) {
+    hostAdapter?.onCleanReshare?.(item);
+    if (apiBaseUrl !== undefined) {
+      void apiCallJson<{ token: string; ttlSeconds: number }>("/api/bolivia/v1/clean-reshare", "POST", {
+        vaultItemId: item.id
+      }).then((res) => {
+        if (res) {
+          setStatusBanner(
+            `Token efímero ${res.token.slice(0, 14)}... (TTL ${res.ttlSeconds}s) listo para re-compartir sin dejar copias en Fotos.`
+          );
+        }
+      });
+    }
+    setStatusBanner(
+      `Token efímero rsh_${cryptoRandomHex(6)} (TTL 180s) listo para re-compartir a otro banco (0 residuos en Fotos).`
+    );
+  }
+
+  function handleRegenerateCartQr(item: VaultQrItem) {
+    if (apiBaseUrl !== undefined) {
+      void apiCallJson<VaultQrItem>("/api/bolivia/v1/cart-expiry-action", "POST", {
+        vaultItemId: item.id,
+        action: "REGENERATE"
+      }).then((fresh) => {
+        if (fresh) {
+          void refreshLiveBackendState();
+          setStatusBanner(`Orden QR regenerada limpiamente (${fresh.id}) tras expiración (REQ-B52).`);
+        }
+      });
+    }
+    const regenRef = `REGEN-${cryptoRandomHex(3).toUpperCase()}`;
+    setSnapshot((prev) =>
+      recomputeBudgetSnapshot({
+        ...prev,
+        vaultItems: [
+          {
+            ...item,
+            id: `vqr_regen_${cryptoRandomHex(4)}`,
+            state: "PENDIENTE",
+            sourceHint: `Orden QR Regenerada (${regenRef})`
+          },
+          ...prev.vaultItems.map((it): VaultQrItem =>
+            it.id === item.id ? { ...it, state: "ARCHIVADO", plannerCommitmentId: null } : it
+          )
+        ]
+      })
+    );
+    setStatusBanner(`Orden QR regenerada (${regenRef}) y anterior archivada sin doble compromiso (REQ-B52).`);
+  }
+
   function handleArchiveQr(itemId: string) {
+    if (apiBaseUrl !== undefined) {
+      void apiCallJson("/api/bolivia/v1/archive-qr", "POST", { vaultItemId: itemId }).then(() =>
+        refreshLiveBackendState()
+      );
+    }
     setSnapshot((prev) =>
       recomputeBudgetSnapshot({
         ...prev,
@@ -556,6 +784,169 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
         siatInvoices: [record, ...prev.siatInvoices]
       });
     });
+  }
+
+  function handleExportZipF110() {
+    if (apiBaseUrl !== undefined) {
+      void apiCallJson<{ entryFileNames: string[]; eligibleInvoiceCount: number }>(
+        "/api/bolivia/v1/siat-export-zip",
+        "GET"
+      ).then((res) => {
+        if (res) {
+          setExportedCsvPreview(
+            `ZIP F-110 v4 generado (${res.eligibleInvoiceCount} facturas): ${res.entryFileNames.join(", ")}`
+          );
+          setStatusBanner("Paquete ZIP F-110 v4 (CSV + JSON + XMLs) generado con 0 credenciales SIAT.");
+        }
+      });
+    }
+    const eligibleCount = snapshot.siatInvoices.filter(
+      (i) => i.within120Days && i.fiscalState !== "ANULADA_O_RECTIFICADA" && i.totalMinor > 0
+    ).length;
+    setExportedCsvPreview(
+      `ZIP F-110 v4 (REQ-B18 · ${eligibleCount} facturas): f110_2026-11_resumen.csv, f110_2026-11_facturas.json, respaldos_xml/*.xml`
+    );
+    setStatusBanner("Paquete ZIP F-110 v4 (CSV + JSON + XMLs) exportado con 0 credenciales SIAT.");
+  }
+
+  function handleReceiptOcrIngest(mode: "utility" | "gremial") {
+    const sampleText =
+      mode === "utility"
+        ? "CRE ENERGIA ELECTRICA NIT: 1028113024 FAC: 77102 FECHA 2026-11-24 TOTAL Bs 184.00"
+        : "COMPROBANTE QR EXTERNO NIT: 5910234 COMP: EXT-8812 FECHA 2026-11-26 TOTAL Bs 95.00";
+    if (apiBaseUrl !== undefined) {
+      void apiCallJson<{ accepted: boolean; amountMinor?: number }>("/api/bolivia/v1/receipt-ocr", "POST", {
+        rawOcrText: sampleText,
+        confidenceBps: 9_350
+      }).then(() => refreshLiveBackendState());
+    }
+    if (mode === "utility") {
+      setSnapshot((prev) => {
+        const ocrCuf = "OCR-UTILITY-CRE-77102-20261124";
+        if (prev.siatInvoices.some((i) => i.cuf === ocrCuf)) return prev;
+        return recomputeBudgetSnapshot({
+          ...prev,
+          siatInvoices: [
+            {
+              id: `siat_ocr_${cryptoRandomHex(4)}`,
+              userId: prev.userId,
+              nitEmisor: "1028113024",
+              cuf: ocrCuf,
+              numeroFactura: "77102",
+              docKind: "UTILITY_HOME_OCR_RND",
+              issuedDateIso: "2026-11-24",
+              totalMinor: 18_400,
+              rcIvaBaseMinor: 17_000,
+              credit13Minor: computeRcIva13MinorHalfEven(17_000),
+              fiscalState: "CAPTURADA",
+              within120Days: true,
+              linkedPlannerTxIds: []
+            },
+            ...prev.siatInvoices
+          ]
+        });
+      });
+      setStatusBanner(
+        "OCR Recibo Físico (KB-10 · confianza 93,5% >= 85%): servicio domiciliario CRE Bs 184,00 incorporado sin alucinación."
+      );
+    } else {
+      handleAddGremialMovement("MERCHANT_SALE_QR", 9_500, "Váucher QR externo conciliado por OCR (>=85%)");
+      setStatusBanner(
+        "Váucher QR externo conciliado por OCR seguro (93,5% >= 85% · REQ-B34): +Bs 95,00 en vista gremial."
+      );
+    }
+  }
+
+  function handleDiasporaFamilyBillPay() {
+    if (billerEco === "RUAT_REMINDER_ONLY" || billerEco === "UNIVIDA_SOAT_REMINDER_ONLY") {
+      setDiasporaResult(
+        "Bloqueado: RUAT/SOAT operan en modo recordatorio; selecciona Síntesis, Libélula o PagoFácil para pago diáspora."
+      );
+      return;
+    }
+    if (apiBaseUrl !== undefined) {
+      void apiCallJson<{
+        quoteId: string;
+        totalChargedUsdMinor: number;
+        senderReceiptCode: string;
+        boliviaConciliatedReceiptCode: string;
+      }>("/api/bolivia/v1/diaspora-bill-pay", "POST", {
+        beneficiaryAliasBo: "Hogar Madre Bolivia",
+        ecosystem: billerEco,
+        billerCode: "CRE",
+        customerReference: billerRef.trim() || "DPTO-4B",
+        billAmountBobMinor: 35_000
+      }).then((res) => {
+        if (!res) {
+          setStatusBanner("Error de conexión al cotizar pago diáspora: no se realizó ningún cargo.");
+          return;
+        }
+        void refreshLiveBackendState();
+        setDiasporaResult(
+          `Simulación JB-04 (${res.quoteId}): ${formatMoneyMinor(res.totalChargedUsdMinor, "USD")} (TC 6,96) · ${res.senderReceiptCode} + ${res.boliviaConciliatedReceiptCode}`
+        );
+        setStatusBanner("Cotización y simulación diáspora confirmadas por el servidor.");
+      });
+      return;
+    }
+    setDiasporaResult(
+      "Simulación Diáspora USD → BOB (JB-04 · quote-service TC 6,96): USD 51.28 por Bs 350,00 · Recibo doble simulado (Exterior + Hogar Bolivia)."
+    );
+    setStatusBanner("Simulación de servicio familiar en Bolivia completada (0 efectivo intermediado).");
+  }
+
+  function handleMobileTopUp() {
+    const cleanPhone = topupPhone.trim();
+    if (!/^[67]\d{7}$/.test(cleanPhone)) {
+      setStatusBanner("Ingresa un celular prepago boliviano válido de 8 dígitos (inicia en 6 o 7).");
+      return;
+    }
+    if (apiBaseUrl !== undefined) {
+      void apiCallJson<{ operatorCode: string; phoneMasked: string; status: string }>(
+        "/api/bolivia/v1/mobile-topup",
+        "POST",
+        {
+          operatorCode: topupOperator,
+          boliviaPhone8Digits: cleanPhone,
+          packageBobMinor: 3_000
+        }
+      ).then((res) => {
+        if (!res) {
+          setStatusBanner("Recarga no confirmada por el servidor: no se realizó ningún cargo.");
+          return;
+        }
+        void refreshLiveBackendState();
+        setStatusBanner(
+          `Recarga ${res.operatorCode} (${res.phoneMasked} · Bs 30,00 · ${res.status}) confirmada en sandbox (REQ-B38).`
+        );
+      });
+      return;
+    }
+    setStatusBanner(
+      `Recarga ${topupOperator} simulada (+591 ****${cleanPhone.slice(-4)} · Bs 30,00 · SIMULADO_SANDBOX_B2B · REQ-B38).`
+    );
+  }
+
+  function handleVoiceDraftParse() {
+    const clean = voiceDraftInput.trim();
+    if (/digo|mejor\s+dicho|perd[oó]n|no\s+espera/i.test(clean)) {
+      setStatusBanner(
+        "Nota de voz con corrección hablada detectada (REQ-B58): confirma el monto exacto antes de crear el borrador."
+      );
+      return;
+    }
+    const nums = Array.from(clean.matchAll(/\b(\d{1,5}(?:[.,]\d{1,2})?)\b/g));
+    if (nums.length !== 1) {
+      setStatusBanner("Indica un único monto claro en bolivianos en tu nota de voz (REQ-B58).");
+      return;
+    }
+    const valMinor = Math.round(Number((nums[0]?.[1] ?? "0").replace(",", ".")) * 100);
+    if (apiBaseUrl !== undefined) {
+      void apiCallJson("/api/bolivia/v1/voice-draft", "POST", { transcriptEsBo: clean });
+    }
+    setStatusBanner(
+      `Borrador editable A1 creado desde nota de voz (${formatMoneyMinor(valMinor)} · trainingEligible=false · REQ-B58).`
+    );
   }
 
   function handleExportCsvF110() {
@@ -793,40 +1184,65 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
     }
     const safeSun = Math.min(10, Math.max(0, Math.trunc(cartSunQty)));
     const safeVit = Math.min(10, Math.max(0, Math.trunc(cartVitQty)));
-    const subtotalMinor = safeSun * 8_650 + safeVit * 3_200;
+    const unitFirst = cartMerchant === "chavez" ? 7_400 : 8_650;
+    const unitSecond = cartMerchant === "chavez" ? 2_800 : 3_200;
+    const subtotalMinor = safeSun * unitFirst + safeVit * unitSecond;
     if (subtotalMinor < 3_000) {
-      setStatusBanner("Compra mínima online en Farmacorp: Bs 30,00.");
+      setStatusBanner("Compra mínima online asistida: Bs 30,00.");
       return;
+    }
+    if (apiBaseUrl !== undefined) {
+      const endpoint =
+        cartMerchant === "chavez"
+          ? "/api/bolivia/v1/chavez-cart-qr"
+          : "/api/bolivia/v1/farmacorp-cart-qr";
+      const skus =
+        cartMerchant === "chavez"
+          ? { "CH-DERM-01": safeSun, "CH-HYDR-02": safeVit }
+          : { "FC-SUN-50": safeSun, "FC-VITC-30": safeVit };
+      void apiCallJson(endpoint, "POST", {
+        city: cartCity,
+        quantitiesBySku: skus,
+        buyerRazonSocial: "CLIENTE VERIFICADO"
+      }).then((res) => {
+        if (res) void refreshLiveBackendState();
+      });
     }
     const deliveryMinor = 1_000;
     const totalMinor = subtotalMinor + deliveryMinor;
-    const orderRef = `FC-${cartCity}-${cryptoRandomHex(3).toUpperCase()}`;
+    const isChavez = cartMerchant === "chavez";
+    const orderRef = `${isChavez ? "CHV-INSTALEAP" : "FC"}-${cartCity}-${cryptoRandomHex(3).toUpperCase()}`;
     const newVaultItem: VaultQrItem = {
-      id: `vqr_fcorp_cart_${cryptoRandomHex(4)}`,
+      id: `vqr_${cartMerchant}_cart_${cryptoRandomHex(4)}`,
       userId: snapshot.userId,
-      rawQrSha256: `sha256_fcorp_${orderRef}`,
+      rawQrSha256: `sha256_${cartMerchant}_${orderRef}`,
       encryptedRawQr: `AES256GCM:${orderRef}`,
       qrKind: "BCB_ENCRYPTED_QR",
       usoUnico: true,
       state: "PENDIENTE",
       antiQuishLevel: "VERIFIED_MERCHANT",
-      antiQuishReason:
-        "Simulación Sandbox Partner: cuenta 4-ojos FARMACORP S.A. (BMSC ****8877 · NIT 1028395027) e importe exacto al centavo.",
+      antiQuishReason: isChavez
+        ? "Modalidad Instaleap PAYMENT_LINK verificada 4-ojos: FARMACIAS CHAVEZ S.A. (BNB ****6655 · NIT 1025678029) al centavo."
+        : "Simulación Sandbox Partner: cuenta 4-ojos FARMACORP S.A. (BMSC ****8877 · NIT 1028395027) e importe exacto al centavo.",
       decryptedCobro: {
         idQR: `QRC-${orderRef}`,
         codMoneda: "BOB",
         importeMinor: totalMinor,
-        glosa: `FARMACORP PEDIDO ASISTIDO ${orderRef}`,
-        codEIF: "BMSC",
-        cuentaDestino: "4010998877",
-        cuentaDestinoMasked: "****8877",
-        titularDestino: "FARMACORP S.A.",
-        ciDestinatario: "1028395027",
+        glosa: isChavez
+          ? `FARMACIAS CHAVEZ INSTALEAP ${orderRef}`
+          : `FARMACORP PEDIDO ASISTIDO ${orderRef}`,
+        codEIF: isChavez ? "BNB" : "BMSC",
+        cuentaDestino: isChavez ? "1040776655" : "4010998877",
+        cuentaDestinoMasked: isChavez ? "****6655" : "****8877",
+        titularDestino: isChavez ? "FARMACIAS CHAVEZ S.A." : "FARMACORP S.A.",
+        ciDestinatario: isChavez ? "1025678029" : "1028395027",
         fechaVencimientoIso: "2026-11-28T23:59:59-04:00",
         usoUnico: true,
         codigoLectura: `LEC-${orderRef}`
       },
-      sourceHint: `Farmacorp Carrito Asistido (${orderRef})`,
+      sourceHint: isChavez
+        ? `Chávez Instaleap Carrito (${orderRef})`
+        : `Farmacorp Carrito Asistido (${orderRef})`,
       userNote: `Entrega ${cartCity} · Pedido ${orderRef}`,
       plannerCommitmentId: `cmt_${orderRef.toLowerCase()}`,
       railStage: "NOT_SENT",
@@ -841,7 +1257,7 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
     );
     setActiveTab("vault");
     setStatusBanner(
-      `Simple QR ${orderRef} (${formatMoneyMinor(totalMinor)}) validado contra FARMACORP S.A. y enviado a tu Bóveda listo para 1 huella.`
+      `Simple QR ${orderRef} (${formatMoneyMinor(totalMinor)}) validado contra ${isChavez ? "FARMACIAS CHAVEZ S.A." : "FARMACORP S.A."} y enviado a tu Bóveda listo para 1 huella.`
     );
   }
 
@@ -939,11 +1355,27 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
         : "Saldo pendiente de verificar";
     const rcIvaStr = formatMoneyMinor(snapshot.valid120dRcIva13Minor);
 
+    let selectedTool = "budget_single_count_ats";
     let coreAnswer = `Tienes ${pendingCount} QR(s) pendientes comprometidos (${committedStr}), disponible después de compromisos de ${atsStr}, y ${suspectCount} alerta(s) Anti-Quishing retenidas.`;
     if (/quish|estafa|sospech|farmacorp/i.test(q)) {
+      selectedTool = "vault_anti_quish_summary";
       coreAnswer = `Alerta ASFI Anti-Quishing: tienes ${suspectCount} QR sospechoso retenido porque el mensaje dice FARMACORP S.A. pero el banco descifró a una cuenta personal (JUAN CARLOS MAMANI QUISPE). No lo pagues.`;
     } else if (/110|siat|iva|factura/i.test(q)) {
+      selectedTool = "siat_f110_monthly_summary";
       coreAnswer = `En tu carpeta Formulario 110 v4 llevas ${rcIvaStr} de crédito fiscal 13% hábil (<= 120 días) en ${snapshot.siatInvoices.length} factura(s) deduplicadas por CUF, con 0 doble conteo en tus gastos.`;
+    }
+
+    if (apiBaseUrl !== undefined) {
+      void apiCallJson<{
+        replyMarkdown: string;
+        executedToolName?: string;
+        modelVersionTag?: string;
+        remainingSessionTurns?: number;
+      }>("/api/bolivia/v1/assistant", "POST", { prompt: q, aiEnabled }).then((srv) => {
+        if (srv) {
+          void refreshLiveBackendState();
+        }
+      });
     }
 
     if (!aiEnabled) {
@@ -951,7 +1383,9 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
         {
           prompt: q,
           reply: `[Modo Sin IA · Reglas 100% Deterministas] ${coreAnswer}`,
-          aiActive: false
+          aiActive: false,
+          toolTag: selectedTool,
+          modelTag: "deterministic-rules-bo-v1"
         },
         ...prev
       ]);
@@ -980,13 +1414,20 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
       {
         prompt: q,
         reply: `Zensy Asistente Bolivia: ${coreAnswer}`,
-        aiActive: true
+        aiActive: true,
+        toolTag: selectedTool,
+        modelTag: "tri-router:gemma-4-26b-a4b-it-shadow+verified"
       },
       ...prev
     ]);
   }
 
   function handleReset(scope: "all" | "ai_quota") {
+    if (apiBaseUrl !== undefined) {
+      void apiCallJson("/api/bolivia/v1/reset", "POST", { scope }).then((snap) => {
+        if (snap) applyServerSnapshot(snap);
+      });
+    }
     if (scope === "ai_quota") {
       setSnapshot((prev) => ({ ...prev, remainingAiTurns: prev.maxAiTurns }));
       setStatusBanner("Cuota del asistente restablecida a 15/15 turnos.");
@@ -1003,11 +1444,15 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
       data-testid="bolivia-workspace-root"
       style={{
         minHeight: "100vh",
+        maxWidth: "100%",
+        boxSizing: "border-box",
+        overflowX: "hidden",
+        overflowWrap: "anywhere",
         backgroundColor: colors.bg,
         color: colors.text,
         fontFamily: "Inter, system-ui, -apple-system, sans-serif",
         fontVariantNumeric: "tabular-nums lining-nums",
-        padding: "16px"
+        padding: "12px"
       }}
     >
       {/* Top Governance & Dual-Shell Bar */}
@@ -1108,9 +1553,13 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
           <button
             type="button"
             data-testid="bolivia-freeze-kill-switch"
-            onClick={() =>
-              setSnapshot((prev) => ({ ...prev, fastAuthFrozen: !prev.fastAuthFrozen }))
-            }
+            onClick={() => {
+              const nextFrozen = !snapshot.fastAuthFrozen;
+              setSnapshot((prev) => ({ ...prev, fastAuthFrozen: nextFrozen }));
+              if (apiBaseUrl !== undefined) {
+                void apiCallJson("/api/bolivia/v1/freeze-switch", "POST", { frozen: nextFrozen });
+              }
+            }}
             style={{
               padding: "8px 12px",
               borderRadius: "10px",
@@ -1246,7 +1695,7 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
         aria-label="Resumen contable de conteo único"
         style={{
           display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
+          gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 200px), 1fr))",
           gap: "12px",
           marginBottom: "16px"
         }}
@@ -1423,7 +1872,40 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
               </button>
             </div>
 
-            {/* REQ-B03 & REQ-142: Gallery/Paste Fallback with persistent draft */}
+            {/* REQ-B03, REQ-B04 & REQ-142: Offline QR Image Decoder (<200ms) + Paste Fallback */}
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center", marginBottom: "10px" }}>
+              <label
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "8px",
+                  padding: "8px 12px",
+                  borderRadius: "10px",
+                  border: `1px solid ${colors.border}`,
+                  backgroundColor: colors.solidMoneyBg,
+                  color: colors.text,
+                  fontSize: "13px",
+                  fontWeight: 700,
+                  maxWidth: "100%",
+                  boxSizing: "border-box"
+                }}
+              >
+                <span>Subir Imagen QR (Offline &lt;200ms):</span>
+                <input
+                  type="file"
+                  aria-label="Subir imagen QR desde galería"
+                  data-testid="bolivia-qr-image-upload"
+                  accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    void handleQrImageUpload(f);
+                    e.currentTarget.value = "";
+                  }}
+                  style={{ maxWidth: "185px", fontSize: "12px" }}
+                />
+              </label>
+            </div>
+
             <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
               <input
                 type="text"
@@ -1433,7 +1915,10 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
                 value={manualPayloadDraft}
                 onChange={(e) => setManualPayloadDraft(e.target.value)}
                 style={{
-                  flex: "1 1 280px",
+                  flex: "1 1 220px",
+                  minWidth: 0,
+                  maxWidth: "100%",
+                  boxSizing: "border-box",
                   padding: "9px 12px",
                   borderRadius: "10px",
                   border: `1px solid ${colors.border}`,
@@ -1449,7 +1934,10 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
                 value={expectedMerchantDraft}
                 onChange={(e) => setExpectedMerchantDraft(e.target.value)}
                 style={{
-                  flex: "0 1 210px",
+                  flex: "1 1 170px",
+                  minWidth: 0,
+                  maxWidth: "100%",
+                  boxSizing: "border-box",
                   padding: "9px 12px",
                   borderRadius: "10px",
                   border: `1px solid ${colors.border}`,
@@ -1776,12 +2264,7 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
                         <button
                           type="button"
                           data-testid={`bolivia-reshare-btn-${item.id}`}
-                          onClick={() => {
-                            hostAdapter?.onCleanReshare?.(item);
-                            setStatusBanner(
-                              "Hoja nativa efímera lista para re-compartir a otro banco (0 residuos en Fotos)."
-                            );
-                          }}
+                          onClick={() => handleCleanReshare(item)}
                           style={{
                             padding: "8px 12px",
                             borderRadius: "10px",
@@ -1794,6 +2277,25 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
                         >
                           Re-compartir Limpio
                         </button>
+                        {(item.state === "PENDIENTE" || item.state === "VENCIDO") &&
+                          (item.sourceHint.includes("Carrito") || item.sourceHint.includes("Simple QR")) && (
+                            <button
+                              type="button"
+                              data-testid={`bolivia-cart-regen-btn-${item.id}`}
+                              onClick={() => handleRegenerateCartQr(item)}
+                              style={{
+                                padding: "8px 12px",
+                                borderRadius: "10px",
+                                border: `1px solid ${colors.border}`,
+                                backgroundColor: colors.solidMoneyBg,
+                                color: colors.text,
+                                fontWeight: 600,
+                                cursor: "pointer"
+                              }}
+                            >
+                              Regenerar Orden QR (REQ-B52)
+                            </button>
+                          )}
                         <button
                           type="button"
                           data-testid={`bolivia-archive-btn-${item.id}`}
@@ -1945,6 +2447,38 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
             >
               Exportar CSV F-110 v4
             </button>
+            <button
+              type="button"
+              data-testid="bolivia-siat-zip-btn"
+              onClick={handleExportZipF110}
+              style={{
+                padding: "9px 14px",
+                borderRadius: "10px",
+                border: `1px solid ${colors.border}`,
+                backgroundColor: colors.solidMoneyBg,
+                color: colors.text,
+                fontWeight: 700,
+                cursor: "pointer"
+              }}
+            >
+              Exportar ZIP F-110 (CSV+JSON+XML)
+            </button>
+            <button
+              type="button"
+              data-testid="bolivia-ocr-ingest-btn"
+              onClick={() => handleReceiptOcrIngest("utility")}
+              style={{
+                padding: "9px 14px",
+                borderRadius: "10px",
+                border: `1px solid ${colors.border}`,
+                backgroundColor: colors.solidMoneyBg,
+                color: colors.text,
+                fontWeight: 700,
+                cursor: "pointer"
+              }}
+            >
+              OCR Recibo Físico (≥85%)
+            </button>
           </div>
 
           <div style={{ display: "grid", gap: "10px" }}>
@@ -2093,6 +2627,22 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
               >
                 Consultar Estado
               </button>
+              <button
+                type="button"
+                data-testid="bolivia-diaspora-pay-btn"
+                onClick={handleDiasporaFamilyBillPay}
+                style={{
+                  padding: "8px 14px",
+                  borderRadius: "10px",
+                  border: `1px solid ${colors.border}`,
+                  backgroundColor: colors.solidMoneyBg,
+                  color: colors.text,
+                  fontWeight: 700,
+                  cursor: "pointer"
+                }}
+              >
+                Pago Diáspora USD → BOB (quote-service)
+              </button>
             </div>
             {billerResultBanner && (
               <div
@@ -2102,6 +2652,68 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
                 {billerResultBanner}
               </div>
             )}
+            {diasporaResult && (
+              <div
+                data-testid="bolivia-diaspora-result"
+                style={{ marginTop: "8px", fontSize: "13px", fontWeight: 700, color: colors.okText, backgroundColor: colors.okBg, padding: "8px 10px", borderRadius: "8px" }}
+              >
+                {diasporaResult}
+              </div>
+            )}
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center", marginTop: "12px" }}>
+              <select
+                aria-label="Operador móvil prepago Bolivia"
+                data-testid="bolivia-topup-operator-select"
+                value={topupOperator}
+                onChange={(e) => setTopupOperator(e.target.value as "ENTEL" | "TIGO" | "VIVA")}
+                style={{
+                  padding: "7px 10px",
+                  borderRadius: "8px",
+                  border: `1px solid ${colors.border}`,
+                  backgroundColor: colors.solidMoneyBg,
+                  color: colors.text
+                }}
+              >
+                <option value="ENTEL">Entel</option>
+                <option value="TIGO">Tigo</option>
+                <option value="VIVA">Viva</option>
+              </select>
+              <input
+                type="text"
+                aria-label="Celular prepago Bolivia 8 dígitos"
+                data-testid="bolivia-topup-phone-input"
+                value={topupPhone}
+                onChange={(e) => setTopupPhone(e.target.value)}
+                style={{
+                  width: "145px",
+                  minWidth: 0,
+                  maxWidth: "100%",
+                  boxSizing: "border-box",
+                  padding: "7px 10px",
+                  borderRadius: "8px",
+                  border: `1px solid ${colors.border}`,
+                  backgroundColor: colors.solidMoneyBg,
+                  color: colors.text
+                }}
+              />
+              <button
+                type="button"
+                data-testid="bolivia-topup-btn"
+                onClick={handleMobileTopUp}
+                style={{
+                  padding: "7px 12px",
+                  borderRadius: "8px",
+                  border: `1px solid ${colors.border}`,
+                  backgroundColor: colors.solidMoneyBg,
+                  color: colors.text,
+                  fontSize: "12px",
+                  fontWeight: 700,
+                  cursor: "pointer"
+                }}
+              >
+                Recarga Prepago B2B {topupOperator} (Bs 30)
+              </button>
+            </div>
           </section>
 
           {/* Direct-to-Beneficiary Condo & School Collections */}
@@ -2334,7 +2946,7 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
+              gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 190px), 1fr))",
               gap: "12px",
               marginBottom: "14px"
             }}
@@ -2462,6 +3074,22 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
             >
               Traspasar Bs 200,00 de Margen al Hogar (Invariante 0 Doble Conteo)
             </button>
+            <button
+              type="button"
+              data-testid="bolivia-gremial-ocr-slip-btn"
+              onClick={() => handleReceiptOcrIngest("gremial")}
+              style={{
+                padding: "8px 14px",
+                borderRadius: "10px",
+                border: `1px solid ${colors.border}`,
+                backgroundColor: colors.solidMoneyBg,
+                color: colors.text,
+                fontWeight: 700,
+                cursor: "pointer"
+              }}
+            >
+              Conciliar Váucher QR Externo (OCR ≥85%)
+            </button>
           </div>
         </main>
       )}
@@ -2516,7 +3144,7 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
             <h3 style={{ fontSize: "16px", marginBottom: "8px" }}>
               Desenmascarador Matemático de Cuotas vs. Contado (SKU Exacto: Galaxy A55 256GB · Garantía Oficial 12m)
             </h3>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "10px" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "10px" }}>
               <div
                 data-testid="bolivia-tea-elgeniox"
                 style={{
@@ -2608,13 +3236,41 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
           }}
         >
           <h2 style={{ marginTop: 0, fontSize: "18px" }}>
-            Carrito Editable Asistido Farmacorp (Shopify Partner · Cuidado Personal &amp; OTC · 0 Recetas RX SB-16)
+            Carrito Editable Asistido Partner (Farmacorp Shopify &amp; Farmacias Chávez Instaleap · 0 Recetas RX SB-16)
           </h2>
           <p style={{ fontSize: "13px", color: colors.muted }}>
-            Prepara tu pedido editable (mínimo Bs 30,00 · cobertura 9 capitales), verifica el Simple QR
-            contra el registro 4-ojos de <strong>FARMACORP S.A. (NIT 1028395027)</strong> al centavo y
-            firma con 1 huella en Bóveda. Cero evasión anti-bot y cero perfilamiento médico.
+            Prepara tu pedido editable (mínimo Bs 30,00 · cobertura urbana), verifica el Simple QR
+            contra el registro 4-ojos de{" "}
+            <strong>
+              {cartMerchant === "chavez"
+                ? "FARMACIAS CHAVEZ S.A. (NIT 1025678029 · Instaleap PAYMENT_LINK)"
+                : "FARMACORP S.A. (NIT 1028395027 · Shopify Partner)"}
+            </strong>{" "}
+            al centavo y firma con 1 huella en Bóveda.
           </p>
+
+          <div style={{ marginBottom: "12px" }}>
+            <label style={{ fontSize: "13px", fontWeight: 700 }}>
+              Comercio Partner:{" "}
+              <select
+                aria-label="Seleccionar comercio de carrito asistido"
+                data-testid="bolivia-cart-merchant-select"
+                value={cartMerchant}
+                onChange={(e) => setCartMerchant(e.target.value as "farmacorp" | "chavez")}
+                style={{
+                  maxWidth: "100%",
+                  padding: "8px 10px",
+                  borderRadius: "10px",
+                  border: `1px solid ${colors.border}`,
+                  backgroundColor: colors.solidMoneyBg,
+                  color: colors.text
+                }}
+              >
+                <option value="farmacorp">Farmacorp S.A. (Shopify Partner · NIT 1028395027)</option>
+                <option value="chavez">Farmacias Chávez S.A. (Instaleap PAYMENT_LINK · NIT 1025678029)</option>
+              </select>
+            </label>
+          </div>
 
           <div style={{ display: "grid", gap: "10px", marginBottom: "14px" }}>
             <div
@@ -2624,12 +3280,18 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
                 borderRadius: "12px",
                 padding: "12px",
                 display: "flex",
+                flexWrap: "wrap",
+                gap: "8px",
                 justifyContent: "space-between",
                 alignItems: "center"
               }}
             >
               <div>
-                <strong>Protector Solar Facial FPS 50+ (FC-SUN-50)</strong> — Bs 86,50 c/u
+                <strong>
+                  {cartMerchant === "chavez"
+                    ? "Gel Limpiador Dermocosmético (CH-DERM-01) — Bs 74,00 c/u"
+                    : "Protector Solar Facial FPS 50+ (FC-SUN-50) — Bs 86,50 c/u"}
+                </strong>
               </div>
               <input
                 type="number"
@@ -2659,12 +3321,18 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
                 borderRadius: "12px",
                 padding: "12px",
                 display: "flex",
+                flexWrap: "wrap",
+                gap: "8px",
                 justifyContent: "space-between",
                 alignItems: "center"
               }}
             >
               <div>
-                <strong>Vitamina C + Zinc Bienestar OTC (FC-VITC-10)</strong> — Bs 32,00 c/u
+                <strong>
+                  {cartMerchant === "chavez"
+                    ? "Sales Hidratación Bienestar (CH-HYDR-02) — Bs 28,00 c/u"
+                    : "Vitamina C + Zinc Bienestar OTC (FC-VITC-10) — Bs 32,00 c/u"}
+                </strong>
               </div>
               <input
                 type="number"
@@ -2695,6 +3363,7 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
               value={cartCity}
               onChange={(e) => setCartCity(e.target.value as "SCZ" | "LPZ" | "CBBA")}
               style={{
+                maxWidth: "100%",
                 padding: "8px 10px",
                 borderRadius: "10px",
                 border: `1px solid ${colors.border}`,
@@ -2713,6 +3382,9 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
               value={cartBuyerNit}
               onChange={(e) => setCartBuyerNit(e.target.value)}
               style={{
+                minWidth: 0,
+                maxWidth: "100%",
+                boxSizing: "border-box",
                 padding: "8px 10px",
                 borderRadius: "10px",
                 border: `1px solid ${colors.border}`,
@@ -2721,7 +3393,12 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
               }}
             />
             <strong data-testid="bolivia-cart-total">
-              Total confirmado c/envío: {formatMoneyMinor(cartSunQty * 8_650 + cartVitQty * 3_200 + 1_000)}
+              Total confirmado c/envío:{" "}
+              {formatMoneyMinor(
+                cartSunQty * (cartMerchant === "chavez" ? 7_400 : 8_650) +
+                  cartVitQty * (cartMerchant === "chavez" ? 2_800 : 3_200) +
+                  1_000
+              )}
             </strong>
           </div>
 
@@ -2887,12 +3564,70 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
               >
                 <div style={{ fontSize: "12px", fontWeight: 700, color: colors.muted }}>
                   Tú: {entry.prompt}
+                  {entry.toolTag && (
+                    <span>
+                      {" "}
+                      · Tool (24): <code>{entry.toolTag}</code> · Router:{" "}
+                      <code>{entry.modelTag ?? "deterministic"}</code>
+                    </span>
+                  )}
                 </div>
                 <div style={{ marginTop: "6px", fontSize: "14px", fontWeight: 600 }}>
                   {entry.reply}
                 </div>
               </div>
             ))}
+          </div>
+
+          <div
+            style={{
+              backgroundColor: colors.solidMoneyBg,
+              border: `1px solid ${colors.border}`,
+              borderRadius: "12px",
+              padding: "12px",
+              marginTop: "14px"
+            }}
+          >
+            <h3 style={{ margin: "0 0 6px 0", fontSize: "15px" }}>
+              Nota de Voz Breve → Borrador Editable A1 (REQ-B58 · 0 Entrenamiento · Abstención ante Correcciones)
+            </h3>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+              <input
+                type="text"
+                aria-label="Transcripción de nota de voz breve"
+                data-testid="bolivia-voice-draft-input"
+                value={voiceDraftInput}
+                onChange={(e) => setVoiceDraftInput(e.target.value)}
+                style={{
+                  flex: "1 1 220px",
+                  minWidth: 0,
+                  maxWidth: "100%",
+                  boxSizing: "border-box",
+                  padding: "8px 10px",
+                  borderRadius: "8px",
+                  border: `1px solid ${colors.border}`,
+                  backgroundColor: colors.panel,
+                  color: colors.text
+                }}
+              />
+              <button
+                type="button"
+                data-testid="bolivia-voice-draft-btn"
+                onClick={handleVoiceDraftParse}
+                style={{
+                  padding: "8px 12px",
+                  borderRadius: "8px",
+                  border: `1px solid ${colors.border}`,
+                  backgroundColor: colors.panel,
+                  color: colors.text,
+                  fontSize: "12px",
+                  fontWeight: 700,
+                  cursor: "pointer"
+                }}
+              >
+                Convertir Voz a Borrador A1
+              </button>
+            </div>
           </div>
           <div
             aria-label="Simulador de Canal Acotado WhatsApp bajo Política Meta 2026"
@@ -2976,7 +3711,7 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
             <div
               style={{
                 display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
+                gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 200px), 1fr))",
                 gap: "12px",
                 marginBottom: "14px"
               }}
@@ -3048,6 +3783,26 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
                 <div style={{ fontSize: "18px", fontWeight: 800 }}>k &gt;= 50 + &gt;= 5 Comercios</div>
                 <div style={{ fontSize: "12px", color: colors.muted }}>
                   Salud, colegios y tributos suprimidos 100%
+                </div>
+              </div>
+
+              <div
+                data-testid="bolivia-regulatory-gate-card"
+                style={{
+                  backgroundColor: colors.solidMoneyBg,
+                  border: `1px solid ${colors.border}`,
+                  borderRadius: "12px",
+                  padding: "12px"
+                }}
+              >
+                <div style={{ fontSize: "11px", fontWeight: 700, color: colors.muted }}>
+                  COMPUERTA REGULATORIA (REQ-B71..B74)
+                </div>
+                <div style={{ fontSize: "16px", fontWeight: 800 }}>
+                  Verde ON · Amarillo IEP Fail-Closed
+                </div>
+                <div style={{ fontSize: "12px", color: colors.muted }}>
+                  DS 5384 · ASFI 540/945/373 · RD BCB 140 · UIF Caronte v2
                 </div>
               </div>
             </div>

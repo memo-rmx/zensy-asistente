@@ -25,6 +25,7 @@ public final class BoliviaShareQrAppiumPageObjects {
 
   public static final String PRESET_CIDRE_BTN = "bolivia-preset-cidre";
   public static final String PRESET_SIAT_BTN = "bolivia-preset-siat";
+  public static final String QR_IMAGE_UPLOAD_INPUT = "bolivia-qr-image-upload";
   public static final String MANUAL_QR_INPUT = "bolivia-manual-qr-input";
   public static final String SUBMIT_MANUAL_QR_BTN = "bolivia-submit-manual-qr";
 
@@ -37,9 +38,13 @@ public final class BoliviaShareQrAppiumPageObjects {
   public static final String SIAT_RND_CHECKBOX = "bolivia-siat-rnd-checkbox";
   public static final String SIAT_XML_BTN = "bolivia-siat-xml-btn";
   public static final String SIAT_EXPORT_BTN = "bolivia-siat-export-btn";
+  public static final String SIAT_ZIP_BTN = "bolivia-siat-zip-btn";
+  public static final String OCR_INGEST_BTN = "bolivia-ocr-ingest-btn";
 
   public static final String BILLER_ECO_SELECT = "bolivia-biller-eco-select";
   public static final String BILLER_LOOKUP_BTN = "bolivia-biller-lookup-btn";
+  public static final String DIASPORA_PAY_BTN = "bolivia-diaspora-pay-btn";
+  public static final String TOPUP_BTN = "bolivia-topup-btn";
   public static final String SCHOOL_UNIT_INPUT = "bolivia-school-unit-input";
   public static final String SCHOOL_ADD_UNIT_BTN = "bolivia-school-add-unit-btn";
   public static final String PASANAKU_DISCLAIMER_CHECKBOX = "bolivia-pasanaku-disclaimer-checkbox";
@@ -48,15 +53,19 @@ public final class BoliviaShareQrAppiumPageObjects {
   public static final String GREMIAL_CONSOLIDATED = "bolivia-gremial-consolidated";
   public static final String GREMIAL_ADD_SALE_BTN = "bolivia-gremial-add-sale-btn";
   public static final String GREMIAL_XFER_HOME_BTN = "bolivia-gremial-xfer-home-btn";
+  public static final String GREMIAL_OCR_SLIP_BTN = "bolivia-gremial-ocr-slip-btn";
 
   public static final String COMPARATOR_ORGANIC_BOX = "bolivia-comparator-organic-box";
   public static final String COMPARATOR_SPONSORED_BOX = "bolivia-comparator-sponsored-box";
   public static final String KWH_INPUT = "bolivia-kwh-input";
+  public static final String CART_MERCHANT_SELECT = "bolivia-cart-merchant-select";
   public static final String CART_GENERATE_QR_BTN = "bolivia-cart-generate-qr-btn";
   public static final String CART_RX_TEST_BTN = "bolivia-cart-rx-test-btn";
 
   public static final String ASSISTANT_QUOTA_BADGE = "bolivia-assistant-quota";
   public static final String RESET_AI_QUOTA_BTN = "bolivia-reset-ai-quota-btn";
+  public static final String VOICE_DRAFT_INPUT = "bolivia-voice-draft-input";
+  public static final String VOICE_DRAFT_BTN = "bolivia-voice-draft-btn";
   public static final String WA_POEM_BTN = "bolivia-wa-poem-btn";
   public static final String WA_SIGN_BTN = "bolivia-wa-sign-btn";
   public static final String WA_REPLY = "bolivia-wa-reply";
@@ -64,6 +73,7 @@ public final class BoliviaShareQrAppiumPageObjects {
 
   public static final String MLOPS_GOLDEN_CARD = "bolivia-mlops-golden-card";
   public static final String MLOPS_REDTEAM_CARD = "bolivia-mlops-redteam-card";
+  public static final String REGULATORY_GATE_CARD = "bolivia-regulatory-gate-card";
   public static final String MLOPS_PROVENANCE_SELECT = "bolivia-mlops-provenance-select";
   public static final String MLOPS_TOKENIZE_BTN = "bolivia-mlops-tokenize-btn";
   public static final String MLOPS_TOKENIZED_PREVIEW = "bolivia-mlops-tokenized-preview";

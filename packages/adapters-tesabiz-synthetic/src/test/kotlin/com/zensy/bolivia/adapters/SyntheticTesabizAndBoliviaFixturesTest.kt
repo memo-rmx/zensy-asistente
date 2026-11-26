@@ -15,7 +15,7 @@ class SyntheticTesabizAndBoliviaFixturesTest {
     val userA = UserId("u_a")
     val userB = UserId("u_b")
 
-    SyntheticTesabizQrRailAdapter.defaultVerifiedMerchants().size shouldBe 5
+    SyntheticTesabizQrRailAdapter.defaultVerifiedMerchants().size shouldBe 6
 
     val legit = requireNotNull(adapter.readQr(SyntheticTesabizQrRailAdapter.QR_FARMACORP_LEGIT))
     adapter.payQr(userA, legit, "TX-001").vaultState shouldBe VaultState.PAGADO

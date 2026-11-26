@@ -238,6 +238,10 @@ class SovereignGemma4DistillationAndEvalFactoryTest {
       summary.sftTrainRecords shouldBe 320
       summary.goldenEvalCases shouldBe 320
       summary.adversarialRedTeamCases shouldBe 130
+      val parquetBytes =
+          java.nio.file.Files.readAllBytes(tmpDir.resolve("nubefin_bolivia_sft_train.parquet"))
+      String(parquetBytes.copyOfRange(0, 4)) shouldBe "PAR1"
+      String(parquetBytes.copyOfRange(parquetBytes.size - 4, parquetBytes.size)) shouldBe "PAR1"
       NubefinDatasetExporter.main(arrayOf(tmpDir.toString()))
       val firstLine =
           java.nio.file.Files.readAllLines(tmpDir.resolve("nubefin_bolivia_sft_train.jsonl"))

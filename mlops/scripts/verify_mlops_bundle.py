@@ -18,6 +18,7 @@ KAGGLE_DATASET_PATH = DATASET_DIR / "dataset-metadata.json"
 
 REQUIRED_BUNDLE_FILES = {
     "nubefin_bolivia_sft_train.jsonl",
+    "nubefin_bolivia_sft_train.parquet",
     "nubefin_bolivia_golden_320.jsonl",
     "nubefin_bolivia_redteam_130.jsonl",
     "mlops_training_manifest.json",
@@ -93,6 +94,15 @@ def main() -> int:
         seen_files.add(fname)
     if seen_files != REQUIRED_BUNDLE_FILES:
         fail(f"Bundle checksum file inventory mismatch: {seen_files}")
+
+    parquet_bytes = (DATASET_DIR / "nubefin_bolivia_sft_train.parquet").read_bytes()
+    if len(parquet_bytes) < 64 or parquet_bytes[:4] != b"PAR1" or parquet_bytes[-4:] != b"PAR1":
+        fail("Invalid Apache Parquet v1 header/trailer magic in nubefin_bolivia_sft_train.parquet")
+    footer_len = int.from_bytes(parquet_bytes[-8:-4], "little")
+    if footer_len <= 0 or footer_len > len(parquet_bytes) - 12:
+        fail("Corrupt Parquet FileMetaData footer length")
+    if b"textGemma4Chat" not in parquet_bytes[-8 - footer_len : -8] or b"zeroPiiVerified" not in parquet_bytes[-8 - footer_len : -8]:
+        fail("Parquet schema missing textGemma4Chat or zeroPiiVerified column")
 
     golden_prompts = {
         json.loads(x)["promptEsBo"]

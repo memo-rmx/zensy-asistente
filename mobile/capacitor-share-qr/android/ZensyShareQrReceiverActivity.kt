@@ -2,10 +2,13 @@ package com.zensy.mobile.bolivia
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
@@ -56,13 +59,32 @@ class ZensyShareQrReceiverActivity : AppCompatActivity() {
   }
 
   private fun handleIncomingShareIntent(incoming: Intent?) {
-    if (incoming?.action != Intent.ACTION_SEND) {
+    val action = incoming?.action
+    if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) {
       finish()
+      return
+    }
+    if (action == Intent.ACTION_SEND_MULTIPLE) {
+      val uris: ArrayList<Uri>? =
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            incoming.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+          } else {
+            @Suppress("DEPRECATION") incoming.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+          }
+      if (uris.isNullOrEmpty()) {
+        finish()
+      } else if (uris.size > 1) {
+        // REQ-B01 & REQ-B04: Reject multi-attachment ambiguity fail-closed
+        persistFifoShareEntrySync(this, "MULTI_ATTACHMENT_AMBIGUOUS", qrCount = uris.size)
+        launchMainCapacitorShell()
+      } else {
+        ioExecutor.execute { decodeQrBoundedOffMainThread(uris[0], isPdf = incoming.type == "application/pdf") }
+      }
       return
     }
     val mime = incoming.type ?: ""
     when {
-      mime.startsWith("image/") -> {
+      mime.startsWith("image/") || mime == "application/pdf" -> {
         val streamUri: Uri? =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
               incoming.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
@@ -70,7 +92,7 @@ class ZensyShareQrReceiverActivity : AppCompatActivity() {
               @Suppress("DEPRECATION") incoming.getParcelableExtra(Intent.EXTRA_STREAM)
             }
         if (streamUri != null) {
-          ioExecutor.execute { decodeQrBoundedOffMainThread(streamUri) }
+          ioExecutor.execute { decodeQrBoundedOffMainThread(streamUri, isPdf = mime == "application/pdf") }
         } else {
           finish()
         }
@@ -86,7 +108,11 @@ class ZensyShareQrReceiverActivity : AppCompatActivity() {
     }
   }
 
-  private fun decodeQrBoundedOffMainThread(sourceUri: Uri) {
+  private fun decodeQrBoundedOffMainThread(sourceUri: Uri, isPdf: Boolean = false) {
+    if (!"content".equals(sourceUri.scheme, ignoreCase = true)) {
+      runOnUiThread { finish() }
+      return
+    }
     val tempFile = File(cacheDir, "zensy_qr_intake_${UUID.randomUUID()}.tmp")
     try {
       var copied = 0L
@@ -98,23 +124,44 @@ class ZensyShareQrReceiverActivity : AppCompatActivity() {
             if (read < 0) break
             copied += read
             if (copied > MAX_IMAGE_BYTES) {
-              throw IllegalArgumentException("SHARED_IMAGE_EXCEEDS_15MB")
+              throw IllegalArgumentException("SHARED_FILE_EXCEEDS_15MB")
             }
             output.write(buf, 0, read)
           }
         }
       }
 
-      val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-      BitmapFactory.decodeFile(tempFile.absolutePath, bounds)
-      var sampleSize = 1
-      while ((bounds.outWidth / sampleSize) > 1280 || (bounds.outHeight / sampleSize) > 1280) {
-        sampleSize *= 2
+      val bitmaps = mutableListOf<Bitmap>()
+      if (isPdf) {
+        ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY)?.use { pfd ->
+          PdfRenderer(pfd).use { renderer ->
+            val pagesToScan = minOf(renderer.pageCount, 3)
+            for (pageIdx in 0 until pagesToScan) {
+              renderer.openPage(pageIdx).use { page ->
+                // Claude P1-9 remediated: scale UP to 2048px longest side + white background fill!
+                val scale = 2048f / maxOf(page.width, page.height, 1).toFloat()
+                val w = maxOf(1, (page.width * scale).toInt())
+                val h = maxOf(1, (page.height * scale).toInt())
+                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                bmp.eraseColor(android.graphics.Color.WHITE)
+                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                bitmaps.add(bmp)
+              }
+            }
+          }
+        }
+      } else {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(tempFile.absolutePath, bounds)
+        var sampleSize = 1
+        while ((bounds.outWidth / sampleSize) > 2048 || (bounds.outHeight / sampleSize) > 2048) {
+          sampleSize *= 2
+        }
+        BitmapFactory.decodeFile(
+                tempFile.absolutePath, BitmapFactory.Options().apply { inSampleSize = sampleSize })
+            ?.let(bitmaps::add)
       }
-      val bitmap =
-          BitmapFactory.decodeFile(
-              tempFile.absolutePath, BitmapFactory.Options().apply { inSampleSize = sampleSize })
-      if (bitmap == null) {
+      if (bitmaps.isEmpty()) {
         tempFile.delete()
         runOnUiThread { finish() }
         return
@@ -122,21 +169,28 @@ class ZensyShareQrReceiverActivity : AppCompatActivity() {
 
       val options = BarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
       val scanner = BarcodeScanning.getClient(options)
-      scanner
-          .process(InputImage.fromBitmap(bitmap, 0))
-          .addOnSuccessListener { barcodes ->
-            val totalSymbols = barcodes.size
-            val firstPayload = barcodes.firstNotNullOfOrNull { it.rawValue?.trim()?.takeIf(String::isNotEmpty) }
-            if (firstPayload != null && firstPayload.length <= 4096) {
-              persistFifoShareEntrySync(this, firstPayload, qrCount = totalSymbols)
-            }
+      try {
+        val distinctPayloads = linkedSetOf<String>()
+        var totalSymbols = 0
+        for (bmp in bitmaps) {
+          val barcodes = com.google.android.gms.tasks.Tasks.await(scanner.process(InputImage.fromBitmap(bmp, 0)))
+          totalSymbols += barcodes.size
+          for (bc in barcodes) {
+            val v = bc.rawValue?.trim().orEmpty()
+            if (v.isNotEmpty() && v.length <= 4096) distinctPayloads.add(v)
           }
-          .addOnCompleteListener {
-            scanner.close()
-            bitmap.recycle()
-            tempFile.delete()
-            runOnUiThread { launchMainCapacitorShell() }
-          }
+        }
+        val firstPayload = distinctPayloads.firstOrNull()
+        if (firstPayload != null) {
+          persistFifoShareEntrySync(
+              this, firstPayload, qrCount = maxOf(totalSymbols, distinctPayloads.size))
+        }
+      } finally {
+        scanner.close()
+        bitmaps.forEach { it.recycle() }
+        tempFile.delete()
+      }
+      runOnUiThread { launchMainCapacitorShell() }
     } catch (_: Exception) {
       tempFile.delete()
       runOnUiThread { finish() }
@@ -221,11 +275,12 @@ class ZensyShareQrReceiverActivity : AppCompatActivity() {
         return
       }
       val titular = parsed.optString("titularDestino", "")
+      val ci = parsed.optString("ciDestinatario", "")
       val eif = parsed.optString("codEIF", "")
       val cuenta = parsed.optString("cuentaDestino", "")
       val minor = parsed.optLong("importeMinor", -1L)
       val moneda = parsed.optString("codMoneda", "BOB")
-      if (titular.isBlank() || minor <= 0L) {
+      if (titular.isBlank() || ci.isBlank() || minor <= 0L) {
         onError("MISSING_MANDATORY_FIELDS")
         return
       }
@@ -243,7 +298,7 @@ class ZensyShareQrReceiverActivity : AppCompatActivity() {
           BiometricPrompt.PromptInfo.Builder()
               .setTitle("Autorizar Pago QR Zensy")
               .setSubtitle("$formattedAmount → $titular")
-              .setDescription("Banco: $eif · Cuenta: $cuenta")
+              .setDescription("CI/NIT: $ci · Banco: $eif · Cuenta: $cuenta")
               .setNegativeButtonText("Cancelar")
               .setConfirmationRequired(true)
               .build()

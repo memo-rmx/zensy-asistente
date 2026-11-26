@@ -304,6 +304,18 @@ class SyntheticTesabizQrRailAdapter : QrRailResolutionAndPayPort {
                 approvedBy1 = "ops_veronica",
                 approvedBy2 = "risk_mauricio",
             ),
+            VerifiedMerchantEntry(
+                merchantId = "chavez",
+                version = 1,
+                legalName = "FARMACIAS CHAVEZ S.A.",
+                nit = "1025678029",
+                codEIF = "BNB",
+                cuentaDestino = "1040776655",
+                brandAliases = setOf("chavez", "farmacias chavez"),
+                gatewayDelegate = "INSTALEAP_PAYMENT_LINK",
+                approvedBy1 = "ops_veronica",
+                approvedBy2 = "risk_mauricio",
+            ),
         )
   }
 }
