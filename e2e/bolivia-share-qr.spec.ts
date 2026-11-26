@@ -71,5 +71,15 @@ test.describe("Zensy Asistente Bolivia — QWB-1..QWB-5 E2E & WCAG 2.2 AA", () =
       (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
         .violations
     ).toEqual([]);
+
+    // 7. QWB-6 Gemma 4 MLOps Tab + Sunlight Contrast Mode (`>= 7:1`) WCAG 2.2 AA Axe
+    await page.getByTestId("bolivia-sunlight-toggle").click();
+    await page.getByTestId("bolivia-tab-mlops").click();
+    await page.getByTestId("bolivia-mlops-tokenize-btn").click();
+    await expect(page.getByTestId("bolivia-mlops-tokenized-preview")).toContainText("{{metric:m_0}}");
+    expect(
+      (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
+        .violations
+    ).toEqual([]);
   });
 });

@@ -43,9 +43,9 @@ class BillerGroupPasanakuAndGremialEngineTest {
 
   private val schoolMerchant =
       VerifiedMerchantEntry(
-          merchantId = "colegio_san_calixto",
+          merchantId = "colegio_demo_andino",
           version = 1,
-          legalName = "UNIDAD EDUCATIVA SAN CALIXTO",
+          legalName = "UNIDAD EDUCATIVA DEMO ANDINO",
           nit = "1020998811",
           codEIF = "OPEN_BCB",
           cuentaDestino = "8800554433",

@@ -9,6 +9,7 @@ include(
     ":packages:p256-dynamic-linking",
     ":packages:biller-group-and-gremial",
     ":packages:comparator-cart-and-whatsapp",
+    ":packages:sovereign-gemma4-factory",
     ":packages:adapters-tesabiz-synthetic",
     ":services:bolivia-ai-service",
 )

@@ -2,7 +2,7 @@ package com.zensy.qa.bolivia.pages;
 
 /**
  * Layer 5 E2E Contract Bridge (`AutomatizacionZensy` Appium 9 / Selenium 4 Page Object).
- * Mirrors `qa/selectors-bolivia-ai.json` 1:1 across `QWB-1..QWB-5`.
+ * Mirrors `qa/selectors-bolivia-ai.json` 1:1 across `QWB-0..QWB-6`.
  */
 public final class BoliviaShareQrAppiumPageObjects {
 
@@ -10,6 +10,7 @@ public final class BoliviaShareQrAppiumPageObjects {
   public static final String PRODUCT_TITLE = "bolivia-product-title";
   public static final String TOGGLE_AI_MODE_BTN = "bolivia-toggle-ai-mode";
   public static final String FREEZE_KILL_SWITCH_BTN = "bolivia-freeze-kill-switch";
+  public static final String SUNLIGHT_TOGGLE_BTN = "bolivia-sunlight-toggle";
   public static final String RESET_ALL_BTN = "bolivia-reset-all-btn";
   public static final String STATUS_BANNER = "bolivia-status-banner";
 
@@ -20,6 +21,7 @@ public final class BoliviaShareQrAppiumPageObjects {
   public static final String TAB_COMPARATOR = "bolivia-tab-comparator";
   public static final String TAB_CART = "bolivia-tab-cart";
   public static final String TAB_ASSISTANT = "bolivia-tab-assistant";
+  public static final String TAB_MLOPS = "bolivia-tab-mlops";
 
   public static final String PRESET_CIDRE_BTN = "bolivia-preset-cidre";
   public static final String PRESET_SIAT_BTN = "bolivia-preset-siat";
@@ -59,6 +61,12 @@ public final class BoliviaShareQrAppiumPageObjects {
   public static final String WA_SIGN_BTN = "bolivia-wa-sign-btn";
   public static final String WA_REPLY = "bolivia-wa-reply";
   public static final String WA_DEEPLINK = "bolivia-wa-deeplink";
+
+  public static final String MLOPS_GOLDEN_CARD = "bolivia-mlops-golden-card";
+  public static final String MLOPS_REDTEAM_CARD = "bolivia-mlops-redteam-card";
+  public static final String MLOPS_PROVENANCE_SELECT = "bolivia-mlops-provenance-select";
+  public static final String MLOPS_TOKENIZE_BTN = "bolivia-mlops-tokenize-btn";
+  public static final String MLOPS_TOKENIZED_PREVIEW = "bolivia-mlops-tokenized-preview";
 
   private BoliviaShareQrAppiumPageObjects() {}
 

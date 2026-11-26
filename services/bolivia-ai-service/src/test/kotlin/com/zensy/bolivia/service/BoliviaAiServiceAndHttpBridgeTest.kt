@@ -281,7 +281,7 @@ class BoliviaAiServiceAndHttpBridgeTest {
           .statusCode() shouldBe 200
       post(
               "/api/bolivia/v1/group-collection",
-              """{"kind":"SCHOOL_FEE_OPAQUE","periodKey":"2026-12","beneficiaryMerchantId":"colegio_san_calixto","serverGeneratedSchoolUnitCount":2,"unitAmountMinor":40000}""")
+              """{"kind":"SCHOOL_FEE_OPAQUE","periodKey":"2026-12","beneficiaryMerchantId":"colegio_demo_andino","serverGeneratedSchoolUnitCount":2,"unitAmountMinor":40000}""")
           .statusCode() shouldBe 200
       val createdCol = svc.snapshot(userA).directCollections.first { it.periodKey == "2026-12" }
       post(
@@ -355,6 +355,50 @@ class BoliviaAiServiceAndHttpBridgeTest {
           .copy(buyerRazonSocial = "X")
           .buyerRazonSocial shouldBe "X"
       WhatsAppTurnHttpReq("hola").copy(targetVaultItemIdForSign = "v1").messageText shouldBe "hola"
+
+      // QWB-6 HTTP endpoints: Executed Shadow Mode Eval (320/130), Nubefin 0% PII Tokenizer,
+      // Server-side Training Consent + Revocation Purge, HF/Kaggle Manifest & Zone k>=50
+      post("/api/bolivia/v1/mlops-shadow-eval", """{}""").body() shouldContain
+          "promotedFromShadow\":true"
+      post(
+              "/api/bolivia/v1/mlops-tokenize",
+              """{"provenance":"PROHIBITED_PROPRIETARY_LLM","rawPrompt":"Bs 100","rawStructuredTarget":"{}"}""")
+          .statusCode() shouldBe 400
+      post(
+              "/api/bolivia/v1/mlops-tokenize",
+              """{"provenance":"CONSENTED_USER_ANONYMIZED","rawPrompt":"Saldo Bs 100,00","rawStructuredTarget":"{}"}""")
+          .statusCode() shouldBe 400
+      svc.updateTrainingConsent(userA, true)
+      post(
+              "/api/bolivia/v1/mlops-tokenize",
+              """{"provenance":"CONSENTED_USER_ANONYMIZED","rawPrompt":"Saldo Bs 100,00","rawStructuredTarget":"{}"}""")
+          .statusCode() shouldBe 200
+      post(
+              "/api/bolivia/v1/mlops-tokenize",
+              """{"provenance":"GEMMA4_31B_APACHE2_TEACHER","rawPrompt":"Saldo Bs 1.663,50 cuenta 4010998877","rawStructuredTarget":"{\"ats\":\"Bs 1.663,50\"}"}""")
+          .statusCode() shouldBe 200
+      svc.getPrivateMLOpsManifest(userA).exportedCleanTraceCount shouldBe 2
+      svc.updateTrainingConsent(userA, false)
+      svc.getPrivateMLOpsManifest(userA).exportedCleanTraceCount shouldBe 1
+      client
+          .send(
+              HttpRequest.newBuilder(
+                      URI("http://127.0.0.1:$boundPort/api/bolivia/v1/mlops-manifest"))
+                  .header("Authorization", "Bearer $tok")
+                  .GET()
+                  .build(),
+              HttpResponse.BodyHandlers.ofString(),
+          )
+          .body() shouldContain "hfPrivateEnforced\":true"
+      post(
+              "/api/bolivia/v1/zone-k-check",
+              """{"zoneMacroCode":"SCZ-NORTE-MACRO","periodMonth":"2026-11","category":"SUPERMARKET_GROCERIES","distinctUsers":60,"isInitialCertifiedPeriod":true,"distinctMerchants":7,"medianSpendMinor":35000}""")
+          .body() shouldContain "true"
+
+      ShadowEvalHttpReq().copy(candidateModelTag = "m2").candidateModelTag shouldBe "m2"
+      NubefinTokenizeHttpReq(rawPrompt = "p", rawStructuredTarget = "{}")
+          .copy(targetBaseModel = "google/gemma-4-26b-a4b-it")
+          .targetBaseModel shouldBe "google/gemma-4-26b-a4b-it"
 
       // Exercise new QWB-2/QWB-3 HTTP DTO copy bridges for JaCoCo >= 85%
       SiatXmlHttpReq("<x/>").copy(isHomeUtilityRnd = true).isHomeUtilityRnd shouldBe true

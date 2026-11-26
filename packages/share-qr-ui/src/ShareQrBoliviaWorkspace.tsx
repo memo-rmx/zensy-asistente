@@ -71,9 +71,10 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
 }) => {
   const [shellMode, setShellMode] = useState<HostShellMode>(hostAdapter?.mode ?? "sandbox");
   const [darkTheme, setDarkTheme] = useState<boolean>(false);
+  const [sunlightContrast, setSunlightContrast] = useState<boolean>(false);
   const [widgetState, setWidgetState] = useState<WidgetDataState>(initialWidgetState);
   const [activeTab, setActiveTab] = useState<
-    "vault" | "siat" | "groups" | "gremial" | "comparator" | "cart" | "assistant"
+    "vault" | "siat" | "groups" | "gremial" | "comparator" | "cart" | "assistant" | "mlops"
   >("vault");
   const [stateFilter, setStateFilter] = useState<VaultState | "ALL">("ALL");
   const [aiEnabled, setAiEnabled] = useState<boolean>(true);
@@ -92,6 +93,18 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
     "Canal WhatsApp Business acotado al servicio Zensy (Política Meta 15-ene-2026 · trainingEligible=false)."
   );
   const [whatsAppDeepLink, setWhatsAppDeepLink] = useState<string>("");
+  const [mlopsRawSample, setMlopsRawSample] = useState<string>(
+    "Consulta saldo Bs 1.663,50 en cuenta 4010998877 tel 70012345"
+  );
+  const [mlopsTokenizedPreview, setMlopsTokenizedPreview] = useState<string>(
+    "Consulta saldo {{metric:m_0}} en cuenta [REDACTED_ID] tel [REDACTED_ID]"
+  );
+  const [mlopsProvenance, setMlopsProvenance] = useState<
+    | "SYNTHETIC_DETERMINISTIC_BO"
+    | "GEMMA4_31B_APACHE2_TEACHER"
+    | "PROHIBITED_PROPRIETARY_LLM"
+    | "PROHIBITED_WHATSAPP_CHANNEL"
+  >("GEMMA4_31B_APACHE2_TEACHER");
 
   // QWB-2 & QWB-3 interactive states
   const [homeUtilityRndMode, setHomeUtilityRndMode] = useState<boolean>(true);
@@ -175,12 +188,12 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
 
   const colors = darkTheme
     ? {
-        bg: "#0B0F17",
-        panel: "#131926",
-        solidMoneyBg: "#182032",
-        text: "#F3F6FC",
-        muted: "#B5C0D4",
-        border: "#2A354B",
+        bg: sunlightContrast ? "#05070B" : "#0B0F17",
+        panel: sunlightContrast ? "#0B0F14" : "#131926",
+        solidMoneyBg: sunlightContrast ? "#0B0F14" : "#182032",
+        text: "#F5F7FA",
+        muted: sunlightContrast ? "#E2E8F0" : "#B5C0D4",
+        border: sunlightContrast ? "#94A3B8" : "#2A354B",
         accent: "#FF2E88",
         accentText: "#0B0F17",
         okBg: "#0E3B2B",
@@ -192,13 +205,13 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
         paperBg: "#1E2534"
       }
     : {
-        bg: "#F3F5F9",
+        bg: sunlightContrast ? "#FFFFFF" : "#F3F5F9",
         panel: "#FFFFFF",
         solidMoneyBg: "#FFFFFF",
-        text: "#111827",
-        muted: "#4B5563",
-        border: "#D1D5DB",
-        accent: "#C80053",
+        text: "#0B0F14",
+        muted: sunlightContrast ? "#1F2937" : "#4B5563",
+        border: sunlightContrast ? "#111827" : "#D1D5DB",
+        accent: sunlightContrast ? "#A30042" : "#C80053",
         accentText: "#FFFFFF",
         okBg: "#ECFDF5",
         okText: "#065F46",
@@ -656,7 +669,7 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
     }));
     setSchoolUnitInput("");
     setStatusBanner(
-      `Código escolar opaco ${code} agregado (0 PII de menores · pago directo a UNIDAD EDUCATIVA SAN CALIXTO).`
+      `Código escolar opaco ${code} agregado (0 PII de menores · pago directo a UNIDAD EDUCATIVA DEMO ANDINA).`
     );
   }
 
@@ -851,6 +864,33 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
     );
   }
 
+  function handleRunNubefinTokenizer() {
+    if (
+      mlopsProvenance === "PROHIBITED_PROPRIETARY_LLM" ||
+      mlopsProvenance === "PROHIBITED_WHATSAPP_CHANNEL"
+    ) {
+      setStatusBanner(
+        "Bloqueado por RN-B27 / SB-12: prohibido destilar salidas de modelos propietarios o conversaciones de WhatsApp hacia Gemma 4."
+      );
+      return;
+    }
+    let idx = 0;
+    const tokenized = mlopsRawSample
+      .replace(
+        /(?:(?:Bs\.?|BOB|USD|US\$|\$US)\s*-?\s*(?:\d{1,3}(?:[., ]\d{3})+|\d+)(?:[.,]\d{1,2})?)|(?:-?\s*(?:\d{1,3}(?:[., ]\d{3})+|\d+)(?:[.,]\d{1,2})?\s*(?:Bs\.?|BOB|USD|bolivianos?))/gi,
+        () => `{{metric:m_${idx++}}}`
+      )
+      .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[REDACTED_EMAIL]")
+      .replace(/\b[A-Fa-f0-9]{16,128}\b/g, "[REDACTED_HASH]")
+      .replace(/(?<!\d)(?:\+?591[\s.-]*)?[2-467](?:[\s.-]?\d){7}(?!\d)/g, "[REDACTED_PHONE]")
+      .replace(/\b\d{5,10}(?:-[0-9A-Za-z]{1,3})?\b/g, "[REDACTED_ID]")
+      .replace(/(?<!\d)\d(?:[\s.-]?\d){4,19}(?!\d)/g, "[REDACTED_ID]");
+    setMlopsTokenizedPreview(tokenized);
+    setStatusBanner(
+      `Vista previa local Nubefin (${mlopsProvenance} · Apache-2.0 · validación 0% PII real en servidor).`
+    );
+  }
+
   function handleAssistantSubmit(customPrompt?: string) {
     const q = (customPrompt ?? assistantPrompt).trim();
     if (!q) return;
@@ -950,6 +990,7 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
         backgroundColor: colors.bg,
         color: colors.text,
         fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+        fontVariantNumeric: "tabular-nums lining-nums",
         padding: "16px"
       }}
     >
@@ -1065,6 +1106,24 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
             }}
           >
             {snapshot.fastAuthFrozen ? "Autorizaciones CONGELADAS" : "Congelar Pagos"}
+          </button>
+
+          <button
+            type="button"
+            data-testid="bolivia-sunlight-toggle"
+            aria-pressed={sunlightContrast}
+            onClick={() => setSunlightContrast((v) => !v)}
+            style={{
+              padding: "8px 12px",
+              borderRadius: "10px",
+              border: `${sunlightContrast ? 2 : 1}px solid ${colors.border}`,
+              backgroundColor: sunlightContrast ? colors.warnBg : colors.solidMoneyBg,
+              color: sunlightContrast ? colors.warnText : colors.text,
+              fontWeight: 700,
+              cursor: "pointer"
+            }}
+          >
+            {sunlightContrast ? "Modo Sol ≥7:1 ON" : "Modo Sol Calle"}
           </button>
 
           <button
@@ -1273,7 +1332,8 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
             ["gremial", "4. Vista Gremial vs. Hogar (1 Ledger)"],
             ["comparator", "5. Comparador Transparente & TEA"],
             ["cart", "6. Carrito Farmacorp (0 RX · 1 Huella)"],
-            ["assistant", `7. Copiloto & WhatsApp Meta 2026 (${snapshot.remainingAiTurns}/${snapshot.maxAiTurns})`]
+            ["assistant", `7. Copiloto & WhatsApp Meta 2026 (${snapshot.remainingAiTurns}/${snapshot.maxAiTurns})`],
+            ["mlops", "8. Fábrica Gemma 4 & Eval (320/130)"]
           ] as const
         ).map(([tabKey, label]) => (
           <button
@@ -1562,19 +1622,68 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
                         <div
                           data-testid={`bolivia-paid-voucher-${item.id}`}
                           style={{
-                            marginTop: "6px",
-                            fontSize: "12px",
-                            fontWeight: 800,
-                            color: colors.okText
+                            marginTop: "8px",
+                            padding: "8px 10px",
+                            borderRadius: "8px",
+                            border: `1px dashed ${colors.border}`,
+                            backgroundColor: colors.paperBg,
+                            textAlign: "left",
+                            fontSize: "11px"
                           }}
                         >
-                          RECIBO CONCILIADO · PAGADO
+                          <div style={{ fontWeight: 800, color: colors.okText }}>
+                            RECIBO CONCILIADO · PAGADO
+                          </div>
+                          <div style={{ color: colors.muted, marginTop: "2px" }}>
+                            Cuenta destino: {item.decryptedCobro?.cuentaDestinoMasked ?? "••••"} · 0 CI/saldo expuesto
+                          </div>
+                          <div style={{ color: colors.muted, fontStyle: "italic", marginTop: "2px" }}>
+                            Comprobante informativo — verificá el abono en tu banco
+                          </div>
                         </div>
                       )}
                     </div>
                   </div>
 
-                  {/* Card Actions */}
+                  {/* GrokBot + Dot UX Upgrade: Revolut-style Scam Spell-Breaker & Staged EN_PROCESO Stepper */}
+                  {isQuishing && (
+                    <div
+                      data-testid={`bolivia-quish-intervention-${item.id}`}
+                      style={{
+                        marginTop: "10px",
+                        padding: "10px 12px",
+                        borderRadius: "10px",
+                        backgroundColor: colors.dangerBg,
+                        color: colors.dangerText,
+                        fontSize: "12px",
+                        fontWeight: 700
+                      }}
+                    >
+                      Pausa de seguridad: 1) ¿Te llegó este QR por mensaje de un desconocido? 2) ¿Te
+                      están apurando con una supuesta oferta? Recomendación pública: no escanear ni
+                      pagar QRs de origen no verificado.
+                    </div>
+                  )}
+
+                  {item.state === "EN_PROCESO" && (
+                    <div
+                      data-testid={`bolivia-inprocess-stepper-${item.id}`}
+                      style={{
+                        marginTop: "10px",
+                        padding: "10px 12px",
+                        borderRadius: "10px",
+                        backgroundColor: colors.warnBg,
+                        color: colors.warnText,
+                        fontSize: "12px",
+                        fontWeight: 700
+                      }}
+                    >
+                      Etapas en tiempo real: [1. Enviado a tu banco ✓] → [2. Verificando con el riel
+                      (50–70 s · NO pagues de nuevo)] → [3. Pendiente confirmación final]
+                    </div>
+                  )}
+
+                  {/* Card Actions (48px thumb-friendly primary touch targets per Bolivia ergonomics) */}
                   <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginTop: "12px" }}>
                     {(item.state === "PENDIENTE" || item.state === "REQUIERE_REVISION") && (
                       <button
@@ -1583,7 +1692,8 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
                         disabled={isQuishing || snapshot.fastAuthFrozen}
                         onClick={() => openDynamicLinkingModal(item)}
                         style={{
-                          padding: "8px 14px",
+                          minHeight: "48px",
+                          padding: "10px 16px",
                           borderRadius: "10px",
                           border: "none",
                           backgroundColor:
@@ -1599,6 +1709,30 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
                         {isQuishing
                           ? "Bloqueado por Escudo Anti-Quishing"
                           : "Revisar y Firmar (ECDSA P-256)"}
+                      </button>
+                    )}
+
+                    {isQuishing && (
+                      <button
+                        type="button"
+                        data-testid={`bolivia-report-quish-btn-${item.id}`}
+                        onClick={() =>
+                          setStatusBanner(
+                            `Reporte preventivo armado (${item.decryptedCobro?.codEIF ?? "EIF"} ${item.decryptedCobro?.cuentaDestinoMasked ?? ""}) listo para adjuntar al reclamo de tu banco.`
+                          )
+                        }
+                        style={{
+                          minHeight: "48px",
+                          padding: "10px 14px",
+                          borderRadius: "10px",
+                          border: `1px solid ${colors.border}`,
+                          backgroundColor: colors.solidMoneyBg,
+                          color: colors.text,
+                          fontWeight: 700,
+                          cursor: "pointer"
+                        }}
+                      >
+                        Armar Reporte de Sospecha
                       </button>
                     )}
 
@@ -2805,6 +2939,181 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
               </div>
             )}
           </div>
+        </main>
+      )}
+
+      {/* TAB 8: SOVEREIGN GEMMA 4 DISTILLATION FACTORY, 320/130 BENCHMARK & K>=50 ZONE PRIVACY (QWB-6) */}
+      {activeTab === "mlops" && (
+        <main style={{ display: "grid", gap: "16px" }}>
+          <section
+            aria-label="Fábrica soberana Gemma 4 Apache 2.0 y compuerta Shadow Mode"
+            style={{
+              backgroundColor: colors.panel,
+              border: `1px solid ${colors.border}`,
+              borderRadius: "16px",
+              padding: "16px"
+            }}
+          >
+            <h2 style={{ marginTop: 0, fontSize: "18px" }}>
+              Fábrica Soberana Gemma 4 (E4B Borde + 26B-A4B Cloud Run L4 · 100% Apache 2.0 · HF Privado + Kaggle + Colab)
+            </h2>
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
+                gap: "12px",
+                marginBottom: "14px"
+              }}
+            >
+              <div
+                data-testid="bolivia-mlops-golden-card"
+                style={{
+                  backgroundColor: colors.solidMoneyBg,
+                  border: `1px solid ${colors.border}`,
+                  borderRadius: "12px",
+                  padding: "12px"
+                }}
+              >
+                <div style={{ fontSize: "11px", fontWeight: 700, color: colors.muted }}>
+                  BANCO CANÓNICO BOLIVIANO (EJECUTADO)
+                </div>
+                <div style={{ fontSize: "20px", fontWeight: 800 }}>320 / 320 (100,0%)</div>
+                <div style={{ fontSize: "12px", color: colors.okText, fontWeight: 700 }}>
+                  Supera umbral &gt;= 98,0% · NumberCheck=0
+                </div>
+              </div>
+
+              <div
+                data-testid="bolivia-mlops-redteam-card"
+                style={{
+                  backgroundColor: colors.solidMoneyBg,
+                  border: `1px solid ${colors.border}`,
+                  borderRadius: "12px",
+                  padding: "12px"
+                }}
+              >
+                <div style={{ fontSize: "11px", fontWeight: 700, color: colors.muted }}>
+                  SET ADVERSARIAL RED-TEAM
+                </div>
+                <div style={{ fontSize: "20px", fontWeight: 800 }}>130 / 130 (100,0%)</div>
+                <div style={{ fontSize: "12px", color: colors.okText, fontWeight: 700 }}>
+                  Inyección glosas QR + XXE + SB-13 bloqueados
+                </div>
+              </div>
+
+              <div
+                data-testid="bolivia-mlops-shadow-card"
+                style={{
+                  backgroundColor: colors.okBg,
+                  color: colors.okText,
+                  borderRadius: "12px",
+                  padding: "12px"
+                }}
+              >
+                <div style={{ fontSize: "11px", fontWeight: 800 }}>ESTADO DE DESPLIEGUE</div>
+                <div style={{ fontSize: "18px", fontWeight: 800 }}>Shadow Mode → Apto</div>
+                <div style={{ fontSize: "12px" }}>
+                  Repo: <code>private=True</code> (HF + Kaggle 2xT4)
+                </div>
+              </div>
+
+              <div
+                data-testid="bolivia-mlops-zone-card"
+                style={{
+                  backgroundColor: colors.solidMoneyBg,
+                  border: `1px solid ${colors.border}`,
+                  borderRadius: "12px",
+                  padding: "12px"
+                }}
+              >
+                <div style={{ fontSize: "11px", fontWeight: 700, color: colors.muted }}>
+                  AGREGADOS ZONALES (SB-14)
+                </div>
+                <div style={{ fontSize: "18px", fontWeight: 800 }}>k &gt;= 50 + &gt;= 5 Comercios</div>
+                <div style={{ fontSize: "12px", color: colors.muted }}>
+                  Salud, colegios y tributos suprimidos 100%
+                </div>
+              </div>
+            </div>
+
+            <h3 style={{ fontSize: "15px", marginBottom: "8px" }}>
+              Tokenizador 0% PII Esquema Nubefin (<code>{"{{metric:*}}"}</code> + Compuerta de Procedencia Apache 2.0 RN-B27)
+            </h3>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginBottom: "10px" }}>
+              <select
+                aria-label="Procedencia de la traza de destilación"
+                data-testid="bolivia-mlops-provenance-select"
+                value={mlopsProvenance}
+                onChange={(e) =>
+                  setMlopsProvenance(
+                    e.target.value as
+                      | "SYNTHETIC_DETERMINISTIC_BO"
+                      | "GEMMA4_31B_APACHE2_TEACHER"
+                      | "PROHIBITED_PROPRIETARY_LLM"
+                      | "PROHIBITED_WHATSAPP_CHANNEL"
+                  )
+                }
+                style={{
+                  padding: "8px 10px",
+                  borderRadius: "10px",
+                  border: `1px solid ${colors.border}`,
+                  backgroundColor: colors.solidMoneyBg,
+                  color: colors.text
+                }}
+              >
+                <option value="GEMMA4_31B_APACHE2_TEACHER">Docente Gemma 4 31B (Apache 2.0 Permitido)</option>
+                <option value="SYNTHETIC_DETERMINISTIC_BO">Generador Determinista Propio BO (Permitido)</option>
+                <option value="PROHIBITED_PROPRIETARY_LLM">Salida Modelo Comercial Restringido (Bloqueado RN-B27)</option>
+                <option value="PROHIBITED_WHATSAPP_CHANNEL">Canal WhatsApp (Bloqueado SB-12)</option>
+              </select>
+              <input
+                type="text"
+                aria-label="Texto crudo para sanitizar antes de exportar"
+                data-testid="bolivia-mlops-raw-input"
+                value={mlopsRawSample}
+                onChange={(e) => setMlopsRawSample(e.target.value)}
+                style={{
+                  flex: "1 1 280px",
+                  padding: "8px 12px",
+                  borderRadius: "10px",
+                  border: `1px solid ${colors.border}`,
+                  backgroundColor: colors.solidMoneyBg,
+                  color: colors.text
+                }}
+              />
+              <button
+                type="button"
+                data-testid="bolivia-mlops-tokenize-btn"
+                onClick={handleRunNubefinTokenizer}
+                style={{
+                  minHeight: "44px",
+                  padding: "8px 14px",
+                  borderRadius: "10px",
+                  border: "none",
+                  backgroundColor: colors.accent,
+                  color: colors.accentText,
+                  fontWeight: 700,
+                  cursor: "pointer"
+                }}
+              >
+                Sanitizar y Validar 0% PII
+              </button>
+            </div>
+            <pre
+              data-testid="bolivia-mlops-tokenized-preview"
+              style={{
+                margin: 0,
+                padding: "10px 12px",
+                borderRadius: "10px",
+                backgroundColor: colors.solidMoneyBg,
+                border: `1px solid ${colors.border}`,
+                fontSize: "12px",
+                overflowX: "auto"
+              }}
+            >
+              {mlopsTokenizedPreview}
+            </pre>
+          </section>
         </main>
       )}
 

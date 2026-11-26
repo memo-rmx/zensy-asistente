@@ -1,6 +1,6 @@
 {
-  "schemaVersion": "1.2.0",
-  "module": "zensy-asistente-bolivia-qwb1-to-qwb5",
+  "schemaVersion": "1.3.0",
+  "module": "zensy-asistente-bolivia-qwb0-to-qwb6-complete",
   "selectors": {
     "workspaceRoot": "bolivia-workspace-root",
     "productTitle": "bolivia-product-title",
@@ -8,6 +8,7 @@
     "widgetStateSelector": "bolivia-widget-state-selector",
     "toggleAiModeBtn": "bolivia-toggle-ai-mode",
     "freezeKillSwitchBtn": "bolivia-freeze-kill-switch",
+    "sunlightToggleBtn": "bolivia-sunlight-toggle",
     "themeToggleBtn": "bolivia-theme-toggle",
     "resetAllBtn": "bolivia-reset-all-btn",
     "statusBanner": "bolivia-status-banner",
@@ -22,6 +23,7 @@
     "tabComparator": "bolivia-tab-comparator",
     "tabCart": "bolivia-tab-cart",
     "tabAssistant": "bolivia-tab-assistant",
+    "tabMlops": "bolivia-tab-mlops",
     "presetCidreBtn": "bolivia-preset-cidre",
     "presetSiatBtn": "bolivia-preset-siat",
     "manualQrInput": "bolivia-manual-qr-input",
@@ -73,6 +75,14 @@
     "waPoemBtn": "bolivia-wa-poem-btn",
     "waSignBtn": "bolivia-wa-sign-btn",
     "waReply": "bolivia-wa-reply",
-    "waDeeplink": "bolivia-wa-deeplink"
+    "waDeeplink": "bolivia-wa-deeplink",
+    "mlopsGoldenCard": "bolivia-mlops-golden-card",
+    "mlopsRedteamCard": "bolivia-mlops-redteam-card",
+    "mlopsShadowCard": "bolivia-mlops-shadow-card",
+    "mlopsZoneCard": "bolivia-mlops-zone-card",
+    "mlopsProvenanceSelect": "bolivia-mlops-provenance-select",
+    "mlopsRawInput": "bolivia-mlops-raw-input",
+    "mlopsTokenizeBtn": "bolivia-mlops-tokenize-btn",
+    "mlopsTokenizedPreview": "bolivia-mlops-tokenized-preview"
   }
 }

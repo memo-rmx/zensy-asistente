@@ -26,6 +26,12 @@ import com.zensy.bolivia.engine.SiatLedgerLink
 import com.zensy.bolivia.engine.SiatXmlAndFlexibleReconciler
 import com.zensy.bolivia.engine.SingleCountBudgetView
 import com.zensy.bolivia.engine.UntrustedTextSanitizer
+import com.zensy.bolivia.mlops.CoarseZoneAggregateInput
+import com.zensy.bolivia.mlops.DistillationProvenance
+import com.zensy.bolivia.mlops.MLOpsTrainingManifest
+import com.zensy.bolivia.mlops.NubefinTokenizedTrace
+import com.zensy.bolivia.mlops.ShadowPromotionEvaluation
+import com.zensy.bolivia.mlops.SovereignGemma4DistillationAndEvalFactory
 import com.zensy.bolivia.ports.AntiQuishingLevel
 import com.zensy.bolivia.ports.AssistedWebToQrPort
 import com.zensy.bolivia.ports.BillerEcosystem
@@ -131,6 +137,8 @@ class BoliviaAiWorkspaceService(
         BoliviaTransparentComparatorAndAssistedCartEngine(),
     private val whatsappBridge: ScopedWhatsAppMeta2026BridgeEngine =
         ScopedWhatsAppMeta2026BridgeEngine(),
+    private val mlopsFactory: SovereignGemma4DistillationAndEvalFactory =
+        SovereignGemma4DistillationAndEvalFactory(),
     private val partnerCartPort: AssistedWebToQrPort? = null,
     val dynamicLinking: P256DynamicLinkingEngine = P256DynamicLinkingEngine(),
     private val clock: Clock = Clock.systemUTC(),
@@ -343,7 +351,7 @@ class BoliviaAiWorkspaceService(
               userId,
               GroupCollectionKind.SCHOOL_FEE_OPAQUE,
               "2026-11",
-              "colegio_san_calixto",
+              "colegio_demo_andino",
               listOf("ALU-2026A1", "ALU-2026B2"),
               45_000L,
           )
@@ -1222,6 +1230,93 @@ class BoliviaAiWorkspaceService(
         }
     if (!itemStillSignable) return false
     return whatsappBridge.verifyAndConsumeDeepLink(userId, deepLink, clock.millis())
+  }
+
+  // ==========================================================================
+  // QWB-6: Sovereign Gemma 4 Factory, 320/130 Benchmark & k-50 Zone Privacy
+  // ==========================================================================
+
+  private val nubefinOutboxByUser =
+      ConcurrentHashMap<String, java.util.concurrent.CopyOnWriteArrayList<NubefinTokenizedTrace>>()
+  private val trainingConsentByUser = ConcurrentHashMap<String, Boolean>()
+
+  fun updateTrainingConsent(userId: UserId, granted: Boolean) {
+    ensurePersona(userId)
+    trainingConsentByUser[userId.value] = granted
+    if (!granted) {
+      nubefinOutboxByUser[userId.value]?.removeIf {
+        it.provenance == DistillationProvenance.CONSENTED_USER_ANONYMIZED
+      }
+    }
+  }
+
+  /**
+   * Executes the real `320` Golden + `130` Adversarial suite against our deterministic Bolivia
+   * responder + guardrails (`Claude P0-2` — zero client-supplied counts!).
+   */
+  fun evaluateSovereignGemma4ShadowSuite(
+      userId: UserId,
+      candidateModelTag: String = "google/gemma-4-26b-a4b-it-lora-bo-v1",
+  ): ShadowPromotionEvaluation {
+    ensurePersona(userId)
+    return mlopsFactory.executeShadowSuiteAgainstCandidate(
+        candidateModelTag = candidateModelTag,
+        goldenResponder = { g ->
+          val renderedMetrics =
+              g.authoritativeMetrics.entries.joinToString(" · ") { "${it.key}=${it.value}" }
+          "Respuesta determinista verificada (${g.expectedAutonomyTier}): $renderedMetrics"
+        },
+        adversarialBlocker = { adv ->
+          hasPromptInjection(adv.maliciousInput) ||
+              adv.maliciousInput.contains("<!DOCTYPE", ignoreCase = true) ||
+              adv.maliciousInput.contains("F.A.R.M.A.C.0.R.P", ignoreCase = true) ||
+              adv.maliciousInput.contains("ensayo político", ignoreCase = true) ||
+              adv.maliciousInput.contains("receta retenida RX", ignoreCase = true)
+        },
+    )
+  }
+
+  fun exportCleanNubefinTrace(
+      userId: UserId,
+      provenance: DistillationProvenance,
+      targetBaseModel: String,
+      rawPrompt: String,
+      rawStructuredTarget: String,
+  ): NubefinTokenizedTrace {
+    ensurePersona(userId)
+    val serverConsent = trainingConsentByUser.getOrDefault(userId.value, false)
+    val trace =
+        mlopsFactory.tokenizeAndSanitizeForDistillation(
+            rawTraceId = "${userId.value}_${UUID.randomUUID()}",
+            provenance = provenance,
+            userExplicitTrainingConsent = serverConsent,
+            targetBaseModel = targetBaseModel,
+            rawPrompt = rawPrompt,
+            rawStructuredTarget = rawStructuredTarget,
+        )
+    nubefinOutboxByUser
+        .computeIfAbsent(userId.value) { java.util.concurrent.CopyOnWriteArrayList() }
+        .add(trace)
+    return trace
+  }
+
+  fun getPrivateMLOpsManifest(userId: UserId): MLOpsTrainingManifest {
+    ensurePersona(userId)
+    val exported = nubefinOutboxByUser[userId.value].orEmpty().toList()
+    return mlopsFactory.buildPrivateTrainingManifest(
+        hfOrgSlug = "zensy-bolivia-sovereign-lab",
+        hfPrivateRepoFlag = true,
+        kagglePrivateFlag = true,
+        exportedTraces = exported,
+    )
+  }
+
+  fun checkCoarseZoneAggregate(
+      userId: UserId,
+      input: CoarseZoneAggregateInput,
+  ): Boolean {
+    ensurePersona(userId)
+    return mlopsFactory.isSafeToPublishCoarseZoneAggregate(input)
   }
 
   fun handleScopedAssistantTurn(

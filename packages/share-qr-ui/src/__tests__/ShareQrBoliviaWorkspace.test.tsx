@@ -137,6 +137,23 @@ describe("ShareQrBoliviaWorkspace (QWB-1 + QWB-2 + QWB-3)", () => {
     expect(screen.getByTestId("bolivia-wa-reply")).toHaveTextContent("Bloqueado SB-13");
     fireEvent.click(screen.getByTestId("bolivia-wa-sign-btn"));
     expect(screen.getByTestId("bolivia-wa-deeplink")).toHaveTextContent("zensy://bolivia/sign");
+
+    // 6. QWB-6 + GrokBot/Dot UX: Sunlight >=7:1 toggle + Gemma 4 Nubefin 0% PII & RN-B27 provenance gate
+    fireEvent.click(screen.getByTestId("bolivia-sunlight-toggle"));
+    expect(screen.getByTestId("bolivia-sunlight-toggle")).toHaveTextContent("Modo Sol ≥7:1 ON");
+    fireEvent.click(screen.getByTestId("bolivia-tab-mlops"));
+    expect(screen.getByTestId("bolivia-mlops-golden-card")).toHaveTextContent("320 / 320");
+    expect(screen.getByTestId("bolivia-mlops-redteam-card")).toHaveTextContent("130 / 130");
+    fireEvent.change(screen.getByTestId("bolivia-mlops-provenance-select"), {
+      target: { value: "PROHIBITED_PROPRIETARY_LLM" }
+    });
+    fireEvent.click(screen.getByTestId("bolivia-mlops-tokenize-btn"));
+    expect(screen.getByTestId("bolivia-status-banner")).toHaveTextContent("RN-B27");
+    fireEvent.change(screen.getByTestId("bolivia-mlops-provenance-select"), {
+      target: { value: "GEMMA4_31B_APACHE2_TEACHER" }
+    });
+    fireEvent.click(screen.getByTestId("bolivia-mlops-tokenize-btn"));
+    expect(screen.getByTestId("bolivia-mlops-tokenized-preview")).toHaveTextContent("{{metric:m_0}}");
   });
 
   it("supports all 7 mandatory widget states (REQ-49) and persists manual draft (REQ-142)", () => {

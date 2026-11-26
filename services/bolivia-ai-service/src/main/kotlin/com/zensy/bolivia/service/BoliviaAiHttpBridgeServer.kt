@@ -3,6 +3,8 @@ package com.zensy.bolivia.service
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import com.zensy.bolivia.comparator.VerifiedAssistedCartQrHandoff
+import com.zensy.bolivia.mlops.CoarseZoneAggregateInput
+import com.zensy.bolivia.mlops.DistillationProvenance
 import com.zensy.bolivia.ports.BillerEcosystem
 import com.zensy.bolivia.ports.BoliviaCityCode
 import com.zensy.bolivia.ports.GroupCollectionKind
@@ -169,6 +171,19 @@ data class FarmacorpCartHttpResp(
 data class WhatsAppTurnHttpReq(
     val messageText: String,
     val targetVaultItemIdForSign: String? = null,
+)
+
+@Serializable
+data class ShadowEvalHttpReq(
+    val candidateModelTag: String = "google/gemma-4-26b-a4b-it-lora-bo-v1",
+)
+
+@Serializable
+data class NubefinTokenizeHttpReq(
+    val provenance: DistillationProvenance = DistillationProvenance.SYNTHETIC_DETERMINISTIC_BO,
+    val targetBaseModel: String = "google/gemma-4-e4b-it",
+    val rawPrompt: String,
+    val rawStructuredTarget: String,
 )
 
 class BoliviaAiHttpBridgeServer(
@@ -414,6 +429,35 @@ class BoliviaAiHttpBridgeServer(
         val dl = json.decodeFromString<SignedNativeAppDeepLink>(body)
         val ok = service.verifyWhatsAppDeepLink(uid, dl)
         """{"verified":$ok}"""
+      }
+    }
+    srv.createContext("/api/bolivia/v1/mlops-shadow-eval") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<ShadowEvalHttpReq>(body)
+        json.encodeToString(service.evaluateSovereignGemma4ShadowSuite(uid, req.candidateModelTag))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/mlops-tokenize") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<NubefinTokenizeHttpReq>(body)
+        json.encodeToString(
+            service.exportCleanNubefinTrace(
+                uid,
+                req.provenance,
+                req.targetBaseModel,
+                req.rawPrompt,
+                req.rawStructuredTarget,
+            ))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/mlops-manifest") { ex ->
+      handleGet(ex) { uid -> json.encodeToString(service.getPrivateMLOpsManifest(uid)) }
+    }
+    srv.createContext("/api/bolivia/v1/zone-k-check") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<CoarseZoneAggregateInput>(body)
+        val allowed = service.checkCoarseZoneAggregate(uid, req)
+        """{"allowed":$allowed}"""
       }
     }
     srv.createContext("/api/bolivia/v1/freeze-switch") { ex ->
