@@ -66,6 +66,41 @@ enum class RailSettlementStage {
   FAILED,
 }
 
+@Serializable
+enum class BillerEcosystem {
+  LIBELULA_TODOTIX,
+  SINTESIS_PAGOSNET,
+  PAGOFACIL,
+  RED_ENLACE,
+  OPEN_BCB,
+  RUAT_REMINDER_ONLY,
+  UNIVIDA_SOAT_REMINDER_ONLY,
+}
+
+@Serializable
+enum class GroupCollectionKind {
+  CONDO_EXPENSA,
+  SCHOOL_FEE_OPAQUE,
+}
+
+@Serializable
+enum class UnitConciliationState {
+  PENDIENTE,
+  EN_PROCESO,
+  CONCILIADO_DIRECTO,
+  EXCEPCION_MONTO,
+  VENCIDO,
+}
+
+@Serializable
+enum class LedgerEnvelopeScope {
+  HOUSEHOLD_EXPENSE,
+  HOUSEHOLD_INCOME,
+  MERCHANT_SALE_QR,
+  MERCHANT_RESTOCK_COGS,
+  INTERNAL_MARGIN_TO_HOUSEHOLD,
+}
+
 /**
  * 1:1 Domain mirror of ZENSY's production `QRProviderQRCobro` (`p2p-exchange.backend` ->
  * `payment-middleware` -> `Tesabiz/CIDRE` `POST api/read-qr`).
@@ -200,10 +235,12 @@ data class SiatInvoiceRecord(
     val fiscalState: String,
     val within120Days: Boolean,
     val linkedPlannerTxIds: List<String> = emptyList(),
+    val nitComprador: String = "",
+    val buyerEligibleF110: Boolean = true,
 )
 
 // ============================================================================
-// Core Hexagonal Ports (KB-01 .. KB-04)
+// Core Hexagonal Ports (KB-01 .. KB-05)
 // ============================================================================
 
 interface QrPayloadClassifierPort {
@@ -267,3 +304,23 @@ interface HardwareTransactionSignerVerifierPort {
       nowMs: Long,
   ): Boolean
 }
+
+/** KB-05: Bolivian B2B Biller & Direct-to-Beneficiary Conciliation Port (`0` Zensy custody). */
+interface BillerAndGroupConciliationPort {
+  fun lookupServiceDebtOrReminder(
+      ecosystem: BillerEcosystem,
+      billerCode: String,
+      customerReference: String,
+  ): BillerLookupResult
+}
+
+@Serializable
+data class BillerLookupResult(
+    val ecosystem: BillerEcosystem,
+    val billerCode: String,
+    val referenceMasked: String,
+    val amountMinor: Long?,
+    val dueDateIso: String,
+    val reminderOnlyPortalUrl: String? = null,
+    val directPaymentSupported: Boolean,
+)

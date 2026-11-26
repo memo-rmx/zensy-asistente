@@ -1,6 +1,5 @@
 export type HostShellMode = "sandbox" | "zensy_app_v1" | "zensy_app_v2";
 
-/** 7 Mandatory Widget States per zensy-dual-shell-ui (`REQ-49`). */
 export type WidgetDataState =
   | "loading"
   | "populated"
@@ -10,7 +9,6 @@ export type WidgetDataState =
   | "error"
   | "partial";
 
-/** 6 Canonical Vault States per Dot + MoxaJarvis + PRD `REQ-B07`. */
 export type VaultState =
   | "PENDIENTE"
   | "REQUIERE_REVISION"
@@ -24,6 +22,30 @@ export type AntiQuishingLevel =
   | "KNOWN_RECIPIENT"
   | "NEW_RECIPIENT_REVIEW"
   | "QUISHING_SUSPECT_MISMATCH";
+
+export type BillerEcosystem =
+  | "LIBELULA_TODOTIX"
+  | "SINTESIS_PAGOSNET"
+  | "PAGOFACIL"
+  | "OPEN_BCB"
+  | "RUAT_REMINDER_ONLY"
+  | "UNIVIDA_SOAT_REMINDER_ONLY";
+
+export type GroupCollectionKind = "CONDO_EXPENSA" | "SCHOOL_FEE_OPAQUE";
+
+export type UnitConciliationState =
+  | "PENDIENTE"
+  | "EN_PROCESO"
+  | "CONCILIADO_DIRECTO"
+  | "EXCEPCION_MONTO"
+  | "VENCIDO";
+
+export type LedgerEnvelopeScope =
+  | "HOUSEHOLD_EXPENSE"
+  | "HOUSEHOLD_INCOME"
+  | "MERCHANT_SALE_QR"
+  | "MERCHANT_RESTOCK_COGS"
+  | "INTERNAL_MARGIN_TO_HOUSEHOLD";
 
 export interface ProviderDecryptedQrCobro {
   idQR: string;
@@ -73,6 +95,68 @@ export interface SiatInvoiceRecord {
   fiscalState: string;
   within120Days: boolean;
   linkedPlannerTxIds: string[];
+  nitComprador?: string;
+  buyerEligibleF110?: boolean;
+}
+
+export interface DirectUnitPaymentSlot {
+  slotId: string;
+  opaqueUnitCode: string;
+  expectedMinor: number;
+  settledMinor: number;
+  directBeneficiaryAccountMasked: string;
+  providerQrReference: string;
+  state: UnitConciliationState;
+  exceptionReasonEs: string | null;
+}
+
+export interface DirectBeneficiaryCollection {
+  collectionId: string;
+  adminUserId: string;
+  kind: GroupCollectionKind;
+  periodKey: string;
+  beneficiaryMerchantId: string;
+  beneficiaryLegalName: string;
+  beneficiaryCodEif: string;
+  beneficiaryCuentaMasked: string;
+  zensyCustodyMinor: 0;
+  slots: DirectUnitPaymentSlot[];
+}
+
+export interface PasanakuTurnNote {
+  turnNumber: number;
+  participantAlias: string;
+  dueDateIso: string;
+  manualPeerReceiptNote: string;
+  markedDoneManually: boolean;
+}
+
+export interface ZeroCustodyPasanakuNotebook {
+  notebookId: string;
+  creatorUserId: string;
+  groupAlias: string;
+  nonCustodialDisclaimerAccepted: boolean;
+  legalNoticeEs: string;
+  turns: PasanakuTurnNote[];
+}
+
+export interface TaggedLedgerEntry {
+  txId: string;
+  amountMinor: number;
+  scope: LedgerEnvelopeScope;
+  description: string;
+}
+
+export interface SingleLedgerGremialCloseSummary {
+  grossMerchantSalesMinor: number;
+  merchantRestockCogsMinor: number;
+  netMerchantMarginMinor: number;
+  internalMarginTransferredToHomeMinor: number;
+  merchantRetainedOperatingMinor: number;
+  householdIncomePlusTransfersMinor: number;
+  householdExpensesMinor: number;
+  householdNetOperatingMinor: number;
+  consolidatedSingleLedgerNetMinor: number;
 }
 
 export interface SingleCountBudgetViewDto {
@@ -90,9 +174,14 @@ export interface BoliviaWorkspaceSnapshot {
   defaultDemoDeviceKeyId: string;
   remainingAiTurns: number;
   maxAiTurns: number;
+  daysUntilF110Deadline: number;
   budgetView: SingleCountBudgetViewDto;
   vaultItems: VaultQrItem[];
   siatInvoices: SiatInvoiceRecord[];
+  directCollections: DirectBeneficiaryCollection[];
+  pasanakuNotebooks: ZeroCustodyPasanakuNotebook[];
+  gremialEntries: TaggedLedgerEntry[];
+  gremialSummary: SingleLedgerGremialCloseSummary;
   valid120dRcIva13Minor: number;
 }
 
@@ -102,7 +191,6 @@ export interface BoliviaHostShellAdapter {
   onAuditEvent?: (eventName: string, bucketMeta: Record<string, string>) => void;
 }
 
-/** Pure integer money formatting (`0` floating-point division per `Claude P2`). */
 export function formatMoneyMinor(minor: number, currency: "BOB" | "USD" = "BOB"): string {
   const big = BigInt(Math.trunc(minor));
   const sign = big < 0n ? "-" : "";
@@ -121,7 +209,6 @@ export function formatPlainDecimalMinor(minor: number): string {
   return `${big < 0n ? "-" : ""}${abs / 100n}.${String(abs % 100n).padStart(2, "0")}`;
 }
 
-/** Exact integer HALF_EVEN 13% RC-IVA calculation matching Kotlin backend (`Claude P2`). */
 export function computeRcIva13MinorHalfEven(baseMinor: number): number {
   const b = BigInt(Math.max(0, Math.trunc(baseMinor)));
   const prod = b * 13n;
@@ -132,7 +219,6 @@ export function computeRcIva13MinorHalfEven(baseMinor: number): number {
   return quot % 2n === 0n ? Number(quot) : Number(quot + 1n);
 }
 
-/** Parse bounded `"123.45"` string into minor integer without `Number() * 100` float drift. */
 export function parseBoundedDecimalStringToMinor(raw: string): number {
   const trimmed = raw.trim();
   const match = /^(\d{1,10})(?:\.(\d{1,2}))?$/.exec(trimmed);
@@ -140,6 +226,38 @@ export function parseBoundedDecimalStringToMinor(raw: string): number {
   const whole = BigInt(match[1] ?? "0");
   const frac = (match[2] ?? "").padEnd(2, "0");
   return Number(whole * 100n + BigInt(frac));
+}
+
+export function computeSingleLedgerGremialClose(
+  entries: TaggedLedgerEntry[]
+): SingleLedgerGremialCloseSummary {
+  let sales = 0;
+  let cogs = 0;
+  let hhIn = 0;
+  let hhOut = 0;
+  let xferToHome = 0;
+  for (const e of entries) {
+    if (e.scope === "MERCHANT_SALE_QR") sales += e.amountMinor;
+    else if (e.scope === "MERCHANT_RESTOCK_COGS") cogs += e.amountMinor;
+    else if (e.scope === "HOUSEHOLD_INCOME") hhIn += e.amountMinor;
+    else if (e.scope === "HOUSEHOLD_EXPENSE") hhOut += e.amountMinor;
+    else if (e.scope === "INTERNAL_MARGIN_TO_HOUSEHOLD") xferToHome += e.amountMinor;
+  }
+  const netMargin = sales - cogs;
+  const merchantRetained = netMargin - xferToHome;
+  const hhTotalIn = hhIn + xferToHome;
+  const hhNet = hhTotalIn - hhOut;
+  return {
+    grossMerchantSalesMinor: sales,
+    merchantRestockCogsMinor: cogs,
+    netMerchantMarginMinor: netMargin,
+    internalMarginTransferredToHomeMinor: xferToHome,
+    merchantRetainedOperatingMinor: merchantRetained,
+    householdIncomePlusTransfersMinor: hhTotalIn,
+    householdExpensesMinor: hhOut,
+    householdNetOperatingMinor: hhNet,
+    consolidatedSingleLedgerNetMinor: merchantRetained + hhNet
+  };
 }
 
 export function escapeCanonicalJsonString(s: string): string {
@@ -214,7 +332,6 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-/** Non-extractable WebCrypto ECDSA P-256 signer (`extractable: false` per `Claude P1 #12`). */
 export async function createBrowserP256Signer(): Promise<{
   keyId: string;
   publicKeySpkiBase64: string;
@@ -252,4 +369,14 @@ export function isAllowedSiatUrl(raw: string): URL | null {
   } catch {
     return null;
   }
+}
+
+export function isValidOpaqueSchoolUnit(code: string): boolean {
+  const clean = code.trim().toUpperCase();
+  if (!/^ALU-[A-Z0-9]{4,12}$/.test(clean)) return false;
+  if (/(NIÑO|NINO|NIÑA|NINA|HIJO|HIJA|ALUMN|ESTUD|MENOR|COLEGIO|CURSO)/i.test(clean)) {
+    return false;
+  }
+  const suffix = clean.slice(4);
+  return /[A-Z]/.test(suffix) && /[0-9]/.test(suffix);
 }

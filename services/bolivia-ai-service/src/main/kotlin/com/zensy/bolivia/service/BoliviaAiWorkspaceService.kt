@@ -1,16 +1,30 @@
 package com.zensy.bolivia.service
 
 import com.zensy.bolivia.adapters.SyntheticTesabizQrRailAdapter
+import com.zensy.bolivia.biller.BillerGroupPasanakuAndGremialEngine
+import com.zensy.bolivia.biller.DirectBeneficiaryCollection
+import com.zensy.bolivia.biller.SingleLedgerGremialCloseSummary
+import com.zensy.bolivia.biller.SingleLedgerGremialProjector
+import com.zensy.bolivia.biller.SupportPaymentEvidenceDiagnostic
+import com.zensy.bolivia.biller.TaggedLedgerEntry
+import com.zensy.bolivia.biller.ZeroCustodyPasanakuNotebook
 import com.zensy.bolivia.crypto.P256DynamicLinkingEngine
 import com.zensy.bolivia.engine.AntiQuishingEvaluation
 import com.zensy.bolivia.engine.AntiQuishingShieldEvaluator
 import com.zensy.bolivia.engine.DeterministicQrClassifier
+import com.zensy.bolivia.engine.F110MonthlyPackSummary
 import com.zensy.bolivia.engine.Sha256Hex
 import com.zensy.bolivia.engine.SiatF110OrganizerEngine
+import com.zensy.bolivia.engine.SiatLedgerLink
+import com.zensy.bolivia.engine.SiatXmlAndFlexibleReconciler
 import com.zensy.bolivia.engine.SingleCountBudgetView
 import com.zensy.bolivia.engine.UntrustedTextSanitizer
 import com.zensy.bolivia.ports.AntiQuishingLevel
+import com.zensy.bolivia.ports.BillerEcosystem
+import com.zensy.bolivia.ports.BillerLookupResult
 import com.zensy.bolivia.ports.DynamicLinkingChallenge
+import com.zensy.bolivia.ports.GroupCollectionKind
+import com.zensy.bolivia.ports.LedgerEnvelopeScope
 import com.zensy.bolivia.ports.ProviderDecryptedQrCobro
 import com.zensy.bolivia.ports.QrKind
 import com.zensy.bolivia.ports.QrRailResolutionAndPayPort
@@ -19,7 +33,6 @@ import com.zensy.bolivia.ports.SiatInvoiceRecord
 import com.zensy.bolivia.ports.UserId
 import com.zensy.bolivia.ports.VaultQrItem
 import com.zensy.bolivia.ports.VaultState
-import com.zensy.bolivia.ports.VerifiedMerchantEntry
 import java.security.KeyPair
 import java.sql.DriverManager
 import java.time.Clock
@@ -55,6 +68,16 @@ data class AssistantTurnOutcome(
 )
 
 @Serializable
+data class PublicVerifiedMerchantDto(
+    val merchantId: String,
+    val legalName: String,
+    val nit: String,
+    val codEIF: String,
+    val cuentaDestinoMasked: String,
+    val frozen: Boolean,
+)
+
+@Serializable
 data class WorkspaceSnapshot(
     val userId: String,
     val productTitle: String = "Zensy Asistente Bolivia",
@@ -65,8 +88,14 @@ data class WorkspaceSnapshot(
     val budgetView: SingleCountBudgetViewDto,
     val vaultItems: List<VaultQrItem>,
     val siatInvoices: List<SiatInvoiceRecord>,
+    val siatLinks: List<SiatLedgerLink>,
+    val f110Pack: F110MonthlyPackSummary,
+    val directCollections: List<DirectBeneficiaryCollection>,
+    val pasanakuNotebooks: List<ZeroCustodyPasanakuNotebook>,
+    val gremialEntries: List<TaggedLedgerEntry>,
+    val gremialSummary: SingleLedgerGremialCloseSummary,
     val valid120dRcIva13Minor: Long,
-    val verifiedMerchants: List<VerifiedMerchantEntry>,
+    val verifiedMerchants: List<PublicVerifiedMerchantDto>,
 )
 
 @Serializable
@@ -83,6 +112,9 @@ class BoliviaAiWorkspaceService(
     val classifier: DeterministicQrClassifier = DeterministicQrClassifier(),
     private val antiQuish: AntiQuishingShieldEvaluator = AntiQuishingShieldEvaluator(),
     private val siatEngine: SiatF110OrganizerEngine = SiatF110OrganizerEngine(classifier),
+    private val siatXmlReconciler: SiatXmlAndFlexibleReconciler = SiatXmlAndFlexibleReconciler(),
+    private val billerAndGremial: BillerGroupPasanakuAndGremialEngine =
+        BillerGroupPasanakuAndGremialEngine(),
     val dynamicLinking: P256DynamicLinkingEngine = P256DynamicLinkingEngine(),
     private val clock: Clock = Clock.systemUTC(),
     jdbcUrl: String =
@@ -93,6 +125,7 @@ class BoliviaAiWorkspaceService(
     const val MAX_DEMO_AI_TURNS = 15
     const val MAX_PROMPT_CHARS = 280
     const val REFERENCE_DATE_ISO = "2026-11-26"
+    const val DEFAULT_USER_CI_NIT = "4829104"
 
     private val BANNED_COPY_PATTERNS =
         listOf(
@@ -125,9 +158,16 @@ class BoliviaAiWorkspaceService(
   private val hintByVaultId = ConcurrentHashMap<String, String>()
   private val txCodeByVaultItem = ConcurrentHashMap<String, String>()
   private val siatByUser = ConcurrentHashMap<String, MutableList<SiatInvoiceRecord>>()
+  private val siatLinksByUser = ConcurrentHashMap<String, MutableList<SiatLedgerLink>>()
+  private val collectionsByUser =
+      ConcurrentHashMap<String, MutableList<DirectBeneficiaryCollection>>()
+  private val pasanakusByUser =
+      ConcurrentHashMap<String, MutableList<ZeroCustodyPasanakuNotebook>>()
+  private val gremialByUser = ConcurrentHashMap<String, MutableList<TaggedLedgerEntry>>()
   private val settledLedgerDebitsByUser = ConcurrentHashMap<String, MutableList<SettledTx>>()
   private val knownRecipientsByUser = ConcurrentHashMap<String, MutableSet<String>>()
   private val walletBalanceByUser = ConcurrentHashMap<String, Long?>()
+  private val userCiByUser = ConcurrentHashMap<String, String>()
   private val aiTurnsUsedByUser = ConcurrentHashMap<String, Int>()
   private val demoKeyPairs = ConcurrentHashMap<String, Pair<String, KeyPair>>()
 
@@ -170,6 +210,34 @@ class BoliviaAiWorkspaceService(
       }
       vaultByUser[uid] = mutableListOf()
       siatByUser[uid] = mutableListOf()
+      siatLinksByUser[uid] = mutableListOf()
+      collectionsByUser[uid] = mutableListOf()
+      pasanakusByUser[uid] = mutableListOf()
+      gremialByUser[uid] =
+          mutableListOf(
+              TaggedLedgerEntry(
+                  "g_sale_1",
+                  185_000L,
+                  LedgerEnvelopeScope.MERCHANT_SALE_QR,
+                  "Ventas QR tienda día"),
+              TaggedLedgerEntry(
+                  "g_cogs_1",
+                  72_000L,
+                  LedgerEnvelopeScope.MERCHANT_RESTOCK_COGS,
+                  "Reposición proveedor mayorista"),
+              TaggedLedgerEntry(
+                  "g_xfer_1",
+                  40_000L,
+                  LedgerEnvelopeScope.INTERNAL_MARGIN_TO_HOUSEHOLD,
+                  "Traspaso margen libre al hogar"),
+              TaggedLedgerEntry(
+                  "g_hh_in", 350_000L, LedgerEnvelopeScope.HOUSEHOLD_INCOME, "Ingreso fijo hogar"),
+              TaggedLedgerEntry(
+                  "g_hh_out",
+                  60_500L,
+                  LedgerEnvelopeScope.HOUSEHOLD_EXPENSE,
+                  "Compras supermercado y farmacia"),
+          )
       settledLedgerDebitsByUser[uid] =
           mutableListOf(
               SettledTx("tx_settled_42000", 42_000L),
@@ -177,6 +245,7 @@ class BoliviaAiWorkspaceService(
           )
       knownRecipientsByUser[uid] = mutableSetOf("BNB:1050048821:4829104")
       walletBalanceByUser[uid] = 320_000L
+      userCiByUser[uid] = DEFAULT_USER_CI_NIT
       aiTurnsUsedByUser[uid] = 0
 
       val kp = P256DynamicLinkingEngine.generateP256KeyPair()
@@ -213,12 +282,61 @@ class BoliviaAiWorkspaceService(
           expectedMerchantHint = "Farmacorp",
           userNote = "Supuesta promo 50% recibida por mensaje",
       )
-      importSiatDocument(
-          userId = userId,
-          rawQrOrPipe = SyntheticTesabizQrRailAdapter.SAMPLE_SIAT_URL_FARMACORP,
-          declaredTotalMinor = 18_500L,
-          issuedDateIso = "2026-11-18",
-          linkedTxId = "tx_settled_18500",
+
+      // QWB-2: Seed verified XML invoice linked 1-1 to tx_settled_18500
+      val sampleXml =
+          """
+          <facturaElectronicaCompraVenta>
+            <cabecera>
+              <nitEmisor>1028395027</nitEmisor>
+              <numeroFactura>44812</numeroFactura>
+              <cuf>8723AF9901BC445566778899AABBCCDDEEFF00112233445566778899</cuf>
+              <fechaEmision>2026-11-18T14:22:00</fechaEmision>
+              <numeroDocumento>4829104</numeroDocumento>
+              <montoTotal>185.00</montoTotal>
+              <montoTotalSujetoIva>185.00</montoTotalSujetoIva>
+              <codigoEstado>690</codigoEstado>
+            </cabecera>
+          </facturaElectronicaCompraVenta>
+          """
+              .trimIndent()
+      val seededInv = importSiatXml(userId, sampleXml, DEFAULT_USER_CI_NIT, false)
+      linkSiatFlexible(userId, seededInv.id, "tx_settled_18500", 18_500L, "FULL_1_1")
+
+      // QWB-3: Seed Direct Condo Expensa (1 settled, 1 pending, 1 discrepancy exception!) & School
+      // Opaque split
+      val condo =
+          createDirectGroupCollection(
+              userId,
+              GroupCollectionKind.CONDO_EXPENSA,
+              "2026-11",
+              "condominio_equipetrol",
+              listOf("DPTO-4A", "DPTO-4B", "DPTO-4C"),
+              35_000L,
+          )
+      reconcileGroupUnitSlot(
+          userId, condo.collectionId, condo.slots[0].slotId, 35_000L, "PTX-SEED-CONDO-01")
+      reconcileGroupUnitSlot(
+          userId, condo.collectionId, condo.slots[2].slotId, 30_000L, "PTX-SEED-CONDO-02")
+
+      val school =
+          createDirectGroupCollection(
+              userId,
+              GroupCollectionKind.SCHOOL_FEE_OPAQUE,
+              "2026-11",
+              "colegio_san_calixto",
+              listOf("ALU-2026A1", "ALU-2026B2"),
+              45_000L,
+          )
+      reconcileGroupUnitSlot(
+          userId, school.collectionId, school.slots[0].slotId, 45_000L, "PTX-SEED-SCHOOL-01")
+
+      createPasanakuNotebook(
+          userId,
+          "Pasanaku Oficina Equipetrol",
+          listOf("Elena", "Rodrigo", "Carla"),
+          "2026-12-05",
+          true,
       )
     }
   }
@@ -230,10 +348,6 @@ class BoliviaAiWorkspaceService(
         P256DynamicLinkingEngine.signCanonicalJson(pair.second.private, canonicalJson)
   }
 
-  /**
-   * Browser sandbox keys are registered with real `clock.millis()` and `attestationVerified =
-   * false` so they ALWAYS require server-bound step-up (`Claude P1 #9` + `Codex P1 #1`)!
-   */
   fun registerBrowserKey(
       userId: UserId,
       keyId: String,
@@ -278,7 +392,6 @@ class BoliviaAiWorkspaceService(
 
     if (classification.qrKind == QrKind.SIAT_ONLINE_URL ||
         classification.qrKind == QrKind.SFC_LEGACY_PIPE) {
-      // URL-only SIAT carries 0 amount until user/XML confirms (`Claude P1 #10`, `Codex P2`)
       val inv =
           importSiatDocument(
               userId = userId,
@@ -302,8 +415,6 @@ class BoliviaAiWorkspaceService(
       )
     }
 
-    // Call provider `readQr` OUTSIDE user lock (`Claude P2` — never hold lock across 70s network
-    // call!)
     val decrypted = qrRail.readQr(classification.normalizedPayload)
     val usoUnico = decrypted?.usoUnico ?: true
 
@@ -325,12 +436,6 @@ class BoliviaAiWorkspaceService(
             )
           }
 
-      // Deduplication (`Claude P1 #5, P2` + `Codex P1 #4` + `BO-12` risk escalation!):
-      // - Single-use QR: deduplicate across ALL states EXCEPT `ARCHIVADO` that was never
-      // paid/in-process;
-      //   if it WAS `PAGADO` or `EN_PROCESO` (even if archived!), block duplicate creation!
-      // - Static QR (`usoUnico == false`): deduplicate while an item with same hash is `PENDIENTE`
-      // / `REQUIERE_REVISION`!
       val existingIdx =
           list.indexOfFirst { existing ->
             existing.rawQrSha256 == classification.sha256Hex &&
@@ -345,7 +450,6 @@ class BoliviaAiWorkspaceService(
 
       if (existingIdx >= 0) {
         val prev = list[existingIdx]
-        // BO-12: If a new share brings a higher-risk merchant hint, escalate the deduplicated item!
         if (AntiQuishingShieldEvaluator.severityRank(eval.level) >
             AntiQuishingShieldEvaluator.severityRank(prev.antiQuishLevel) &&
             prev.state != VaultState.PAGADO &&
@@ -508,8 +612,6 @@ class BoliviaAiWorkspaceService(
         }
     val liveCobroRaw = rawQr?.let { qrRail.readQr(it) }
 
-    // Phase 1 (under lock): Re-validate live cobro, expiry, anti-quishing, P-256 signature, and
-    // pre-write EN_PROCESO!
     val (cobroToPay, txCode) =
         synchronized(lockFor(userId)) {
           val list = vaultByUser.getValue(userId.value)
@@ -567,8 +669,6 @@ class BoliviaAiWorkspaceService(
               )
           check(sigOk) { "DYNAMIC_LINKING_SIGNATURE_REJECTED" }
 
-          // Deterministic idempotency key derived from `(userId, idQR)` for single-use QRs (`Claude
-          // P1 #5`)
           val derivedTxCode =
               txCodeByVaultItem.computeIfAbsent(current.id) {
                 if (liveCobro.usoUnico) {
@@ -581,7 +681,6 @@ class BoliviaAiWorkspaceService(
                 }
               }
 
-          // Pre-write `EN_PROCESO` BEFORE calling external rail (`Claude P1 #5` + `Codex P1 #2`)!
           list[idx] =
               current.copy(
                   decryptedCobro = liveCobro,
@@ -591,8 +690,6 @@ class BoliviaAiWorkspaceService(
           liveCobro to derivedTxCode
         }
 
-    // Phase 2 (outside user lock): Call payment rail! If it throws a network timeout, item stays
-    // safely `EN_PROCESO`!
     val railRes =
         try {
           qrRail.payQr(userId, cobroToPay, txCode)
@@ -602,7 +699,6 @@ class BoliviaAiWorkspaceService(
           }
         }
 
-    // Phase 3 (under lock): Commit final rail status
     synchronized(lockFor(userId)) {
       val list = vaultByUser.getValue(userId.value)
       val idx = list.indexOfFirst { it.id == vaultItemId }
@@ -619,16 +715,28 @@ class BoliviaAiWorkspaceService(
       list[idx] = updated
 
       if (wasNotPaid && railRes.vaultState == VaultState.PAGADO) {
-        settledLedgerDebitsByUser
-            .getValue(userId.value)
-            .add(SettledTx("tx_${txCode.lowercase()}", cobroToPay.importeMinor))
-        walletBalanceByUser.computeIfPresent(userId.value) { _, bal ->
-          bal - cobroToPay.importeMinor
+        val ledgerTxId = "tx_${txCode.lowercase()}"
+        val debits = settledLedgerDebitsByUser.getValue(userId.value)
+        if (debits.none { it.txId == ledgerTxId }) {
+          debits.add(SettledTx(ledgerTxId, cobroToPay.importeMinor))
+          walletBalanceByUser.computeIfPresent(userId.value) { _, bal ->
+            bal - cobroToPay.importeMinor
+          }
+          gremialByUser
+              .getValue(userId.value)
+              .add(
+                  0,
+                  TaggedLedgerEntry(
+                      txId = ledgerTxId,
+                      amountMinor = cobroToPay.importeMinor,
+                      scope = LedgerEnvelopeScope.HOUSEHOLD_EXPENSE,
+                      description = UntrustedTextSanitizer.sanitizeForDisplay(cobroToPay.glosa),
+                  ))
+          knownRecipientsByUser
+              .getValue(userId.value)
+              .add(
+                  "${cobroToPay.codEIF.uppercase()}:${cobroToPay.cuentaDestino}:${cobroToPay.ciDestinatario}")
         }
-        knownRecipientsByUser
-            .getValue(userId.value)
-            .add(
-                "${cobroToPay.codEIF.uppercase()}:${cobroToPay.cuentaDestino}:${cobroToPay.ciDestinatario}")
       }
       return updated
     }
@@ -641,6 +749,7 @@ class BoliviaAiWorkspaceService(
           val item =
               vaultByUser.getValue(userId.value).firstOrNull { it.id == vaultItemId }
                   ?: throw NoSuchElementException("NOT_FOUND")
+          if (item.state != VaultState.EN_PROCESO) return item
           val c = requireNotNull(item.decryptedCobro) { "UNRESOLVED_QR" }
           val tx = txCodeByVaultItem[item.id] ?: return item
           c to tx
@@ -653,11 +762,13 @@ class BoliviaAiWorkspaceService(
       val idx = list.indexOfFirst { it.id == vaultItemId }
       if (idx < 0) throw NoSuchElementException("NOT_FOUND")
       val current = list[idx]
-      // Never downgrade `EN_PROCESO` back to `PENDIENTE` on `NOT_SENT` (`Claude P1 #5`)!
-      if (current.state == VaultState.EN_PROCESO && status.vaultState == VaultState.PENDIENTE) {
+      // Claude P0-1: Never re-settle if item left EN_PROCESO (e.g. PAGADO -> ARCHIVADO)!
+      if (current.state != VaultState.EN_PROCESO) {
         return current
       }
-      val wasNotPaid = current.state != VaultState.PAGADO
+      if (status.vaultState == VaultState.PENDIENTE) {
+        return current
+      }
       val updated =
           current.copy(
               state = status.vaultState,
@@ -666,11 +777,23 @@ class BoliviaAiWorkspaceService(
                   if (status.vaultState == VaultState.PAGADO) null else current.plannerCommitmentId,
           )
       list[idx] = updated
-      if (wasNotPaid && status.vaultState == VaultState.PAGADO) {
-        settledLedgerDebitsByUser
-            .getValue(userId.value)
-            .add(SettledTx("tx_${txCode.lowercase()}", cobro.importeMinor))
-        walletBalanceByUser.computeIfPresent(userId.value) { _, bal -> bal - cobro.importeMinor }
+      if (status.vaultState == VaultState.PAGADO) {
+        val ledgerTxId = "tx_${txCode.lowercase()}"
+        val debits = settledLedgerDebitsByUser.getValue(userId.value)
+        if (debits.none { it.txId == ledgerTxId }) {
+          debits.add(SettledTx(ledgerTxId, cobro.importeMinor))
+          walletBalanceByUser.computeIfPresent(userId.value) { _, bal -> bal - cobro.importeMinor }
+          gremialByUser
+              .getValue(userId.value)
+              .add(
+                  0,
+                  TaggedLedgerEntry(
+                      txId = ledgerTxId,
+                      amountMinor = cobro.importeMinor,
+                      scope = LedgerEnvelopeScope.HOUSEHOLD_EXPENSE,
+                      description = UntrustedTextSanitizer.sanitizeForDisplay(cobro.glosa),
+                  ))
+        }
       }
       return updated
     }
@@ -689,6 +812,10 @@ class BoliviaAiWorkspaceService(
       return updated
     }
   }
+
+  // ==========================================================================
+  // QWB-2: Full SIAT XML, Voiding, and Multi-Cardinality Flexible Reconciler
+  // ==========================================================================
 
   fun importSiatDocument(
       userId: UserId,
@@ -710,16 +837,229 @@ class BoliviaAiWorkspaceService(
       val list = siatByUser.getValue(userId.value)
       val existing = list.firstOrNull { it.cuf == parsed.cuf }
       if (existing != null) return existing
+      list.add(0, parsed)
+      if (!linkedTxId.isNullOrBlank() && parsed.totalMinor > 0L) {
+        val settled =
+            settledLedgerDebitsByUser.getValue(userId.value).firstOrNull { it.txId == linkedTxId }
+        if (settled != null && parsed.totalMinor <= settled.amountMinor) {
+          linkSiatFlexible(userId, parsed.id, linkedTxId, parsed.totalMinor, "FULL_1_1")
+          return siatByUser.getValue(userId.value).first { it.id == parsed.id }
+        }
+      }
+      return parsed
+    }
+  }
 
-      // Validate `linkedTxId` exists in user's settled ledger before counting as fiscal-backed
-      // (`Claude P2`)
-      val validLink =
-          !linkedTxId.isNullOrBlank() &&
-              settledLedgerDebitsByUser.getValue(userId.value).any { it.txId == linkedTxId }
-      val enriched =
-          if (validLink) parsed.copy(linkedPlannerTxIds = listOf(linkedTxId!!)) else parsed
-      list.add(0, enriched)
-      return enriched
+  fun setUserVerifiedCiNit(userId: UserId, ciNit: String) {
+    ensurePersona(userId)
+    require(ciNit.trim().isNotEmpty()) { "CI_NIT_REQUIRED" }
+    userCiByUser[userId.value] = ciNit.trim()
+  }
+
+  fun importSiatXml(
+      userId: UserId,
+      xmlPayload: String,
+      userDeclaredCiNit: String? = null,
+      isHomeUtilityRnd: Boolean = false,
+  ): SiatInvoiceRecord {
+    ensurePersona(userId)
+    val effectiveCi =
+        userDeclaredCiNit ?: userCiByUser.getOrDefault(userId.value, DEFAULT_USER_CI_NIT)
+    val parsed =
+        siatXmlReconciler.parseSiatXml(
+            userId = userId,
+            xmlPayload = xmlPayload,
+            userDeclaredCiNit = effectiveCi,
+            referenceDateIso = REFERENCE_DATE_ISO,
+            isHomeUtilityRnd102100000021 = isHomeUtilityRnd,
+        )
+    synchronized(lockFor(userId)) {
+      val list = siatByUser.getValue(userId.value)
+      val existingIdx = list.indexOfFirst { it.cuf == parsed.cuf }
+      if (existingIdx >= 0) {
+        val prev = list[existingIdx]
+        // Claude P1-4 + Codex BO-05: Re-importing an ANULADA XML voids existing CUF & links!
+        if (parsed.fiscalState == "ANULADA_O_RECTIFICADA" &&
+            prev.fiscalState != "ANULADA_O_RECTIFICADA") {
+          return voidOrRectifySiatInvoice(userId, prev.id)
+        }
+        if (prev.fiscalState == "PENDIENTE_MONTO") {
+          val upgraded = parsed.copy(id = prev.id)
+          list[existingIdx] = upgraded
+          return upgraded
+        }
+        return prev
+      }
+      list.add(0, parsed)
+      return parsed
+    }
+  }
+
+  fun linkSiatFlexible(
+      userId: UserId,
+      invoiceId: String,
+      plannerTxId: String,
+      allocatedMinor: Long,
+      linkKind: String,
+  ): SiatLedgerLink {
+    ensurePersona(userId)
+    synchronized(lockFor(userId)) {
+      val invoices = siatByUser.getValue(userId.value)
+      val invIdx = invoices.indexOfFirst { it.id == invoiceId }
+      if (invIdx < 0) throw NoSuchElementException("NOT_FOUND")
+      val inv = invoices[invIdx]
+
+      val settledTx =
+          settledLedgerDebitsByUser.getValue(userId.value).firstOrNull { it.txId == plannerTxId }
+              ?: throw IllegalArgumentException("UNKNOWN_SETTLED_LEDGER_TX:$plannerTxId")
+
+      val links = siatLinksByUser.getValue(userId.value)
+      val link =
+          siatXmlReconciler.createValidatedLink(
+              userId = userId,
+              invoice = inv,
+              plannerTxId = plannerTxId,
+              settledTxAmountMinor = settledTx.amountMinor,
+              allocatedMinor = allocatedMinor,
+              linkKind = linkKind,
+              existingActiveLinks = links,
+          )
+      links.add(link)
+      val updatedTxIds = (inv.linkedPlannerTxIds + plannerTxId).distinct()
+      invoices[invIdx] = inv.copy(linkedPlannerTxIds = updatedTxIds)
+      return link
+    }
+  }
+
+  fun voidOrRectifySiatInvoice(userId: UserId, invoiceId: String): SiatInvoiceRecord {
+    ensurePersona(userId)
+    synchronized(lockFor(userId)) {
+      val invoices = siatByUser.getValue(userId.value)
+      val idx = invoices.indexOfFirst { it.id == invoiceId }
+      if (idx < 0) throw NoSuchElementException("NOT_FOUND")
+      val links = siatLinksByUser.getValue(userId.value)
+      val (voided, updatedLinks) = siatXmlReconciler.markAnuladaOrRectificada(invoices[idx], links)
+      invoices[idx] = voided
+      links.clear()
+      links.addAll(updatedLinks)
+      return voided
+    }
+  }
+
+  // ==========================================================================
+  // QWB-3: Billers, Direct-to-Beneficiary Splits, 0-Custody Pasanaku & Gremial
+  // ==========================================================================
+
+  fun lookupBiller(
+      userId: UserId,
+      ecosystem: BillerEcosystem,
+      billerCode: String,
+      customerRef: String,
+  ): BillerLookupResult {
+    ensurePersona(userId)
+    return billerAndGremial.lookupServiceDebtOrReminder(ecosystem, billerCode, customerRef)
+  }
+
+  fun createDirectGroupCollection(
+      userId: UserId,
+      kind: GroupCollectionKind,
+      periodKey: String,
+      beneficiaryMerchantId: String,
+      unitCodes: List<String>,
+      unitAmountMinor: Long,
+      serverGeneratedSchoolUnitCount: Int = 0,
+  ): DirectBeneficiaryCollection {
+    ensurePersona(userId)
+    val merchant =
+        dynamicLinking.listMerchants().firstOrNull { it.merchantId == beneficiaryMerchantId }
+            ?: throw IllegalArgumentException("UNKNOWN_VERIFIED_MERCHANT")
+    val effectiveCodes =
+        if (kind == GroupCollectionKind.SCHOOL_FEE_OPAQUE && serverGeneratedSchoolUnitCount > 0) {
+          BillerGroupPasanakuAndGremialEngine.generateServerOpaqueSchoolCodes(
+              serverGeneratedSchoolUnitCount)
+        } else {
+          unitCodes
+        }
+    val created =
+        billerAndGremial.createDirectCollection(
+            adminUserId = userId,
+            kind = kind,
+            periodKey = periodKey,
+            beneficiary = merchant,
+            unitCodes = effectiveCodes,
+            unitAmountMinor = unitAmountMinor,
+        )
+    synchronized(lockFor(userId)) { collectionsByUser.getValue(userId.value).add(0, created) }
+    return created
+  }
+
+  fun reconcileGroupUnitSlot(
+      userId: UserId,
+      collectionId: String,
+      slotId: String,
+      confirmedAmountMinor: Long,
+      providerTxId: String = "PTX-MANUAL-01",
+  ): DirectBeneficiaryCollection {
+    ensurePersona(userId)
+    synchronized(lockFor(userId)) {
+      val list = collectionsByUser.getValue(userId.value)
+      val idx = list.indexOfFirst { it.collectionId == collectionId }
+      if (idx < 0) throw NoSuchElementException("NOT_FOUND")
+      val updated =
+          billerAndGremial.reconcileDirectSlotConfirmation(
+              list[idx], slotId, confirmedAmountMinor, providerTxId)
+      list[idx] = updated
+      return updated
+    }
+  }
+
+  fun createPasanakuNotebook(
+      userId: UserId,
+      groupAlias: String,
+      participantAliases: List<String>,
+      startDateIso: String,
+      disclaimerAccepted: Boolean,
+  ): ZeroCustodyPasanakuNotebook {
+    ensurePersona(userId)
+    val nb =
+        billerAndGremial.createZeroCustodyPasanakuNotebook(
+            userId, groupAlias, participantAliases, startDateIso, disclaimerAccepted)
+    synchronized(lockFor(userId)) { pasanakusByUser.getValue(userId.value).add(0, nb) }
+    return nb
+  }
+
+  fun recordGremialAnalyticalEntry(
+      userId: UserId,
+      scope: LedgerEnvelopeScope,
+      amountMinor: Long,
+      description: String,
+  ): SingleLedgerGremialCloseSummary {
+    ensurePersona(userId)
+    require(amountMinor in 1L..50_000_000L) { "INVALID_GREMIAL_ENTRY_AMOUNT" }
+    synchronized(lockFor(userId)) {
+      val list = gremialByUser.getValue(userId.value)
+      list.add(
+          0,
+          TaggedLedgerEntry(
+              txId = "grem_" + UUID.randomUUID().toString().replace("-", "").take(10),
+              amountMinor = amountMinor,
+              scope = scope,
+              description = UntrustedTextSanitizer.sanitizeForDisplay(description),
+          ))
+      return BillerGroupPasanakuAndGremialEngine.computeSingleLedgerGremialSummary(list)
+    }
+  }
+
+  fun getSupportPaymentEvidence(
+      userId: UserId,
+      vaultItemId: String,
+  ): SupportPaymentEvidenceDiagnostic {
+    ensurePersona(userId)
+    synchronized(lockFor(userId)) {
+      val item =
+          vaultByUser.getValue(userId.value).firstOrNull { it.id == vaultItemId }
+              ?: throw NoSuchElementException("NOT_FOUND")
+      return BillerGroupPasanakuAndGremialEngine.buildSupportEvidence(item)
     }
   }
 
@@ -735,7 +1075,7 @@ class BoliviaAiWorkspaceService(
     if (trimmed.length > MAX_PROMPT_CHARS) {
       return AssistantTurnOutcome(
           replyMarkdown =
-              "Consulta demasiado larga (`>${MAX_PROMPT_CHARS}` caracteres). Resume tu pregunta sobre tu Bóveda QR, facturas `SIAT` o presupuesto.",
+              "Consulta demasiado larga (`>${MAX_PROMPT_CHARS}` caracteres). Resume tu pregunta sobre tu Bóveda QR, facturas `SIAT`, expensas o vista gremial.",
           autonomyTier = "A0",
           aiModeActive = aiEnabled,
           deterministicFallbackUsed = true,
@@ -801,7 +1141,8 @@ class BoliviaAiWorkspaceService(
     val pendingCount = snap.vaultItems.count { it.state == VaultState.PENDIENTE }
     val committedBs = formatBs(snap.budgetView.reservedCommitmentsMinor)
     val atsBs = snap.budgetView.availableToSpendMinor?.let { formatBs(it) } ?: "No disponible"
-    val f110Bs = formatBs(snap.valid120dRcIva13Minor)
+    val f110Bs = formatBs(snap.f110Pack.totalEligibleCredit13Minor)
+    val marginBs = formatBs(snap.gremialSummary.netMerchantMarginMinor)
 
     return when {
       p.contains("quish") ||
@@ -810,7 +1151,9 @@ class BoliviaAiWorkspaceService(
           p.contains("farmacorp") ->
           "Detectamos **$suspectCount** QR con alerta **Anti-Quishing ASFI** en tu Bóveda (destinatario bancario distinto al comercio anunciado) y **1** QR verificado `4-ojos` de `FARMACORP S.A.`. Nunca autorices QRs sustituidos."
       p.contains("siat") || p.contains("110") || p.contains("factura") || p.contains("iva") ->
-          "Llevas **$f110Bs** de crédito fiscal `RC-IVA 13%` hábil (`<= 120` días) en **${snap.siatInvoices.size}** documento(s) deduplicados por `CUF`, conciliados con `0` doble conteo sobre tus gastos."
+          "Llevas **$f110Bs** de crédito fiscal `RC-IVA 13%` elegible (`${snap.f110Pack.daysUntil20thDeadline}` días para el vencimiento mensual del día 20), con `0` doble conteo sobre tus gastos."
+      p.contains("gremial") || p.contains("negocio") || p.contains("expensa") ->
+          "Tu cierre analítico gremial (`1` solo ledger, `0` subcuentas) registra un margen neto de **$marginBs**, y tienes **${snap.directCollections.size}** cobranzas directas al beneficiario con `Bs 0.00` en custodia de Zensy."
       else ->
           "Tienes **$pendingCount** QR(s) pendientes comprometidos por **$committedBs**, un disponible confiable después de compromisos de **$atsBs**, y **$suspectCount** alerta(s) retenidas en revisión Anti-Quishing."
     }
@@ -830,7 +1173,6 @@ class BoliviaAiWorkspaceService(
     }
   }
 
-  /** Strictly per-user reset (`Claude P1 #5` + `Codex P1 #6`). */
   fun resetDemo(userId: UserId, scope: String) {
     when (scope.lowercase()) {
       "ai_quota" -> aiTurnsUsedByUser[userId.value] = 0
@@ -850,16 +1192,13 @@ class BoliviaAiWorkspaceService(
             .orEmpty()
             .filter { it.state == VaultState.PENDIENTE || it.state == VaultState.EN_PROCESO }
             .mapNotNull { it.decryptedCobro?.importeMinor }
-    val linkedSiat =
-        siatByUser[userId.value]
-            .orEmpty()
-            .filter { it.linkedPlannerTxIds.isNotEmpty() }
-            .map { it.totalMinor }
+    val activeAllocations =
+        siatLinksByUser[userId.value].orEmpty().filter { it.active }.map { it.allocatedMinor }
     val verifiedBal = walletBalanceByUser[userId.value]
     return SiatF110OrganizerEngine.computeSingleCountSummary(
         settledLedgerDebitsMinor = debits,
         pendingVaultCommitmentsMinor = pendingCommitments,
-        linkedSiatInvoicesMinor = linkedSiat,
+        linkedSiatInvoicesMinor = activeAllocations,
         verifiedWalletBalanceMinor = verifiedBal,
     )
   }
@@ -870,9 +1209,23 @@ class BoliviaAiWorkspaceService(
       val uid = userId.value
       val bv = computeBudgetViewLocked(userId)
       val invoices = siatByUser[uid].orEmpty().toList()
-      val valid13 = invoices.filter { it.within120Days }.sumOf { it.credit13Minor }
+      val links = siatLinksByUser[uid].orEmpty().toList()
+      val f110Pack = siatXmlReconciler.buildF110MonthlyPack(invoices, links, REFERENCE_DATE_ISO)
+      val gremialList = gremialByUser[uid].orEmpty().toList()
+      val gremialSum = SingleLedgerGremialProjector.project(gremialList)
       val usedTurns = aiTurnsUsedByUser.getOrDefault(uid, 0)
       val demoKeyId = demoKeyPairs.getValue(uid).first
+      val maskedMerchants =
+          dynamicLinking.listMerchants().map { m ->
+            PublicVerifiedMerchantDto(
+                merchantId = m.merchantId,
+                legalName = m.legalName,
+                nit = m.nit,
+                codEIF = m.codEIF,
+                cuentaDestinoMasked = "****" + m.cuentaDestino.takeLast(4),
+                frozen = m.frozen,
+            )
+          }
       return WorkspaceSnapshot(
           userId = uid,
           fastAuthFrozen = dynamicLinking.isFastAuthorizationsFrozen(userId),
@@ -889,8 +1242,14 @@ class BoliviaAiWorkspaceService(
               ),
           vaultItems = vaultByUser[uid].orEmpty().toList(),
           siatInvoices = invoices,
-          valid120dRcIva13Minor = valid13,
-          verifiedMerchants = dynamicLinking.listMerchants(),
+          siatLinks = links,
+          f110Pack = f110Pack,
+          directCollections = collectionsByUser[uid].orEmpty().toList(),
+          pasanakuNotebooks = pasanakusByUser[uid].orEmpty().toList(),
+          gremialEntries = gremialList,
+          gremialSummary = gremialSum,
+          valid120dRcIva13Minor = f110Pack.totalEligibleCredit13Minor,
+          verifiedMerchants = maskedMerchants,
       )
     }
   }

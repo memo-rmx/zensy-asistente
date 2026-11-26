@@ -489,14 +489,7 @@ class SiatF110OrganizerEngine(
             Sext(parts[0], syntheticCuf, parts[1], pipeDate, pipeBase, pipeTotal)
           }
           else -> {
-            val cleanCuf = "DOC-" + Sha256Hex.of(rawQrOrPipe.trim()).take(32).uppercase()
-            Sext(
-                "0000000000",
-                cleanCuf,
-                "S/N",
-                issuedDateIso,
-                declaredTotalMinor,
-                declaredTotalMinor)
+            throw IllegalArgumentException("NOT_A_SIAT_DOCUMENT")
           }
         }
 

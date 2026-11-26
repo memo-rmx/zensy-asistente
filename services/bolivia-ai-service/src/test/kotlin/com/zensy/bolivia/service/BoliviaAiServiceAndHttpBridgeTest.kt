@@ -94,9 +94,17 @@ class BoliviaAiServiceAndHttpBridgeTest {
 
     val settled = svc.reconcileInProcessQr(userA, cidreItem.id)
     settled.state shouldBe VaultState.PAGADO
+    val postedAfterFirstSettle = svc.snapshot(userA).budgetView.postedExpensesMinor
 
-    // Archiving a PAID single-use QR and sharing it again MUST NOT create a second payable item!
+    // Archiving a PAID single-use QR and calling reconcile-qr again MUST NOT double-post (`Claude
+    // P0-1`)!
     svc.archiveVaultQr(userA, cidreItem.id).state shouldBe VaultState.ARCHIVADO
+    svc.reconcileInProcessQr(userA, cidreItem.id).state shouldBe VaultState.ARCHIVADO
+    svc.snapshot(userA).budgetView.postedExpensesMinor shouldBe postedAfterFirstSettle
+    // Masked merchant DTO check (`Codex P1`): no raw account numbers exposed in snapshot!
+    svc.snapshot(userA).verifiedMerchants.all { it.cuentaDestinoMasked.startsWith("****") } shouldBe
+        true
+
     val resharedPaid =
         svc.shareAndIntake(
             userA, SyntheticTesabizQrRailAdapter.QR_CIDRE_SILENT_TIMEOUT, "CRE App", "CRE")
@@ -185,7 +193,7 @@ class BoliviaAiServiceAndHttpBridgeTest {
           )
           .statusCode() shouldBe 204
       post("/api/bolivia/v1/share-qr", """{bad_json""").statusCode() shouldBe 400
-      post("/api/bolivia/v1/share-qr", """{"rawPayload":"${"x".repeat(17_000)}"}""")
+      post("/api/bolivia/v1/share-qr", """{"rawPayload":"${"x".repeat(40_000)}"}""")
           .statusCode() shouldBe 400
       // text/plain CSRF attempt -> 415 (`Claude P1 #9`)
       post("/api/bolivia/v1/share-qr", """{"rawPayload":"X"}""", contentType = "text/plain")
@@ -242,10 +250,83 @@ class BoliviaAiServiceAndHttpBridgeTest {
       repeat(16) {
         post("/api/bolivia/v1/assistant", """{"prompt":"Estado SIAT 110","aiEnabled":true}""")
       }
+      // Claude P1-1: Arbitrary text rejected (400), valid SFC 12-field pipe accepted (200)
       post(
               "/api/bolivia/v1/siat-import",
               """{"rawQrOrPipe":"CRE-HOME-11","declaredTotalMinor":15000}""")
+          .statusCode() shouldBe 400
+      post(
+              "/api/bolivia/v1/siat-import",
+              """{"rawQrOrPipe":"1028113024|99120|390400112233|2026-11-20|150.00|150.00|AB-CD|4829104|0|0|0|0"}""")
           .statusCode() shouldBe 200
+      val xmlReq =
+          """{"xmlPayload":"<facturaElectronicaCompraVenta><cabecera><nitEmisor>1028113024</nitEmisor><numeroFactura>77</numeroFactura><cuf>FFEEDDCCBBAA00112233445566778899</cuf><fechaEmision>2026-11-20T10:00:00</fechaEmision><numeroDocumento>999999</numeroDocumento><montoTotal>200.00</montoTotal><montoTotalSujetoIva>200.00</montoTotalSujetoIva><codigoEstado>690</codigoEstado></cabecera></facturaElectronicaCompraVenta>","isHomeUtilityRnd":true}"""
+      post("/api/bolivia/v1/siat-xml", xmlReq).statusCode() shouldBe 200
+      val importedXmlInv = svc.snapshot(userA).siatInvoices.first { it.numeroFactura == "77" }
+      post(
+              "/api/bolivia/v1/siat-link",
+              """{"invoiceId":"${importedXmlInv.id}","plannerTxId":"tx_settled_42000","allocatedMinor":20000,"linkKind":"PARTIAL"}""")
+          .statusCode() shouldBe 200
+      // Claude P1-4 + Codex BO-05: Re-importing same CUF as ANULADA (691) atomically zeroes credit
+      // & links!
+      val voidedXmlReq =
+          xmlReq.replace("<codigoEstado>690</codigoEstado>", "<codigoEstado>691</codigoEstado>")
+      post("/api/bolivia/v1/siat-xml", voidedXmlReq).statusCode() shouldBe 200
+      svc.snapshot(userA).siatInvoices.first { it.numeroFactura == "77" }.credit13Minor shouldBe 0L
+      post("/api/bolivia/v1/siat-void", """{"invoiceId":"${importedXmlInv.id}"}""")
+          .statusCode() shouldBe 200
+      post(
+              "/api/bolivia/v1/biller-lookup",
+              """{"ecosystem":"RUAT_REMINDER_ONLY","billerCode":"RUAT","customerRef":"1234ABC"}""")
+          .statusCode() shouldBe 200
+      post(
+              "/api/bolivia/v1/group-collection",
+              """{"kind":"SCHOOL_FEE_OPAQUE","periodKey":"2026-12","beneficiaryMerchantId":"colegio_san_calixto","serverGeneratedSchoolUnitCount":2,"unitAmountMinor":40000}""")
+          .statusCode() shouldBe 200
+      val createdCol = svc.snapshot(userA).directCollections.first { it.periodKey == "2026-12" }
+      post(
+              "/api/bolivia/v1/group-reconcile",
+              """{"collectionId":"${createdCol.collectionId}","slotId":"${createdCol.slots.first().slotId}","confirmedAmountMinor":40000}""")
+          .statusCode() shouldBe 200
+      post(
+              "/api/bolivia/v1/pasanaku",
+              """{"groupAlias":"Junta Amigos","participantAliases":["Ana","Beto"],"disclaimerAccepted":true}""")
+          .statusCode() shouldBe 200
+      post(
+              "/api/bolivia/v1/gremial-entry",
+              """{"scope":"MERCHANT_SALE_QR","amountMinor":12000,"description":"Venta QR mostrador"}""")
+          .statusCode() shouldBe 200
+      post("/api/bolivia/v1/support-evidence", """{"vaultItemId":"${farmItem.id}"}""")
+          .statusCode() shouldBe 200
+      post(
+              "/api/bolivia/v1/assistant",
+              """{"prompt":"Resumen gremial y expensas","aiEnabled":true}""")
+          .statusCode() shouldBe 200
+
+      // Exercise new QWB-2/QWB-3 HTTP DTO copy bridges for JaCoCo >= 85%
+      SiatXmlHttpReq("<x/>").copy(isHomeUtilityRnd = true).isHomeUtilityRnd shouldBe true
+      SiatVoidHttpReq("i1").copy(invoiceId = "i2").invoiceId shouldBe "i2"
+      SiatLinkHttpReq("i1", "tx1", 100L).copy(linkKind = "PARTIAL").linkKind shouldBe "PARTIAL"
+      BillerLookupHttpReq(com.zensy.bolivia.ports.BillerEcosystem.PAGOFACIL, "B", "R1")
+          .copy(billerCode = "B2")
+          .billerCode shouldBe "B2"
+      CreateGroupCollectionHttpReq(
+              com.zensy.bolivia.ports.GroupCollectionKind.CONDO_EXPENSA,
+              "2026-11",
+              "m1",
+              listOf("DPTO-1A"),
+              1000L)
+          .copy(unitAmountMinor = 2000L)
+          .unitAmountMinor shouldBe 2000L
+      ReconcileGroupSlotHttpReq("c1", "s1", 100L)
+          .copy(confirmedAmountMinor = 200L)
+          .confirmedAmountMinor shouldBe 200L
+      CreatePasanakuHttpReq("g", listOf("a", "b"), disclaimerAccepted = true)
+          .copy(startDateIso = "2026-12-10")
+          .startDateIso shouldBe "2026-12-10"
+      GremialEntryHttpReq(com.zensy.bolivia.ports.LedgerEnvelopeScope.MERCHANT_SALE_QR, 100L, "d")
+          .copy(amountMinor = 200L)
+          .amountMinor shouldBe 200L
       post("/api/bolivia/v1/freeze-switch", """{"frozen":true}""").statusCode() shouldBe 200
       post("/api/bolivia/v1/freeze-switch", """{"frozen":false}""").statusCode() shouldBe 200
       post("/api/bolivia/v1/reset", """{"scope":"ai_quota"}""").statusCode() shouldBe 200

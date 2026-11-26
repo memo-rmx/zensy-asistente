@@ -9,7 +9,7 @@ afterEach(() => {
   globalThis.localStorage?.clear();
 });
 
-describe("ShareQrBoliviaWorkspace (QWB-1)", () => {
+describe("ShareQrBoliviaWorkspace (QWB-1 + QWB-2 + QWB-3)", () => {
   it("renders Zensy Asistente Bolivia (RN-B28), blocks Quishing QR, and signs legitimate Farmacorp QR with ECDSA P-256", async () => {
     render(<ShareQrBoliviaWorkspace />);
 
@@ -61,6 +61,63 @@ describe("ShareQrBoliviaWorkspace (QWB-1)", () => {
     expect(screen.getByTestId("bolivia-siat-export-btn")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("bolivia-siat-export-btn"));
     expect(screen.getByTestId("bolivia-siat-csv-preview")).toHaveTextContent("NIT_EMISOR");
+  });
+
+  it("verifies QWB-2 SIAT XML + voiding without double-counting, and QWB-3 0-PII Schools, RUAT reminder, Ley 393 Pasanaku & 1-Ledger Gremial invariance", () => {
+    render(<ShareQrBoliviaWorkspace />);
+
+    // 1. QWB-2: Import SIAT XML (`RND 102100000021`) & void an invoice without touching posted expenses (`Bs 605,00`)
+    expect(screen.getByTestId("bolivia-metric-posted")).toHaveTextContent("Bs 605,00");
+    fireEvent.click(screen.getByTestId("bolivia-tab-siat"));
+    fireEvent.click(screen.getByTestId("bolivia-siat-xml-btn"));
+    expect(screen.getByTestId("bolivia-status-banner")).toHaveTextContent("RND 102100000021");
+    expect(screen.getByTestId("bolivia-metric-posted")).toHaveTextContent("Bs 605,00");
+    expect(screen.getByTestId("bolivia-metric-posted")).toHaveTextContent("Con respaldo SIAT: Bs 399,00");
+
+    const voidBtn = screen.getByTestId("bolivia-siat-void-btn-siat_init_01");
+    fireEvent.click(voidBtn);
+    expect(screen.getByTestId("bolivia-status-banner")).toHaveTextContent("ANULADA_O_RECTIFICADA");
+    expect(screen.getByTestId("bolivia-metric-posted")).toHaveTextContent("Bs 605,00");
+
+    // 2. QWB-3: RUAT Reminder-Only (`REQ-B29`), SB-15 minor-PII blocker + valid `ALU-2026C3`, Ley 393 Pasanaku
+    fireEvent.click(screen.getByTestId("bolivia-tab-groups"));
+    fireEvent.change(screen.getByTestId("bolivia-biller-eco-select"), {
+      target: { value: "RUAT_REMINDER_ONLY" }
+    });
+    fireEvent.click(screen.getByTestId("bolivia-biller-lookup-btn"));
+    expect(screen.getByTestId("bolivia-biller-result")).toHaveTextContent("Solo Recordatorio Oficial");
+
+    // Attempt minor PII (including all-digit CI `ALU-9876543` & all-letter `ALU-JUANPEREZ`) -> blocked by SB-15!
+    for (const badCode of ["Juanito Perez 4to Primaria", "ALU-9876543", "ALU-JUANPEREZ", "ALU-HIJO12"]) {
+      fireEvent.change(screen.getByTestId("bolivia-school-unit-input"), {
+        target: { value: badCode }
+      });
+      fireEvent.click(screen.getByTestId("bolivia-school-add-unit-btn"));
+      expect(screen.getByTestId("bolivia-status-banner")).toHaveTextContent("Bloqueado por SB-15");
+    }
+
+    // Valid opaque ALU code -> accepted with 0 minor PII!
+    fireEvent.change(screen.getByTestId("bolivia-school-unit-input"), {
+      target: { value: "ALU-2026C3" }
+    });
+    fireEvent.click(screen.getByTestId("bolivia-school-add-unit-btn"));
+    expect(screen.getByTestId("bolivia-status-banner")).toHaveTextContent("ALU-2026C3");
+
+    // Ley 393 Art. 491 Pasanaku requires explicit non-custodial disclaimer
+    fireEvent.click(screen.getByTestId("bolivia-pasanaku-create-btn"));
+    expect(screen.getByTestId("bolivia-status-banner")).toHaveTextContent("Ley 393 Art. 491");
+    fireEvent.click(screen.getByTestId("bolivia-pasanaku-disclaimer-checkbox"));
+    fireEvent.change(screen.getByTestId("bolivia-pasanaku-alias-input"), {
+      target: { value: "Junta Sopocachi" }
+    });
+    fireEvent.click(screen.getByTestId("bolivia-pasanaku-create-btn"));
+    expect(screen.getByTestId("bolivia-status-banner")).toHaveTextContent("0 custodia");
+
+    // 3. QWB-3: Gremial vs. Household single-ledger invariance on internal margin transfer
+    fireEvent.click(screen.getByTestId("bolivia-tab-gremial"));
+    const consolidatedBefore = screen.getByTestId("bolivia-gremial-consolidated").textContent;
+    fireEvent.click(screen.getByTestId("bolivia-gremial-xfer-home-btn"));
+    expect(screen.getByTestId("bolivia-gremial-consolidated").textContent).toBe(consolidatedBefore);
   });
 
   it("supports all 7 mandatory widget states (REQ-49) and persists manual draft (REQ-142)", () => {

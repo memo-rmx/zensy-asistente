@@ -349,5 +349,10 @@ class QrClassifierAntiQuishingAndSiatEngineTest {
           "2026-11-26",
       )
     }
+    // Claude P1-1: Arbitrary non-SIAT text cannot fabricate RC-IVA credit!
+    shouldThrow<IllegalArgumentException> {
+      siat.parseAndComputeCredit13(
+          uid, "CRE-HOME-ARBITRARY-TEXT", 10_000L, "2026-11-26", "2026-11-26")
+    }
   }
 }

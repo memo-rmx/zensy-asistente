@@ -1,8 +1,12 @@
 import {
   BoliviaWorkspaceSnapshot,
+  computeSingleLedgerGremialClose,
+  DirectBeneficiaryCollection,
   SiatInvoiceRecord,
+  TaggedLedgerEntry,
   VaultQrItem,
-  VaultState
+  VaultState,
+  ZeroCustodyPasanakuNotebook
 } from "./types";
 
 export const SHARE_PRESETS = {
@@ -43,6 +47,19 @@ export const SHARE_PRESETS = {
     userNote: "Factura electrónica SIAT"
   }
 } as const;
+
+export const SAMPLE_SIAT_XML_CRE_HOME = `<facturaElectronicaCompraVenta>
+  <cabecera>
+    <nitEmisor>1028113024</nitEmisor>
+    <numeroFactura>88410</numeroFactura>
+    <cuf>EE11223344556677889900AABBCCDDEE112233445566</cuf>
+    <fechaEmision>2026-11-22T09:15:00</fechaEmision>
+    <numeroDocumento>9001122</numeroDocumento>
+    <montoTotal>214.00</montoTotal>
+    <montoTotalSujetoIva>198.00</montoTotalSujetoIva>
+    <codigoEstado>690</codigoEstado>
+  </cabecera>
+</facturaElectronicaCompraVenta>`;
 
 export function createInitialSyntheticSnapshot(): BoliviaWorkspaceSnapshot {
   const vaultItems: VaultQrItem[] = [
@@ -151,14 +168,155 @@ export function createInitialSyntheticSnapshot(): BoliviaWorkspaceSnapshot {
       nitEmisor: "1028395027",
       cuf: "8723AF9901BC445566778899AABBCCDDEEFF00112233445566778899",
       numeroFactura: "44812",
-      docKind: "SIAT_ONLINE",
+      docKind: "SIAT_XML_VERIFIED",
       issuedDateIso: "2026-11-18",
       totalMinor: 18_500,
       rcIvaBaseMinor: 18_500,
       credit13Minor: 2_405,
       fiscalState: "VALIDADA",
       within120Days: true,
-      linkedPlannerTxIds: ["tx_settled_18500"]
+      linkedPlannerTxIds: ["tx_settled_18500"],
+      nitComprador: "4829104",
+      buyerEligibleF110: true
+    }
+  ];
+
+  const directCollections: DirectBeneficiaryCollection[] = [
+    {
+      collectionId: "grp_condo_eq_11",
+      adminUserId: "persona_elena_scz",
+      kind: "CONDO_EXPENSA",
+      periodKey: "2026-11",
+      beneficiaryMerchantId: "condominio_equipetrol",
+      beneficiaryLegalName: "CONDOMINIO TORRE EQUIPETROL",
+      beneficiaryCodEif: "OPEN_BCB",
+      beneficiaryCuentaMasked: "****2233",
+      zensyCustodyMinor: 0,
+      slots: [
+        {
+          slotId: "slot_4a",
+          opaqueUnitCode: "DPTO-4A",
+          expectedMinor: 35_000,
+          settledMinor: 35_000,
+          directBeneficiaryAccountMasked: "OPEN_BCB ****2233",
+          providerQrReference: "DIRECT-CONDO-2026-11-DPTO-4A",
+          state: "CONCILIADO_DIRECTO",
+          exceptionReasonEs: null
+        },
+        {
+          slotId: "slot_4b",
+          opaqueUnitCode: "DPTO-4B",
+          expectedMinor: 35_000,
+          settledMinor: 0,
+          directBeneficiaryAccountMasked: "OPEN_BCB ****2233",
+          providerQrReference: "DIRECT-CONDO-2026-11-DPTO-4B",
+          state: "PENDIENTE",
+          exceptionReasonEs: null
+        },
+        {
+          slotId: "slot_4c",
+          opaqueUnitCode: "DPTO-4C",
+          expectedMinor: 35_000,
+          settledMinor: 30_000,
+          directBeneficiaryAccountMasked: "OPEN_BCB ****2233",
+          providerQrReference: "DIRECT-CONDO-2026-11-DPTO-4C",
+          state: "EXCEPCION_MONTO",
+          exceptionReasonEs: "Excepción de importe: esperado Bs 350,00, recibido Bs 300,00."
+        }
+      ]
+    },
+    {
+      collectionId: "grp_school_sc_11",
+      adminUserId: "persona_elena_scz",
+      kind: "SCHOOL_FEE_OPAQUE",
+      periodKey: "2026-11",
+      beneficiaryMerchantId: "colegio_san_calixto",
+      beneficiaryLegalName: "UNIDAD EDUCATIVA SAN CALIXTO",
+      beneficiaryCodEif: "OPEN_BCB",
+      beneficiaryCuentaMasked: "****4433",
+      zensyCustodyMinor: 0,
+      slots: [
+        {
+          slotId: "slot_alu1",
+          opaqueUnitCode: "ALU-2026A1",
+          expectedMinor: 45_000,
+          settledMinor: 45_000,
+          directBeneficiaryAccountMasked: "OPEN_BCB ****4433",
+          providerQrReference: "DIRECT-SCHOOL-2026-11-ALU-2026A1",
+          state: "CONCILIADO_DIRECTO",
+          exceptionReasonEs: null
+        },
+        {
+          slotId: "slot_alu2",
+          opaqueUnitCode: "ALU-2026B2",
+          expectedMinor: 45_000,
+          settledMinor: 0,
+          directBeneficiaryAccountMasked: "OPEN_BCB ****4433",
+          providerQrReference: "DIRECT-SCHOOL-2026-11-ALU-2026B2",
+          state: "PENDIENTE",
+          exceptionReasonEs: null
+        }
+      ]
+    }
+  ];
+
+  const pasanakuNotebooks: ZeroCustodyPasanakuNotebook[] = [
+    {
+      notebookId: "psk_equipetrol_01",
+      creatorUserId: "persona_elena_scz",
+      groupAlias: "Pasanaku Oficina Equipetrol",
+      nonCustodialDisclaimerAccepted: true,
+      legalNoticeEs:
+        "AVISO REGULATORIO ASFI (Ley 393 Art. 491): Zensy NO recauda, custodia, administra ni rota fondos de pasanakus. Solo calendario y libreta informativa.",
+      turns: [
+        {
+          turnNumber: 1,
+          participantAlias: "Elena",
+          dueDateIso: "2026-12-05",
+          manualPeerReceiptNote: "Transferencia directa entre pares confirmada",
+          markedDoneManually: true
+        },
+        {
+          turnNumber: 2,
+          participantAlias: "Rodrigo",
+          dueDateIso: "2027-01-05",
+          manualPeerReceiptNote: "",
+          markedDoneManually: false
+        }
+      ]
+    }
+  ];
+
+  const gremialEntries: TaggedLedgerEntry[] = [
+    {
+      txId: "g_sale_1",
+      amountMinor: 185_000,
+      scope: "MERCHANT_SALE_QR",
+      description: "Ventas QR mostrador jornada"
+    },
+    {
+      txId: "g_cogs_1",
+      amountMinor: 72_000,
+      scope: "MERCHANT_RESTOCK_COGS",
+      description: "Reposición mercadería mayorista"
+    },
+    {
+      txId: "g_xfer_1",
+      amountMinor: 40_000,
+      scope: "INTERNAL_MARGIN_TO_HOUSEHOLD",
+      description: "Traspaso margen libre al hogar (0 doble conteo)"
+    },
+    {
+      txId: "g_hh_in",
+      amountMinor: 350_000,
+      scope: "HOUSEHOLD_INCOME",
+      description: "Ingreso mensual hogar"
+    },
+    {
+      txId: "g_hh_out",
+      amountMinor: 60_500,
+      scope: "HOUSEHOLD_EXPENSE",
+      description: "Gastos supermercado y servicios hogar"
     }
   ];
 
@@ -169,6 +327,7 @@ export function createInitialSyntheticSnapshot(): BoliviaWorkspaceSnapshot {
     defaultDemoDeviceKeyId: "hw_strongbox_scz01",
     remainingAiTurns: 15,
     maxAiTurns: 15,
+    daysUntilF110Deadline: 24,
     budgetView: {
       postedExpensesMinor: 60_500,
       reservedCommitmentsMinor: 153_650,
@@ -178,6 +337,10 @@ export function createInitialSyntheticSnapshot(): BoliviaWorkspaceSnapshot {
     },
     vaultItems,
     siatInvoices,
+    directCollections,
+    pasanakuNotebooks,
+    gremialEntries,
+    gremialSummary: computeSingleLedgerGremialClose(gremialEntries),
     valid120dRcIva13Minor: 2_405
   });
 }
@@ -200,16 +363,23 @@ export function recomputeBudgetSnapshot(
   const postedExpensesMinor = basePostedMinor + paidFromVaultMinor;
   const walletAfterPaid = initialWalletMinor - paidFromVaultMinor;
   const linkedSiatMinor = snap.siatInvoices
-    .filter((inv) => inv.linkedPlannerTxIds.length > 0)
+    .filter((inv) => inv.linkedPlannerTxIds.length > 0 && inv.fiscalState !== "ANULADA_O_RECTIFICADA")
     .reduce((acc, inv) => acc + inv.totalMinor, 0);
 
   const valid120dRcIva13Minor = snap.siatInvoices
-    .filter((inv) => inv.within120Days)
+    .filter(
+      (inv) =>
+        inv.within120Days &&
+        inv.fiscalState !== "ANULADA_O_RECTIFICADA" &&
+        inv.buyerEligibleF110 !== false &&
+        inv.totalMinor > 0
+    )
     .reduce((acc, inv) => acc + inv.credit13Minor, 0);
 
   return {
     ...snap,
     valid120dRcIva13Minor,
+    gremialSummary: computeSingleLedgerGremialClose(snap.gremialEntries),
     budgetView: {
       postedExpensesMinor,
       reservedCommitmentsMinor,

@@ -7,6 +7,7 @@ include(
     ":packages:bolivia-ports",
     ":packages:qr-and-siat-engine",
     ":packages:p256-dynamic-linking",
+    ":packages:biller-group-and-gremial",
     ":packages:adapters-tesabiz-synthetic",
     ":services:bolivia-ai-service",
 )

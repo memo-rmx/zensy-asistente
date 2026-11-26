@@ -2,8 +2,9 @@ package com.zensy.qa.bolivia.pages;
 
 /**
  * Layer 5 E2E Contract Bridge (`AutomatizacionZensy` Appium 9 / Selenium 4 Page Object).
- * Mirrors `qa/selectors-bolivia-ai.json` 1:1 for `JB-01` (Share-QR + Anti-Quishing + ECDSA P-256)
- * and `JB-02` (SIAT Organizer & Formulario 110 v4).
+ * Mirrors `qa/selectors-bolivia-ai.json` 1:1 for `JB-01` (Share-QR + Anti-Quishing + ECDSA P-256),
+ * `JB-02` (SIAT XML & Formulario 110 v4), `JB-04` (Direct Expensas / 0-PII Schools / 0-Custody Pasanaku),
+ * and `JB-05` (Single-Ledger Gremial vs. Household View).
  */
 public final class BoliviaShareQrAppiumPageObjects {
 
@@ -16,6 +17,8 @@ public final class BoliviaShareQrAppiumPageObjects {
 
   public static final String TAB_VAULT = "bolivia-tab-vault";
   public static final String TAB_SIAT = "bolivia-tab-siat";
+  public static final String TAB_GROUPS = "bolivia-tab-groups";
+  public static final String TAB_GREMIAL = "bolivia-tab-gremial";
   public static final String TAB_ASSISTANT = "bolivia-tab-assistant";
 
   public static final String PRESET_CIDRE_BTN = "bolivia-preset-cidre";
@@ -27,8 +30,23 @@ public final class BoliviaShareQrAppiumPageObjects {
   public static final String STEP_UP_CHECKBOX = "bolivia-stepup-checkbox";
   public static final String MODAL_SIGN_BTN = "bolivia-modal-sign-btn";
 
+  public static final String SIAT_DEADLINE_BADGE = "bolivia-siat-deadline-badge";
   public static final String SIAT_IMPORT_BTN = "bolivia-siat-import-btn";
+  public static final String SIAT_RND_CHECKBOX = "bolivia-siat-rnd-checkbox";
+  public static final String SIAT_XML_BTN = "bolivia-siat-xml-btn";
   public static final String SIAT_EXPORT_BTN = "bolivia-siat-export-btn";
+
+  public static final String BILLER_ECO_SELECT = "bolivia-biller-eco-select";
+  public static final String BILLER_LOOKUP_BTN = "bolivia-biller-lookup-btn";
+  public static final String SCHOOL_UNIT_INPUT = "bolivia-school-unit-input";
+  public static final String SCHOOL_ADD_UNIT_BTN = "bolivia-school-add-unit-btn";
+  public static final String PASANAKU_DISCLAIMER_CHECKBOX = "bolivia-pasanaku-disclaimer-checkbox";
+  public static final String PASANAKU_CREATE_BTN = "bolivia-pasanaku-create-btn";
+
+  public static final String GREMIAL_CONSOLIDATED = "bolivia-gremial-consolidated";
+  public static final String GREMIAL_ADD_SALE_BTN = "bolivia-gremial-add-sale-btn";
+  public static final String GREMIAL_XFER_HOME_BTN = "bolivia-gremial-xfer-home-btn";
+
   public static final String ASSISTANT_QUOTA_BADGE = "bolivia-assistant-quota";
   public static final String RESET_AI_QUOTA_BTN = "bolivia-reset-ai-quota-btn";
 

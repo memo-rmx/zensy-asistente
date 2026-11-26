@@ -2,6 +2,9 @@ package com.zensy.bolivia.service
 
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import com.zensy.bolivia.ports.BillerEcosystem
+import com.zensy.bolivia.ports.GroupCollectionKind
+import com.zensy.bolivia.ports.LedgerEnvelopeScope
 import com.zensy.bolivia.ports.UserId
 import java.net.InetSocketAddress
 import java.nio.charset.StandardCharsets
@@ -60,9 +63,65 @@ data class AuthorizePayHttpReq(
 @Serializable
 data class SiatImportHttpReq(
     val rawQrOrPipe: String,
-    val declaredTotalMinor: Long = 10_000L,
+    val declaredTotalMinor: Long = 0L,
     val issuedDateIso: String = "2026-11-26",
     val linkedTxId: String? = null,
+)
+
+@Serializable
+data class SiatXmlHttpReq(
+    val xmlPayload: String,
+    val isHomeUtilityRnd: Boolean = false,
+)
+
+@Serializable data class SiatVoidHttpReq(val invoiceId: String)
+
+@Serializable
+data class SiatLinkHttpReq(
+    val invoiceId: String,
+    val plannerTxId: String,
+    val allocatedMinor: Long,
+    val linkKind: String = "FULL_1_1",
+)
+
+@Serializable
+data class BillerLookupHttpReq(
+    val ecosystem: BillerEcosystem,
+    val billerCode: String,
+    val customerRef: String,
+)
+
+@Serializable
+data class CreateGroupCollectionHttpReq(
+    val kind: GroupCollectionKind,
+    val periodKey: String,
+    val beneficiaryMerchantId: String,
+    val unitCodes: List<String> = emptyList(),
+    val unitAmountMinor: Long,
+    val serverGeneratedSchoolUnitCount: Int = 0,
+)
+
+@Serializable
+data class ReconcileGroupSlotHttpReq(
+    val collectionId: String,
+    val slotId: String,
+    val confirmedAmountMinor: Long,
+    val providerTxId: String = "PTX-HTTP-0001",
+)
+
+@Serializable
+data class CreatePasanakuHttpReq(
+    val groupAlias: String,
+    val participantAliases: List<String>,
+    val startDateIso: String = "2026-12-05",
+    val disclaimerAccepted: Boolean,
+)
+
+@Serializable
+data class GremialEntryHttpReq(
+    val scope: LedgerEnvelopeScope,
+    val amountMinor: Long,
+    val description: String,
 )
 
 @Serializable data class AssistantHttpReq(val prompt: String, val aiEnabled: Boolean = true)
@@ -71,14 +130,6 @@ data class SiatImportHttpReq(
 
 @Serializable data class ResetHttpReq(val scope: String = "all")
 
-/**
- * Hardened Local Sandbox Bridge (`Claude P1 #9` + `Codex P1 #1, P2`):
- * - `allowDemoSignatureHelper = false` by default!
- * - Requires authenticated session bearer token (`Authorization: Bearer <sandboxSessionToken>`)
- *   using constant-time comparison and binds user identity to authenticated token map!
- * - Validates `Host` header (`127.0.0.1` / `localhost` DNS-rebinding defense), strict
- *   `Content-Type: application/json` on POSTs, and `<= 16 KB` bounded body reads!
- */
 class BoliviaAiHttpBridgeServer(
     private val service: BoliviaAiWorkspaceService = BoliviaAiWorkspaceService(),
     private val port: Int = 8091,
@@ -95,7 +146,7 @@ class BoliviaAiHttpBridgeServer(
   private var server: HttpServer? = null
 
   companion object {
-    private const val MAX_REQUEST_BYTES = 16 * 1024
+    private const val MAX_REQUEST_BYTES = 32 * 1024
   }
 
   fun start(): Int {
@@ -183,12 +234,93 @@ class BoliviaAiHttpBridgeServer(
         json.encodeToString(service.archiveVaultQr(uid, req.vaultItemId))
       }
     }
+    srv.createContext("/api/bolivia/v1/support-evidence") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<VaultActionReq>(body)
+        json.encodeToString(service.getSupportPaymentEvidence(uid, req.vaultItemId))
+      }
+    }
     srv.createContext("/api/bolivia/v1/siat-import") { ex ->
       handlePost(ex) { uid, body ->
         val req = json.decodeFromString<SiatImportHttpReq>(body)
         json.encodeToString(
             service.importSiatDocument(
                 uid, req.rawQrOrPipe, req.declaredTotalMinor, req.issuedDateIso, req.linkedTxId))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/siat-xml") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<SiatXmlHttpReq>(body)
+        json.encodeToString(
+            service.importSiatXml(
+                uid,
+                req.xmlPayload,
+                userDeclaredCiNit = null,
+                isHomeUtilityRnd = req.isHomeUtilityRnd))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/siat-link") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<SiatLinkHttpReq>(body)
+        json.encodeToString(
+            service.linkSiatFlexible(
+                uid, req.invoiceId, req.plannerTxId, req.allocatedMinor, req.linkKind))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/siat-void") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<SiatVoidHttpReq>(body)
+        json.encodeToString(service.voidOrRectifySiatInvoice(uid, req.invoiceId))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/biller-lookup") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<BillerLookupHttpReq>(body)
+        json.encodeToString(
+            service.lookupBiller(uid, req.ecosystem, req.billerCode, req.customerRef))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/group-collection") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<CreateGroupCollectionHttpReq>(body)
+        json.encodeToString(
+            service.createDirectGroupCollection(
+                uid,
+                req.kind,
+                req.periodKey,
+                req.beneficiaryMerchantId,
+                req.unitCodes,
+                req.unitAmountMinor,
+                req.serverGeneratedSchoolUnitCount,
+            ))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/group-reconcile") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<ReconcileGroupSlotHttpReq>(body)
+        json.encodeToString(
+            service.reconcileGroupUnitSlot(
+                uid, req.collectionId, req.slotId, req.confirmedAmountMinor, req.providerTxId))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/pasanaku") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<CreatePasanakuHttpReq>(body)
+        json.encodeToString(
+            service.createPasanakuNotebook(
+                uid,
+                req.groupAlias,
+                req.participantAliases,
+                req.startDateIso,
+                req.disclaimerAccepted,
+            ))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/gremial-entry") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<GremialEntryHttpReq>(body)
+        json.encodeToString(
+            service.recordGremialAnalyticalEntry(uid, req.scope, req.amountMinor, req.description))
       }
     }
     srv.createContext("/api/bolivia/v1/assistant") { ex ->

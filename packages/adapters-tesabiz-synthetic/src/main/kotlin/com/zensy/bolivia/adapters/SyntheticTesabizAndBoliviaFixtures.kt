@@ -289,6 +289,18 @@ class SyntheticTesabizQrRailAdapter : QrRailResolutionAndPayPort {
                 approvedBy1 = "ops_veronica",
                 approvedBy2 = "risk_mauricio",
             ),
+            VerifiedMerchantEntry(
+                merchantId = "colegio_san_calixto",
+                version = 1,
+                legalName = "UNIDAD EDUCATIVA SAN CALIXTO",
+                nit = "1020998811",
+                codEIF = "OPEN_BCB",
+                cuentaDestino = "8800554433",
+                brandAliases = setOf("san calixto"),
+                gatewayDelegate = "LIBELULA_TODOTIX",
+                approvedBy1 = "ops_veronica",
+                approvedBy2 = "risk_mauricio",
+            ),
         )
   }
 }

@@ -2,10 +2,12 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   createInitialSyntheticSnapshot,
   recomputeBudgetSnapshot,
+  SAMPLE_SIAT_XML_CRE_HOME,
   SHARE_PRESETS
 } from "./syntheticBoliviaState";
 import {
   AntiQuishingLevel,
+  BillerEcosystem,
   BoliviaHostShellAdapter,
   BoliviaWorkspaceSnapshot,
   buildCanonicalLinkingJson,
@@ -16,6 +18,8 @@ import {
   formatPlainDecimalMinor,
   HostShellMode,
   isAllowedSiatUrl,
+  isValidOpaqueSchoolUnit,
+  LedgerEnvelopeScope,
   parseBoundedDecimalStringToMinor,
   sha256HexBrowser,
   SiatInvoiceRecord,
@@ -50,12 +54,23 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
   const [shellMode, setShellMode] = useState<HostShellMode>(hostAdapter?.mode ?? "sandbox");
   const [darkTheme, setDarkTheme] = useState<boolean>(false);
   const [widgetState, setWidgetState] = useState<WidgetDataState>(initialWidgetState);
-  const [activeTab, setActiveTab] = useState<"vault" | "siat" | "assistant">("vault");
+  const [activeTab, setActiveTab] = useState<
+    "vault" | "siat" | "groups" | "gremial" | "assistant"
+  >("vault");
   const [stateFilter, setStateFilter] = useState<VaultState | "ALL">("ALL");
   const [aiEnabled, setAiEnabled] = useState<boolean>(true);
   const [snapshot, setSnapshot] = useState<BoliviaWorkspaceSnapshot>(() =>
     createInitialSyntheticSnapshot()
   );
+
+  // QWB-2 & QWB-3 interactive states
+  const [homeUtilityRndMode, setHomeUtilityRndMode] = useState<boolean>(true);
+  const [schoolUnitInput, setSchoolUnitInput] = useState<string>("");
+  const [billerEco, setBillerEco] = useState<BillerEcosystem>("LIBELULA_TODOTIX");
+  const [billerRef, setBillerRef] = useState<string>("DPTO-4B");
+  const [billerResultBanner, setBillerResultBanner] = useState<string>("");
+  const [pasanakuAliasInput, setPasanakuAliasInput] = useState<string>("");
+  const [pasanakuDisclaimerChecked, setPasanakuDisclaimerChecked] = useState<boolean>(false);
 
   // REQ-142: Persist unsaved manual QR / note form draft across restarts
   const [manualPayloadDraft, setManualPayloadDraft] = useState<string>(() => {
@@ -486,11 +501,223 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
 
   function handleExportCsvF110() {
     const header = "NIT_EMISOR,NRO_FACTURA,CUF,FECHA,TOTAL_BS,CREDITO_13_BS,ESTADO";
-    const rows = snapshot.siatInvoices.map(
-      (i) =>
-        `${i.nitEmisor},${i.numeroFactura},${i.cuf},${i.issuedDateIso},${formatPlainDecimalMinor(i.totalMinor)},${formatPlainDecimalMinor(i.credit13Minor)},${i.fiscalState}`
-    );
+    const rows = snapshot.siatInvoices
+      .filter(
+        (i) =>
+          i.within120Days &&
+          i.fiscalState !== "ANULADA_O_RECTIFICADA" &&
+          i.buyerEligibleF110 !== false &&
+          i.totalMinor > 0
+      )
+      .map(
+        (i) =>
+          `${i.nitEmisor},${i.numeroFactura},${i.cuf},${i.issuedDateIso},${formatPlainDecimalMinor(i.totalMinor)},${formatPlainDecimalMinor(i.credit13Minor)},${i.fiscalState}`
+      );
     setExportedCsvPreview([header, ...rows].join("\n"));
+  }
+
+  function handleImportSampleSiatXml() {
+    setSnapshot((prev) => {
+      const cuf = "EE11223344556677889900AABBCCDDEE112233445566";
+      if (prev.siatInvoices.some((i) => i.cuf === cuf)) {
+        setStatusBanner("XML SIAT ya registrado y deduplicado por CUF.");
+        return prev;
+      }
+      const baseMinor = 19_800;
+      const credit13 = homeUtilityRndMode ? computeRcIva13MinorHalfEven(baseMinor) : 0;
+      const xmlInv: SiatInvoiceRecord = {
+        id: `siat_xml_${cryptoRandomHex(5)}`,
+        userId: prev.userId,
+        nitEmisor: "1028113024",
+        cuf,
+        numeroFactura: "88410",
+        docKind: homeUtilityRndMode ? "UTILITY_HOME_RND" : "SIAT_XML_VERIFIED",
+        issuedDateIso: "2026-11-22",
+        totalMinor: 21_400,
+        rcIvaBaseMinor: baseMinor,
+        credit13Minor: credit13,
+        fiscalState: "VALIDADA",
+        within120Days: true,
+        linkedPlannerTxIds: ["tx_settled_42000"],
+        nitComprador: "9001122",
+        buyerEligibleF110: homeUtilityRndMode
+      };
+      setStatusBanner(
+        homeUtilityRndMode
+          ? `XML servicio básico domiciliario (RND 102100000021) validado: +${formatMoneyMinor(credit13)} crédito 13% sin doble conteo.`
+          : "XML importado, pero excluido de F-110 v4 porque el NIT comprador (9001122) no coincide con tu CI."
+      );
+      return recomputeBudgetSnapshot({
+        ...prev,
+        siatInvoices: [xmlInv, ...prev.siatInvoices]
+      });
+    });
+  }
+
+  function handleVoidSiatInvoice(invId: string) {
+    setSnapshot((prev) =>
+      recomputeBudgetSnapshot({
+        ...prev,
+        siatInvoices: prev.siatInvoices.map((inv) =>
+          inv.id === invId
+            ? {
+                ...inv,
+                fiscalState: "ANULADA_O_RECTIFICADA",
+                credit13Minor: 0,
+                buyerEligibleF110: false,
+                linkedPlannerTxIds: []
+              }
+            : inv
+        )
+      })
+    );
+    setStatusBanner(
+      "Factura marcada ANULADA_O_RECTIFICADA: su crédito 13% bajó a Bs 0,00 sin alterar tus gastos reales."
+    );
+  }
+
+  function handleBillerLookup() {
+    const ref = billerRef.trim();
+    if (ref.length < 3) {
+      setBillerResultBanner("Ingresa una referencia válida (ej. DPTO-4B o placa/medidor).");
+      return;
+    }
+    if (billerEco === "RUAT_REMINDER_ONLY" || billerEco === "UNIVIDA_SOAT_REMINDER_ONLY") {
+      setBillerResultBanner(
+        `[Solo Recordatorio Oficial REQ-B29] ${billerEco}: vencimiento agendado y enlace oficial directo habilitado (sin cobro intermediado sin convenio).`
+      );
+      return;
+    }
+    setBillerResultBanner(
+      `Consulta ${billerEco} (${ref}): deuda verificada Bs 350,00 · Liquidación 100% directa a cuenta del recaudador.`
+    );
+  }
+
+  function handleAddOpaqueSchoolUnit() {
+    const code = schoolUnitInput.trim().toUpperCase();
+    if (!isValidOpaqueSchoolUnit(code)) {
+      setStatusBanner(
+        "Bloqueado por SB-15 (Protección de Menores): usa únicamente un código opaco ALU-XXXX (prohibido nombres, cursos o CIs de menores)."
+      );
+      return;
+    }
+    setSnapshot((prev) => ({
+      ...prev,
+      directCollections: prev.directCollections.map((col) =>
+        col.kind === "SCHOOL_FEE_OPAQUE"
+          ? {
+              ...col,
+              slots: [
+                ...col.slots,
+                {
+                  slotId: `slot_${cryptoRandomHex(5)}`,
+                  opaqueUnitCode: code,
+                  expectedMinor: 45_000,
+                  settledMinor: 0,
+                  directBeneficiaryAccountMasked: "OPEN_BCB ****4433",
+                  providerQrReference: `DIRECT-SCHOOL-2026-11-${code}`,
+                  state: "PENDIENTE",
+                  exceptionReasonEs: null
+                }
+              ]
+            }
+          : col
+      )
+    }));
+    setSchoolUnitInput("");
+    setStatusBanner(
+      `Código escolar opaco ${code} agregado (0 PII de menores · pago directo a UNIDAD EDUCATIVA SAN CALIXTO).`
+    );
+  }
+
+  function handleReconcileDirectSlot(collectionId: string, slotId: string) {
+    setSnapshot((prev) => ({
+      ...prev,
+      directCollections: prev.directCollections.map((col) =>
+        col.collectionId !== collectionId
+          ? col
+          : {
+              ...col,
+              slots: col.slots.map((s) =>
+                s.slotId === slotId
+                  ? {
+                      ...s,
+                      settledMinor: s.expectedMinor,
+                      state: "CONCILIADO_DIRECTO",
+                      exceptionReasonEs: null
+                    }
+                  : s
+              )
+            }
+      )
+    }));
+    setStatusBanner(
+      "Unidad conciliada directamente en la cuenta oficial del recaudador (Custodia Zensy: Bs 0,00)."
+    );
+  }
+
+  function handleCreatePasanakuNotebook() {
+    if (!pasanakuDisclaimerChecked) {
+      setStatusBanner(
+        "Debes aceptar el aviso regulatorio Ley 393 Art. 491 (Zensy NO custodia ni rota fondos de pasanakus)."
+      );
+      return;
+    }
+    const alias = pasanakuAliasInput.trim() || "Junta Vecinal Sin Custodia";
+    setSnapshot((prev) => ({
+      ...prev,
+      pasanakuNotebooks: [
+        {
+          notebookId: `psk_${cryptoRandomHex(5)}`,
+          creatorUserId: prev.userId,
+          groupAlias: alias,
+          nonCustodialDisclaimerAccepted: true,
+          legalNoticeEs:
+            "AVISO REGULATORIO ASFI (Ley 393 Art. 491): Zensy NO recauda, custodia ni rota fondos.",
+          turns: [
+            {
+              turnNumber: 1,
+              participantAlias: "Participante 1",
+              dueDateIso: "2026-12-10",
+              manualPeerReceiptNote: "",
+              markedDoneManually: false
+            },
+            {
+              turnNumber: 2,
+              participantAlias: "Participante 2",
+              dueDateIso: "2027-01-10",
+              manualPeerReceiptNote: "",
+              markedDoneManually: false
+            }
+          ]
+        },
+        ...prev.pasanakuNotebooks
+      ]
+    }));
+    setPasanakuAliasInput("");
+    setStatusBanner(`Libreta informativa '${alias}' creada con 0 custodia de fondos.`);
+  }
+
+  function handleAddGremialMovement(scope: LedgerEnvelopeScope, amountMinor: number, desc: string) {
+    setSnapshot((prev) =>
+      recomputeBudgetSnapshot({
+        ...prev,
+        gremialEntries: [
+          {
+            txId: `grem_${cryptoRandomHex(5)}`,
+            amountMinor,
+            scope,
+            description: desc
+          },
+          ...prev.gremialEntries
+        ]
+      })
+    );
+    setStatusBanner(
+      scope === "INTERNAL_MARGIN_TO_HOUSEHOLD"
+        ? `Traspaso interno Negocio → Hogar (${formatMoneyMinor(amountMinor)}) aplicado: Neto Consolidado Único permanece invariante (0 doble conteo).`
+        : `Movimiento analítico registrado en tu único ledger (${desc}).`
+    );
   }
 
   function handleAssistantSubmit(customPrompt?: string) {
@@ -910,8 +1137,10 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
         {(
           [
             ["vault", "1. Compartir QR & Bóveda Anti-Quishing"],
-            ["siat", "2. Facturas SIAT & Formulario 110 v4"],
-            ["assistant", `3. Copiloto Bolivia (${snapshot.remainingAiTurns}/${snapshot.maxAiTurns})`]
+            ["siat", `2. Facturas SIAT & F-110 v4 (${snapshot.daysUntilF110Deadline}d al venc.)`],
+            ["groups", "3. Expensas, Colegios (0 PII) & Pasanaku"],
+            ["gremial", "4. Vista Gremial vs. Hogar (1 Ledger)"],
+            ["assistant", `5. Copiloto & Soporte (${snapshot.remainingAiTurns}/${snapshot.maxAiTurns})`]
           ] as const
         ).map(([tabKey, label]) => (
           <button
@@ -1308,7 +1537,7 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
         </main>
       )}
 
-      {/* TAB 2: SIAT & FORMULARIO 110 v4 */}
+      {/* TAB 2: SIAT & FORMULARIO 110 v4 (QWB-2) */}
       {activeTab === "siat" && (
         <main
           style={{
@@ -1318,15 +1547,48 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
             padding: "16px"
           }}
         >
-          <h2 style={{ marginTop: 0, fontSize: "18px" }}>
-            Organizador SIAT (SIN) y Carpeta de Respaldo Formulario 110 v4 (0 Credenciales SIAT)
-          </h2>
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: "8px",
+              marginBottom: "8px"
+            }}
+          >
+            <h2 style={{ margin: 0, fontSize: "18px" }}>
+              Organizador SIAT (SIN), XML Verificado y Carpeta Formulario 110 v4 (0 Credenciales SIAT)
+            </h2>
+            <span
+              data-testid="bolivia-siat-deadline-badge"
+              style={{
+                padding: "4px 10px",
+                borderRadius: "999px",
+                backgroundColor: colors.okBg,
+                color: colors.okText,
+                fontSize: "12px",
+                fontWeight: 800
+              }}
+            >
+              Plazo mensual día 20: faltan {snapshot.daysUntilF110Deadline} días
+            </span>
+          </div>
           <p style={{ fontSize: "13px", color: colors.muted }}>
-            Deduplica por <code>CUF</code>, cubre recibos de servicios básicos domiciliarios (
-            <code>RND 102100000021</code>) y vincula tus gastos con <strong>0 doble conteo</strong>.
+            Deduplica por <code>CUF</code>, valida XML contra <code>XXE</code>, aplica la excepción de
+            servicios básicos domiciliarios (<code>RND 102100000021</code>) y concilia con{" "}
+            <strong>0 doble conteo</strong>.
           </p>
 
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginBottom: "14px" }}>
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              gap: "8px",
+              alignItems: "center",
+              marginBottom: "14px"
+            }}
+          >
             <input
               type="text"
               aria-label="URL QR SIAT o trama SFC"
@@ -1334,7 +1596,7 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
               value={siatInput}
               onChange={(e) => setSiatInput(e.target.value)}
               style={{
-                flex: "1 1 320px",
+                flex: "1 1 280px",
                 padding: "9px 12px",
                 borderRadius: "10px",
                 border: `1px solid ${colors.border}`,
@@ -1356,7 +1618,33 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
                 cursor: "pointer"
               }}
             >
-              Agregar a Carpeta F-110 v4
+              Agregar QR / Trama SFC
+            </button>
+            <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "12px", fontWeight: 700 }}>
+              <input
+                type="checkbox"
+                data-testid="bolivia-siat-rnd-checkbox"
+                checked={homeUtilityRndMode}
+                onChange={(e) => setHomeUtilityRndMode(e.target.checked)}
+              />
+              Servicio Básico Domicilio (RND 102100000021)
+            </label>
+            <button
+              type="button"
+              data-testid="bolivia-siat-xml-btn"
+              title={SAMPLE_SIAT_XML_CRE_HOME.slice(0, 60)}
+              onClick={handleImportSampleSiatXml}
+              style={{
+                padding: "9px 14px",
+                borderRadius: "10px",
+                border: `1px solid ${colors.border}`,
+                backgroundColor: colors.solidMoneyBg,
+                color: colors.text,
+                fontWeight: 700,
+                cursor: "pointer"
+              }}
+            >
+              Importar XML CRE (Bs 214,00)
             </button>
             <button
               type="button"
@@ -1389,6 +1677,7 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
                   display: "flex",
                   flexWrap: "wrap",
                   justifyContent: "space-between",
+                  alignItems: "center",
                   gap: "8px"
                 }}
               >
@@ -1397,17 +1686,40 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
                     NIT {inv.nitEmisor} · Factura #{inv.numeroFactura} ({inv.fiscalState})
                   </strong>
                   <div style={{ fontSize: "12px", color: colors.muted }}>
-                    CUF: <code>{inv.cuf.slice(0, 28)}...</code> · Fecha: {inv.issuedDateIso} ·
-                    Conciliada sin doble conteo
+                    CUF: <code>{inv.cuf.slice(0, 24)}...</code> · Fecha: {inv.issuedDateIso} ·{" "}
+                    {inv.buyerEligibleF110 === false
+                      ? "Excluida F-110 (NIT comprador distinto)"
+                      : "Elegible F-110 v4 · 0 doble conteo"}
                   </div>
                 </div>
-                <div style={{ textAlign: "right" }}>
-                  <div style={{ fontWeight: 800 }}>
-                    Crédito 13%: {formatMoneyMinor(inv.credit13Minor)}
+                <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+                  <div style={{ textAlign: "right" }}>
+                    <div style={{ fontWeight: 800 }}>
+                      Crédito 13%: {formatMoneyMinor(inv.credit13Minor)}
+                    </div>
+                    <div style={{ fontSize: "12px", color: colors.muted }}>
+                      Total factura: {formatMoneyMinor(inv.totalMinor)}
+                    </div>
                   </div>
-                  <div style={{ fontSize: "12px", color: colors.muted }}>
-                    Total factura: {formatMoneyMinor(inv.totalMinor)}
-                  </div>
+                  {inv.fiscalState !== "ANULADA_O_RECTIFICADA" && (
+                    <button
+                      type="button"
+                      data-testid={`bolivia-siat-void-btn-${inv.id}`}
+                      onClick={() => handleVoidSiatInvoice(inv.id)}
+                      style={{
+                        padding: "6px 10px",
+                        borderRadius: "8px",
+                        border: `1px solid ${colors.border}`,
+                        backgroundColor: colors.panel,
+                        color: colors.text,
+                        fontSize: "12px",
+                        fontWeight: 700,
+                        cursor: "pointer"
+                      }}
+                    >
+                      Anular / Nota Crédito
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
@@ -1432,7 +1744,446 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
         </main>
       )}
 
-      {/* TAB 3: SCOPED COPILOT + AI-OFF PROOF */}
+      {/* TAB 3: DIRECT EXPENSAS, OPAQUE SCHOOL FEES (0 MINOR PII), BILLERS & 0-CUSTODY PASANAKU (QWB-3) */}
+      {activeTab === "groups" && (
+        <main style={{ display: "grid", gap: "16px" }}>
+          {/* B2B Biller & Reminder Lookup */}
+          <section
+            aria-label="Consulta de recaudadores B2B y recordatorios RUAT/SOAT"
+            style={{
+              backgroundColor: colors.panel,
+              border: `1px solid ${colors.border}`,
+              borderRadius: "16px",
+              padding: "16px"
+            }}
+          >
+            <h2 style={{ margin: "0 0 8px 0", fontSize: "18px" }}>
+              Recaudadores B2B Reales (Libélula/Todotix · Síntesis/PagosNet · PagoFácil · Recordatorios RUAT/SOAT)
+            </h2>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
+              <select
+                aria-label="Ecosistema recaudador"
+                data-testid="bolivia-biller-eco-select"
+                value={billerEco}
+                onChange={(e) => setBillerEco(e.target.value as BillerEcosystem)}
+                style={{
+                  padding: "8px 10px",
+                  borderRadius: "10px",
+                  border: `1px solid ${colors.border}`,
+                  backgroundColor: colors.solidMoneyBg,
+                  color: colors.text
+                }}
+              >
+                <option value="LIBELULA_TODOTIX">Libélula (Todotix SRL · api.todotix.com)</option>
+                <option value="SINTESIS_PAGOSNET">Síntesis / PagosNet (Servicios Básicos)</option>
+                <option value="PAGOFACIL">PagoFácil (Yape / TigoMoney / YoloPago)</option>
+                <option value="RUAT_REMINDER_ONLY">RUAT (Solo Recordatorio + Portal Oficial)</option>
+                <option value="UNIVIDA_SOAT_REMINDER_ONLY">UNIVida SOAT (Solo Recordatorio Oficial)</option>
+              </select>
+              <input
+                type="text"
+                aria-label="Referencia de cliente o placa"
+                data-testid="bolivia-biller-ref-input"
+                value={billerRef}
+                onChange={(e) => setBillerRef(e.target.value)}
+                style={{
+                  padding: "8px 12px",
+                  borderRadius: "10px",
+                  border: `1px solid ${colors.border}`,
+                  backgroundColor: colors.solidMoneyBg,
+                  color: colors.text
+                }}
+              />
+              <button
+                type="button"
+                data-testid="bolivia-biller-lookup-btn"
+                onClick={handleBillerLookup}
+                style={{
+                  padding: "8px 14px",
+                  borderRadius: "10px",
+                  border: "none",
+                  backgroundColor: colors.accent,
+                  color: colors.accentText,
+                  fontWeight: 700,
+                  cursor: "pointer"
+                }}
+              >
+                Consultar Estado
+              </button>
+            </div>
+            {billerResultBanner && (
+              <div
+                data-testid="bolivia-biller-result"
+                style={{ marginTop: "10px", fontSize: "13px", fontWeight: 700 }}
+              >
+                {billerResultBanner}
+              </div>
+            )}
+          </section>
+
+          {/* Direct-to-Beneficiary Condo & School Collections */}
+          <section
+            aria-label="Expensas y cuotas escolares directas al beneficiario"
+            style={{
+              backgroundColor: colors.panel,
+              border: `1px solid ${colors.border}`,
+              borderRadius: "16px",
+              padding: "16px"
+            }}
+          >
+            <h2 style={{ margin: "0 0 6px 0", fontSize: "18px" }}>
+              Cobros Grupales Directos al Recaudador (Custodia Zensy: Bs 0,00 · 0 PII de Menores SB-15)
+            </h2>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginBottom: "14px" }}>
+              <input
+                type="text"
+                aria-label="Código opaco escolar ALU"
+                data-testid="bolivia-school-unit-input"
+                placeholder="Agregar código escolar opaco (ej. ALU-2026C3)"
+                value={schoolUnitInput}
+                onChange={(e) => setSchoolUnitInput(e.target.value)}
+                style={{
+                  flex: "1 1 260px",
+                  padding: "8px 12px",
+                  borderRadius: "10px",
+                  border: `1px solid ${colors.border}`,
+                  backgroundColor: colors.solidMoneyBg,
+                  color: colors.text
+                }}
+              />
+              <button
+                type="button"
+                data-testid="bolivia-school-add-unit-btn"
+                onClick={handleAddOpaqueSchoolUnit}
+                style={{
+                  padding: "8px 14px",
+                  borderRadius: "10px",
+                  border: "none",
+                  backgroundColor: colors.accent,
+                  color: colors.accentText,
+                  fontWeight: 700,
+                  cursor: "pointer"
+                }}
+              >
+                + Emitir Solicitud Escolar Opaca
+              </button>
+            </div>
+
+            <div style={{ display: "grid", gap: "12px" }}>
+              {snapshot.directCollections.map((col) => (
+                <div
+                  key={col.collectionId}
+                  data-testid={`bolivia-collection-${col.collectionId}`}
+                  style={{
+                    backgroundColor: colors.solidMoneyBg,
+                    border: `1px solid ${colors.border}`,
+                    borderRadius: "12px",
+                    padding: "14px"
+                  }}
+                >
+                  <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", gap: "8px" }}>
+                    <strong>
+                      {col.beneficiaryLegalName} ({col.kind} · Periodo {col.periodKey})
+                    </strong>
+                    <span
+                      style={{
+                        padding: "3px 8px",
+                        borderRadius: "6px",
+                        backgroundColor: colors.okBg,
+                        color: colors.okText,
+                        fontSize: "12px",
+                        fontWeight: 800
+                      }}
+                    >
+                      Destino Directo: {col.beneficiaryCodEif} {col.beneficiaryCuentaMasked} · Custodia Zensy: Bs 0,00
+                    </span>
+                  </div>
+
+                  <div style={{ display: "grid", gap: "8px", marginTop: "10px" }}>
+                    {col.slots.map((slot) => (
+                      <div
+                        key={slot.slotId}
+                        data-testid={`bolivia-slot-${slot.slotId}`}
+                        style={{
+                          padding: "8px 10px",
+                          borderRadius: "8px",
+                          border: `1px solid ${colors.border}`,
+                          display: "flex",
+                          flexWrap: "wrap",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: "8px"
+                        }}
+                      >
+                        <div>
+                          <strong>{slot.opaqueUnitCode}</strong> · Esperado:{" "}
+                          {formatMoneyMinor(slot.expectedMinor)} · Estado:{" "}
+                          <strong>{slot.state}</strong>
+                          {slot.exceptionReasonEs && (
+                            <div style={{ fontSize: "12px", color: colors.dangerText, fontWeight: 700 }}>
+                              {slot.exceptionReasonEs}
+                            </div>
+                          )}
+                        </div>
+                        {slot.state === "PENDIENTE" && (
+                          <button
+                            type="button"
+                            data-testid={`bolivia-reconcile-slot-btn-${slot.slotId}`}
+                            onClick={() => handleReconcileDirectSlot(col.collectionId, slot.slotId)}
+                            style={{
+                              padding: "6px 10px",
+                              borderRadius: "8px",
+                              border: `1px solid ${colors.border}`,
+                              backgroundColor: colors.panel,
+                              color: colors.text,
+                              fontSize: "12px",
+                              fontWeight: 700,
+                              cursor: "pointer"
+                            }}
+                          >
+                            Conciliar Pago Directo
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* Zero-Custody Pasanaku Calendar Notebook (Ley 393 Art. 491) */}
+          <section
+            aria-label="Libreta calendario de Pasanaku sin custodia de fondos"
+            style={{
+              backgroundColor: colors.panel,
+              border: `1px solid ${colors.border}`,
+              borderRadius: "16px",
+              padding: "16px"
+            }}
+          >
+            <h2 style={{ margin: "0 0 6px 0", fontSize: "18px" }}>
+              Libreta Pasanaku Informativa (0 Custodia · Cumplimiento Ley 393 Art. 491 · Silencio 22:00–07:00 BO)
+            </h2>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center", marginBottom: "10px" }}>
+              <input
+                type="text"
+                aria-label="Nombre del grupo de Pasanaku"
+                data-testid="bolivia-pasanaku-alias-input"
+                placeholder="Alias de libreta (ej. Junta Primos La Paz)"
+                value={pasanakuAliasInput}
+                onChange={(e) => setPasanakuAliasInput(e.target.value)}
+                style={{
+                  flex: "1 1 220px",
+                  padding: "8px 12px",
+                  borderRadius: "10px",
+                  border: `1px solid ${colors.border}`,
+                  backgroundColor: colors.solidMoneyBg,
+                  color: colors.text
+                }}
+              />
+              <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "12px", fontWeight: 700 }}>
+                <input
+                  type="checkbox"
+                  data-testid="bolivia-pasanaku-disclaimer-checkbox"
+                  checked={pasanakuDisclaimerChecked}
+                  onChange={(e) => setPasanakuDisclaimerChecked(e.target.checked)}
+                />
+                Entiendo que Zensy NO recibe ni custodia dinero (Ley 393 Art. 491)
+              </label>
+              <button
+                type="button"
+                data-testid="bolivia-pasanaku-create-btn"
+                onClick={handleCreatePasanakuNotebook}
+                style={{
+                  padding: "8px 14px",
+                  borderRadius: "10px",
+                  border: "none",
+                  backgroundColor: colors.accent,
+                  color: colors.accentText,
+                  fontWeight: 700,
+                  cursor: "pointer"
+                }}
+              >
+                Crear Libreta Calendario
+              </button>
+            </div>
+            {snapshot.pasanakuNotebooks.map((nb) => (
+              <div
+                key={nb.notebookId}
+                data-testid={`bolivia-pasanaku-card-${nb.notebookId}`}
+                style={{
+                  backgroundColor: colors.solidMoneyBg,
+                  border: `1px solid ${colors.border}`,
+                  borderRadius: "12px",
+                  padding: "12px",
+                  marginTop: "8px"
+                }}
+              >
+                <strong>{nb.groupAlias}</strong> · Turnos agendados: {nb.turns.length}
+                <div style={{ fontSize: "12px", color: colors.muted, marginTop: "4px" }}>
+                  {nb.legalNoticeEs}
+                </div>
+              </div>
+            ))}
+          </section>
+        </main>
+      )}
+
+      {/* TAB 4: ANALYTICAL GREMIAL / MERCHANT VS HOUSEHOLD SINGLE-LEDGER VIEW (QWB-3) */}
+      {activeTab === "gremial" && (
+        <main
+          style={{
+            backgroundColor: colors.panel,
+            border: `1px solid ${colors.border}`,
+            borderRadius: "16px",
+            padding: "16px"
+          }}
+        >
+          <h2 style={{ marginTop: 0, fontSize: "18px" }}>
+            Vista Analítica Comerciante / Gremial QR vs. Hogar (1 Solo Ledger · 0 Subcuentas No Reguladas)
+          </h2>
+          <p style={{ fontSize: "13px", color: colors.muted }}>
+            Separa ventas QR, reposición de mercadería y cierre diario de caja sin abrir subcuentas
+            de depósito. Los traspasos internos de margen al hogar conservan intacto el neto consolidado.
+          </p>
+
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
+              gap: "12px",
+              marginBottom: "14px"
+            }}
+          >
+            <div
+              data-testid="bolivia-gremial-sales"
+              style={{
+                backgroundColor: colors.solidMoneyBg,
+                border: `1px solid ${colors.border}`,
+                borderRadius: "12px",
+                padding: "12px"
+              }}
+            >
+              <div style={{ fontSize: "11px", fontWeight: 700, color: colors.muted }}>
+                VENTAS QR BRUTAS NEGOCIO
+              </div>
+              <div style={{ fontSize: "20px", fontWeight: 800 }}>
+                {formatMoneyMinor(snapshot.gremialSummary.grossMerchantSalesMinor)}
+              </div>
+              <div style={{ fontSize: "12px", color: colors.muted }}>
+                Reposición: -{formatMoneyMinor(snapshot.gremialSummary.merchantRestockCogsMinor)}
+              </div>
+            </div>
+
+            <div
+              data-testid="bolivia-gremial-margin"
+              style={{
+                backgroundColor: colors.solidMoneyBg,
+                border: `1px solid ${colors.border}`,
+                borderRadius: "12px",
+                padding: "12px"
+              }}
+            >
+              <div style={{ fontSize: "11px", fontWeight: 700, color: colors.muted }}>
+                CAJA RETENIDA NEGOCIO
+              </div>
+              <div style={{ fontSize: "20px", fontWeight: 800 }}>
+                {formatMoneyMinor(snapshot.gremialSummary.merchantRetainedOperatingMinor)}
+              </div>
+              <div style={{ fontSize: "12px", color: colors.muted }}>
+                Transferido a Hogar:{" "}
+                {formatMoneyMinor(snapshot.gremialSummary.internalMarginTransferredToHomeMinor)}
+              </div>
+            </div>
+
+            <div
+              data-testid="bolivia-gremial-household"
+              style={{
+                backgroundColor: colors.solidMoneyBg,
+                border: `1px solid ${colors.border}`,
+                borderRadius: "12px",
+                padding: "12px"
+              }}
+            >
+              <div style={{ fontSize: "11px", fontWeight: 700, color: colors.muted }}>
+                OPERATIVO NETO HOGAR
+              </div>
+              <div style={{ fontSize: "20px", fontWeight: 800 }}>
+                {formatMoneyMinor(snapshot.gremialSummary.householdNetOperatingMinor)}
+              </div>
+              <div style={{ fontSize: "12px", color: colors.muted }}>
+                Incluye margen transferido sin duplicar ingreso
+              </div>
+            </div>
+
+            <div
+              data-testid="bolivia-gremial-consolidated"
+              style={{
+                backgroundColor: colors.solidMoneyBg,
+                border: `1px solid ${colors.border}`,
+                borderRadius: "12px",
+                padding: "12px"
+              }}
+            >
+              <div style={{ fontSize: "11px", fontWeight: 700, color: colors.muted }}>
+                NETO CONSOLIDADO (1 SOLO LEDGER)
+              </div>
+              <div style={{ fontSize: "20px", fontWeight: 800 }}>
+                {formatMoneyMinor(snapshot.gremialSummary.consolidatedSingleLedgerNetMinor)}
+              </div>
+              <div style={{ fontSize: "12px", color: colors.muted }}>
+                Invariante ante traspasos internos
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+            <button
+              type="button"
+              data-testid="bolivia-gremial-add-sale-btn"
+              onClick={() =>
+                handleAddGremialMovement("MERCHANT_SALE_QR", 15_000, "Venta QR cobro mostrador")
+              }
+              style={{
+                padding: "8px 14px",
+                borderRadius: "10px",
+                border: "none",
+                backgroundColor: colors.accent,
+                color: colors.accentText,
+                fontWeight: 700,
+                cursor: "pointer"
+              }}
+            >
+              + Registrar Venta QR (Bs 150,00)
+            </button>
+            <button
+              type="button"
+              data-testid="bolivia-gremial-xfer-home-btn"
+              onClick={() =>
+                handleAddGremialMovement(
+                  "INTERNAL_MARGIN_TO_HOUSEHOLD",
+                  20_000,
+                  "Traspaso margen negocio a presupuesto hogar"
+                )
+              }
+              style={{
+                padding: "8px 14px",
+                borderRadius: "10px",
+                border: `1px solid ${colors.border}`,
+                backgroundColor: colors.solidMoneyBg,
+                color: colors.text,
+                fontWeight: 700,
+                cursor: "pointer"
+              }}
+            >
+              Traspasar Bs 200,00 de Margen al Hogar (Invariante 0 Doble Conteo)
+            </button>
+          </div>
+        </main>
+      )}
+
+      {/* TAB 5: SCOPED COPILOT + SUPPORT EVIDENCE VIEW REQ-B27 + AI-OFF PROOF */}
       {activeTab === "assistant" && (
         <main
           style={{

@@ -38,6 +38,24 @@ class BoliviaDomainAndPortsTest {
     VaultState.entries.forEach { assertBothRoundtrips(it) }
     AntiQuishingLevel.entries.forEach { assertBothRoundtrips(it) }
     RailSettlementStage.entries.forEach { assertBothRoundtrips(it) }
+    BillerEcosystem.entries.forEach { assertBothRoundtrips(it) }
+    GroupCollectionKind.entries.forEach { assertBothRoundtrips(it) }
+    UnitConciliationState.entries.forEach { assertBothRoundtrips(it) }
+    LedgerEnvelopeScope.entries.forEach { assertBothRoundtrips(it) }
+
+    val billerRes =
+        BillerLookupResult(
+            ecosystem = BillerEcosystem.RUAT_REMINDER_ONLY,
+            billerCode = "RUAT",
+            referenceMasked = "****1234",
+            amountMinor = null,
+            dueDateIso = "2026-12-15",
+            directPaymentSupported = false,
+        )
+    assertBothRoundtrips(billerRes)
+    assertBothRoundtrips(
+        billerRes.copy(reminderOnlyPortalUrl = "https://www.ruat.gob.bo", amountMinor = 100L))
+    billerRes.copy(billerCode = "R2").billerCode shouldBe "R2"
 
     shouldThrow<IllegalArgumentException> {
       VerifiedMerchantEntry(
@@ -234,6 +252,8 @@ class BoliviaDomainAndPortsTest {
     dlPayload.copy(v = 3).v shouldBe 3
     chDef.copy(requiresStepUp = true).requiresStepUp shouldBe true
     invDef.copy(within120Days = false).within120Days shouldBe false
+    invDef.copy(nitComprador = "4829104").nitComprador shouldBe "4829104"
+    invDef.copy(buyerEligibleF110 = false).buyerEligibleF110 shouldBe false
     RailPayExecutionResult("1", "1", "1", RailSettlementStage.SETTLED_FINAL, VaultState.PAGADO)
         .copy(idTransQRC = "2")
         .idTransQRC shouldBe "2"
@@ -313,7 +333,23 @@ class BoliviaDomainAndPortsTest {
         pNonce.isNotEmpty() &&
         pExp > 0 &&
         pKey.isNotEmpty()) shouldBe true
-    val (sId, sUid, sNit, sCuf, sNum, sDoc, sDate, sTot, sBase, sCr, sFs, s120, sLinks) = invDef
+    val (
+        sId,
+        sUid,
+        sNit,
+        sCuf,
+        sNum,
+        sDoc,
+        sDate,
+        sTot,
+        sBase,
+        sCr,
+        sFs,
+        s120,
+        sLinks,
+        sNitComp,
+        sElig) =
+        invDef
     (sId.isNotEmpty() &&
         sUid.isNotEmpty() &&
         sNit.isNotEmpty() &&
@@ -326,7 +362,48 @@ class BoliviaDomainAndPortsTest {
         sCr > 0 &&
         sFs.isNotEmpty() &&
         s120 &&
-        sLinks.isEmpty()) shouldBe true
+        sLinks.isEmpty() &&
+        sNitComp.isEmpty() &&
+        sElig) shouldBe true
+
+    BillerEcosystem.entries.size shouldBe 7
+    GroupCollectionKind.entries.size shouldBe 2
+    UnitConciliationState.entries.size shouldBe 5
+    LedgerEnvelopeScope.entries.size shouldBe 5
+
+    val billerRes2 =
+        BillerLookupResult(
+            ecosystem = BillerEcosystem.LIBELULA_TODOTIX,
+            billerCode = "CONDO_TORRE_SUR",
+            referenceMasked = "**4B",
+            amountMinor = 35_000L,
+            dueDateIso = "2026-12-05",
+            directPaymentSupported = true,
+        )
+    billerRes2.copy(referenceMasked = "**5A").referenceMasked shouldBe "**5A"
+    billerRes2
+        .copy(reminderOnlyPortalUrl = "https://www.ruat.gob.bo")
+        .reminderOnlyPortalUrl shouldBe "https://www.ruat.gob.bo"
+    val (bEco, bCode, bRef, bAmt, bDue, bUrl, bDir) = billerRes2
+    (bEco == BillerEcosystem.LIBELULA_TODOTIX &&
+        bCode.isNotEmpty() &&
+        bRef.isNotEmpty() &&
+        bAmt == 35_000L &&
+        bDue.isNotEmpty() &&
+        bUrl == null &&
+        bDir) shouldBe true
+
+    val dummyBillerPort =
+        object : BillerAndGroupConciliationPort {
+          override fun lookupServiceDebtOrReminder(
+              ecosystem: BillerEcosystem,
+              billerCode: String,
+              customerReference: String,
+          ): BillerLookupResult = billerRes2
+        }
+    dummyBillerPort
+        .lookupServiceDebtOrReminder(BillerEcosystem.LIBELULA_TODOTIX, "CONDO", "4B")
+        .amountMinor shouldBe 35_000L
 
     val dummyClassifier =
         object : QrPayloadClassifierPort {
