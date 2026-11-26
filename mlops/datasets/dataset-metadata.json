@@ -1,0 +1,10 @@
+{
+  "title": "Nubefin Bolivia Gemma 4 0-PII Tokenized Suite (Private)",
+  "id": "zensy-bolivia-sovereign-lab/nubefin-bolivia-gemma4-private",
+  "licenses": [
+    {
+      "name": "Apache-2.0"
+    }
+  ],
+  "isPrivate": true
+}

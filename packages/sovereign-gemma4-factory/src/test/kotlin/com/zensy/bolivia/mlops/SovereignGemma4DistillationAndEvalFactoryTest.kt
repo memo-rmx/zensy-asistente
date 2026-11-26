@@ -230,6 +230,31 @@ class SovereignGemma4DistillationAndEvalFactoryTest {
         .decodeFromString<CoarseZoneAggregateInput>(
             json.encodeToString(cz.copy(medianSpendMinor = 21_000L)))
         .medianSpendMinor shouldBe 21_000L
+
+    // Deterministic dataset bundle exporter (`Kaggle 2xT4` + `Colab` + `HF private=True`)
+    val tmpDir = java.nio.file.Files.createTempDirectory("nubefin_export_test")
+    try {
+      val summary = NubefinDatasetExporter.exportVerifiedBundle(tmpDir)
+      summary.sftTrainRecords shouldBe 320
+      summary.goldenEvalCases shouldBe 320
+      summary.adversarialRedTeamCases shouldBe 130
+      NubefinDatasetExporter.main(arrayOf(tmpDir.toString()))
+      val firstLine =
+          java.nio.file.Files.readAllLines(tmpDir.resolve("nubefin_bolivia_sft_train.jsonl"))
+              .first()
+      val rec = json.decodeFromString<Gemma4ChatSftRecord>(firstLine)
+      rec.zeroPiiVerified shouldBe true
+      json
+          .decodeFromString<Gemma4ChatSftRecord>(
+              json.encodeToString(rec.copy(metricTokenCount = 3)))
+          .metricTokenCount shouldBe 3
+      json
+          .decodeFromString<ExportedNubefinBundleSummary>(
+              json.encodeToString(summary.copy(sftTrainRecords = 320)))
+          .sftTrainRecords shouldBe 320
+    } finally {
+      tmpDir.toFile().deleteRecursively()
+    }
   }
 
   private fun SovereignGemma4DistillationAndEvalFactory.tokenizeAndSwitchProhibited(

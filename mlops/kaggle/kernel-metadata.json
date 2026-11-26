@@ -1,0 +1,17 @@
+{
+  "id": "zensy-bolivia-sovereign-lab/zensy-bolivia-gemma4-qlora-private",
+  "title": "Zensy Bolivia Gemma 4 QLoRA Sovereign Factory (Private)",
+  "code_file": "../notebooks/zensy_bolivia_gemma4_unsloth_qlora_kaggle_colab.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": false,
+  "dataset_sources": [
+    "zensy-bolivia-sovereign-lab/nubefin-bolivia-gemma4-private"
+  ],
+  "model_sources": [
+    "google/gemma-4/transformers/gemma-4-e4b-it/1"
+  ]
+}

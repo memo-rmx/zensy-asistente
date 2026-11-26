@@ -1,0 +1,13 @@
+{
+    "hfPrivateRepoId": "zensy-bolivia-sovereign-lab/nubefin-bolivia-gemma4-private",
+    "hfPrivateEnforced": true,
+    "kaggleDatasetPrivateEnforced": true,
+    "edgeModelId": "google/gemma-4-e4b-it",
+    "serverMoEModelId": "google/gemma-4-26b-a4b-it",
+    "teacherModelId": "google/gemma-4-31b-it",
+    "loraRank": 16,
+    "loraAlpha": 32,
+    "goldenCaseCount": 320,
+    "adversarialCaseCount": 130,
+    "exportedCleanTraceCount": 320
+}

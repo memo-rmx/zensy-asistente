@@ -8,3 +8,11 @@ dependencies {
   testImplementation("io.kotest:kotest-property:5.9.1")
   testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1")
 }
+
+tasks.register<JavaExec>("exportNubefinDataset") {
+  group = "mlops"
+  description = "Exports the verified 0% PII Apache-2.0 Nubefin Bolivia JSONL dataset bundle."
+  classpath = sourceSets["main"].runtimeClasspath
+  mainClass.set("com.zensy.bolivia.mlops.NubefinDatasetExporter")
+  args(rootProject.file("mlops/datasets").absolutePath)
+}

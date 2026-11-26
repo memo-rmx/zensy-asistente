@@ -194,19 +194,60 @@ class BoliviaAiHttpBridgeServer(
         System.getenv("BOLIVIA_SANDBOX_TOKEN")
             ?: ("zbo_tok_" + UUID.randomUUID().toString().replace("-", "")),
     private val sessionUser: UserId = UserId("persona_elena_scz"),
+    private val bindHost: String =
+        System.getenv("BOLIVIA_BIND_HOST")?.trim()?.takeIf { it.isNotEmpty() } ?: "127.0.0.1",
+    private val extraAllowedHosts: Set<String> =
+        System.getenv("BOLIVIA_ALLOWED_HOSTS")
+            .orEmpty()
+            .split(',')
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .toSet(),
+    private val extraAllowedOrigins: Set<String> =
+        System.getenv("BOLIVIA_ALLOWED_ORIGINS")
+            .orEmpty()
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toSet(),
+    private val staticDistDir: java.nio.file.Path? =
+        System.getenv("BOLIVIA_STATIC_DIST_DIR")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { java.nio.file.Paths.get(it) },
+    private val allowCloudRunHostPattern: Boolean = !System.getenv("K_SERVICE").isNullOrBlank(),
+    private val allowEphemeralDemoSessions: Boolean =
+        System.getenv("BOLIVIA_EPHEMERAL_DEMO_SESSIONS")?.equals("true", ignoreCase = true) == true,
 ) {
+  private data class EphemeralWebSession(val userId: UserId, val expiresAtMs: Long)
+
   private val json = Json {
     ignoreUnknownKeys = true
     encodeDefaults = true
   }
   private var server: HttpServer? = null
+  private var executor: java.util.concurrent.ExecutorService? = null
+  private val secureRandom = java.security.SecureRandom()
+  private val webSessions = java.util.concurrent.ConcurrentHashMap<String, EphemeralWebSession>()
 
   companion object {
     private const val MAX_REQUEST_BYTES = 32 * 1024
+    private const val MAX_WEB_SESSIONS = 256
+    private const val WEB_SESSION_TTL_MS = 3_600_000L
+    private const val LOCAL_COOKIE_NAME = "zensy_bolivia_sid"
+    private const val HOST_LOCKED_COOKIE_NAME = "__Host-zensy_bolivia_sid"
+    private val CLOUD_RUN_HOST_REGEX =
+        Regex("^zensy-bolivia-[a-z0-9-]+\\.(?:us-central1\\.run\\.app|a\\.run\\.app)$")
   }
 
   fun start(): Int {
-    val srv = HttpServer.create(InetSocketAddress("127.0.0.1", port), 0)
+    val srv = HttpServer.create(InetSocketAddress(bindHost, port), 0)
+    val pool = java.util.concurrent.Executors.newFixedThreadPool(16)
+    srv.executor = pool
+    executor = pool
+    if (staticDistDir != null) {
+      srv.createContext("/") { ex -> handleStaticSpa(ex, staticDistDir) }
+    }
     srv.createContext("/health") { ex ->
       if (!isAllowedHost(ex)) {
         respondJson(ex, 403, """{"error":"FORBIDDEN_HOST"}""")
@@ -482,24 +523,203 @@ class BoliviaAiHttpBridgeServer(
   fun stop() {
     server?.stop(0)
     server = null
+    executor?.shutdownNow()
+    executor = null
   }
+
+  private fun isHttpsRequest(ex: HttpExchange): Boolean =
+      ex.requestHeaders.getFirst("X-Forwarded-Proto")?.equals("https", ignoreCase = true) == true ||
+          allowCloudRunHostPattern
 
   private fun isAllowedHost(ex: HttpExchange): Boolean {
     val hostHeader = ex.requestHeaders.getFirst("Host")?.lowercase()?.trim().orEmpty()
     val hostOnly = hostHeader.substringBefore(':')
-    return hostOnly == "127.0.0.1" || hostOnly == "localhost"
+    if (hostOnly == "127.0.0.1" || hostOnly == "localhost") {
+      return !allowCloudRunHostPattern
+    }
+    if (hostOnly in extraAllowedHosts) return true
+    return extraAllowedHosts.isEmpty() &&
+        allowCloudRunHostPattern &&
+        CLOUD_RUN_HOST_REGEX.matches(hostOnly)
   }
 
-  private fun authenticateSessionUser(ex: HttpExchange): UserId? {
-    val auth = ex.requestHeaders.getFirst("Authorization")?.trim().orEmpty()
-    if (!auth.startsWith("Bearer ")) return null
-    val provided = auth.removePrefix("Bearer ").trim()
-    val ok =
-        MessageDigest.isEqual(
-            provided.toByteArray(StandardCharsets.UTF_8),
-            sandboxSessionToken.toByteArray(StandardCharsets.UTF_8),
+  private fun extractWebSessionId(ex: HttpExchange): String {
+    val rawCookies = ex.requestHeaders.getFirst("Cookie").orEmpty()
+    for (part in rawCookies.split(';')) {
+      val trimmed = part.trim()
+      if (trimmed.startsWith("$HOST_LOCKED_COOKIE_NAME=")) {
+        return trimmed.substringAfter('=').trim()
+      }
+      if (trimmed.startsWith("$LOCAL_COOKIE_NAME=")) {
+        return trimmed.substringAfter('=').trim()
+      }
+    }
+    return ""
+  }
+
+  private fun getOrIssueEphemeralSession(existingSid: String): Pair<String, EphemeralWebSession> {
+    val now = System.currentTimeMillis()
+    webSessions.entries.removeIf { it.value.expiresAtMs <= now }
+    val current = if (existingSid.isNotEmpty()) webSessions[existingSid] else null
+    if (current != null && current.expiresAtMs > now) {
+      return existingSid to current
+    }
+    if (webSessions.size >= MAX_WEB_SESSIONS) {
+      val oldestKey = webSessions.entries.minByOrNull { it.value.expiresAtMs }?.key
+      if (oldestKey != null) webSessions.remove(oldestKey)
+    }
+    val sidBytes = ByteArray(16)
+    secureRandom.nextBytes(sidBytes)
+    val newSid = sidBytes.joinToString("") { "%02x".format(it) }
+    val visitorBytes = ByteArray(6)
+    secureRandom.nextBytes(visitorBytes)
+    val visitorHex = visitorBytes.joinToString("") { "%02x".format(it) }
+    val session =
+        EphemeralWebSession(
+            userId = UserId("sandbox_visitor_$visitorHex"),
+            expiresAtMs = now + WEB_SESSION_TTL_MS,
         )
-    return if (ok) sessionUser else null
+    webSessions[newSid] = session
+    return newSid to session
+  }
+
+  private fun authenticateSessionUser(
+      ex: HttpExchange,
+      isStateChangingPost: Boolean = false
+  ): UserId? {
+    val auth = ex.requestHeaders.getFirst("Authorization")?.trim().orEmpty()
+    if (auth.startsWith("Bearer ")) {
+      val provided = auth.removePrefix("Bearer ").trim()
+      val ok =
+          MessageDigest.isEqual(
+              provided.toByteArray(StandardCharsets.UTF_8),
+              sandboxSessionToken.toByteArray(StandardCharsets.UTF_8),
+          )
+      return if (ok) sessionUser else null
+    }
+
+    if (!allowEphemeralDemoSessions) return null
+    val sid = extractWebSessionId(ex)
+    if (sid.isEmpty()) return null
+    val sess = webSessions[sid] ?: return null
+    if (sess.expiresAtMs <= System.currentTimeMillis()) {
+      webSessions.remove(sid)
+      return null
+    }
+    if (isStateChangingPost && !isSameOriginCookieRequest(ex)) {
+      return null
+    }
+    return sess.userId
+  }
+
+  private fun isSameOriginCookieRequest(ex: HttpExchange): Boolean {
+    val host = ex.requestHeaders.getFirst("Host")?.trim()?.lowercase().orEmpty()
+    val hostOnly = host.substringBefore(':')
+    val isLocal = hostOnly == "127.0.0.1" || hostOnly == "localhost"
+    val origin = ex.requestHeaders.getFirst("Origin")?.trim()?.lowercase()
+    if (origin != null) {
+      return if (isLocal && !isHttpsRequest(ex)) {
+        origin == "http://$host" || origin == "https://$host"
+      } else {
+        origin == "https://$host"
+      }
+    }
+    val secFetch = ex.requestHeaders.getFirst("Sec-Fetch-Site")?.trim()?.lowercase()
+    return secFetch == "same-origin"
+  }
+
+  private fun handleStaticSpa(ex: HttpExchange, distRoot: java.nio.file.Path) {
+    if (!isAllowedHost(ex)) {
+      respondJson(ex, 403, """{"error":"FORBIDDEN_HOST"}""")
+      return
+    }
+    if (ex.requestMethod != "GET" && ex.requestMethod != "HEAD") {
+      respondJson(ex, 405, """{"error":"METHOD_NOT_ALLOWED"}""")
+      return
+    }
+    val uriPath = ex.requestURI.path ?: "/"
+    if (uriPath.contains('\u0000') || uriPath.contains("..")) {
+      respondJson(ex, 403, """{"error":"FORBIDDEN_PATH"}""")
+      return
+    }
+    val realRoot = distRoot.toRealPath(java.nio.file.LinkOption.NOFOLLOW_LINKS)
+    val rel = uriPath.trimStart('/').ifEmpty { "index.html" }
+    var candidate = realRoot.resolve(rel).normalize()
+    if (!candidate.startsWith(realRoot)) {
+      respondJson(ex, 403, """{"error":"FORBIDDEN_PATH"}""")
+      return
+    }
+    var servingIndex = rel == "index.html"
+    if (!java.nio.file.Files.isRegularFile(candidate, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+      if (!rel.contains('.')) {
+        candidate = realRoot.resolve("index.html").normalize()
+        servingIndex = true
+      } else {
+        respondJson(ex, 404, """{"error":"NOT_FOUND"}""")
+        return
+      }
+    }
+    if (!java.nio.file.Files.isRegularFile(candidate, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+      respondJson(ex, 404, """{"error":"NOT_FOUND"}""")
+      return
+    }
+    val realCandidate =
+        try {
+          candidate.toRealPath(java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        } catch (_: Exception) {
+          respondJson(ex, 403, """{"error":"FORBIDDEN_PATH"}""")
+          return
+        }
+    if (!realCandidate.startsWith(realRoot)) {
+      respondJson(ex, 403, """{"error":"FORBIDDEN_PATH"}""")
+      return
+    }
+
+    val contentType =
+        when {
+          realCandidate.toString().endsWith(".html") -> "text/html; charset=utf-8"
+          realCandidate.toString().endsWith(".js") -> "application/javascript; charset=utf-8"
+          realCandidate.toString().endsWith(".css") -> "text/css; charset=utf-8"
+          realCandidate.toString().endsWith(".svg") -> "image/svg+xml"
+          realCandidate.toString().endsWith(".json") -> "application/json; charset=utf-8"
+          else -> "application/octet-stream"
+        }
+    val https = isHttpsRequest(ex)
+    ex.responseHeaders.set("Content-Type", contentType)
+    ex.responseHeaders.set("X-Robots-Tag", "noindex, nofollow")
+    ex.responseHeaders.set("X-Content-Type-Options", "nosniff")
+    ex.responseHeaders.set("Referrer-Policy", "strict-origin-when-cross-origin")
+    if (https) {
+      ex.responseHeaders.set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
+    }
+    ex.responseHeaders.set(
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'",
+    )
+    if (servingIndex) {
+      if (allowEphemeralDemoSessions && ex.requestMethod == "GET") {
+        val (sid, _) = getOrIssueEphemeralSession(extractWebSessionId(ex))
+        val cookieName = if (https) HOST_LOCKED_COOKIE_NAME else LOCAL_COOKIE_NAME
+        val secureAttr = if (https) "; Secure" else ""
+        ex.responseHeaders.set(
+            "Set-Cookie",
+            "$cookieName=$sid; Path=/; Max-Age=3600; HttpOnly; SameSite=Strict$secureAttr",
+        )
+      }
+      ex.responseHeaders.set("Cache-Control", "no-store")
+    } else if (rel.startsWith("assets/")) {
+      ex.responseHeaders.set("Cache-Control", "public, max-age=31536000, immutable")
+    }
+
+    if (ex.requestMethod == "HEAD") {
+      ex.responseHeaders.set("Content-Length", java.nio.file.Files.size(realCandidate).toString())
+      ex.sendResponseHeaders(200, -1)
+      ex.close()
+    } else {
+      val bytes = java.nio.file.Files.readAllBytes(realCandidate)
+      ex.sendResponseHeaders(200, bytes.size.toLong())
+      ex.responseBody.use { it.write(bytes) }
+    }
   }
 
   private fun readBoundedBody(ex: HttpExchange): String {
@@ -525,7 +745,11 @@ class BoliviaAiHttpBridgeServer(
       respondJson(ex, 204, "")
       return
     }
-    val uid = authenticateSessionUser(ex)
+    if (ex.requestMethod != "GET") {
+      respondJson(ex, 405, """{"error":"METHOD_NOT_ALLOWED"}""")
+      return
+    }
+    val uid = authenticateSessionUser(ex, isStateChangingPost = false)
     if (uid == null) {
       respondJson(ex, 401, """{"error":"UNAUTHORIZED"}""")
       return
@@ -535,7 +759,7 @@ class BoliviaAiHttpBridgeServer(
     } catch (_: NoSuchElementException) {
       respondJson(ex, 404, """{"error":"NOT_FOUND"}""")
     } catch (e: Exception) {
-      respondJson(ex, 400, """{"error":${json.encodeToString(e.message ?: "BAD_REQUEST")}}""")
+      respondJson(ex, 400, """{"error":${json.encodeToString(sanitizeErrorCode(e))}}""")
     }
   }
 
@@ -557,7 +781,7 @@ class BoliviaAiHttpBridgeServer(
       respondJson(ex, 415, """{"error":"UNSUPPORTED_MEDIA_TYPE"}""")
       return
     }
-    val uid = authenticateSessionUser(ex)
+    val uid = authenticateSessionUser(ex, isStateChangingPost = true)
     if (uid == null) {
       respondJson(ex, 401, """{"error":"UNAUTHORIZED"}""")
       return
@@ -568,20 +792,34 @@ class BoliviaAiHttpBridgeServer(
     } catch (_: NoSuchElementException) {
       respondJson(ex, 404, """{"error":"NOT_FOUND"}""")
     } catch (e: Exception) {
-      respondJson(ex, 400, """{"error":${json.encodeToString(e.message ?: "BAD_REQUEST")}}""")
+      respondJson(ex, 400, """{"error":${json.encodeToString(sanitizeErrorCode(e))}}""")
     }
+  }
+
+  private fun sanitizeErrorCode(e: Exception): String {
+    val msg = e.message?.trim().orEmpty()
+    return if (msg.matches(Regex("^[A-Z0-9_:\\- ]{3,96}$"))) msg else "BAD_REQUEST"
   }
 
   private fun respondJson(ex: HttpExchange, code: Int, body: String) {
     val origin = ex.requestHeaders.getFirst("Origin")
-    val allowedOrigins =
-        setOf("http://localhost:5173", "http://127.0.0.1:5173", "http://127.0.0.1:4195")
+    val localOrigins =
+        if (allowCloudRunHostPattern) emptySet()
+        else setOf("http://localhost:5173", "http://127.0.0.1:5173", "http://127.0.0.1:4195")
+    val allowedOrigins = localOrigins + extraAllowedOrigins
     if (origin != null && origin in allowedOrigins) {
       ex.responseHeaders.set("Access-Control-Allow-Origin", origin)
       ex.responseHeaders.set("Vary", "Origin")
     }
+    if (isHttpsRequest(ex)) {
+      ex.responseHeaders.set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
+    }
     ex.responseHeaders.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
     ex.responseHeaders.set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+    ex.responseHeaders.set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+    ex.responseHeaders.set("X-Robots-Tag", "noindex, nofollow")
+    ex.responseHeaders.set("X-Content-Type-Options", "nosniff")
+    ex.responseHeaders.set("Cache-Control", "no-store")
     ex.responseHeaders.set("Content-Type", "application/json; charset=utf-8")
     if (code == 204) {
       ex.sendResponseHeaders(204, -1)
@@ -598,6 +836,6 @@ fun main() {
   val port = System.getenv("PORT")?.toIntOrNull() ?: 8091
   val srv = BoliviaAiHttpBridgeServer(port = port)
   val bound = srv.start()
-  println("Zensy Asistente Bolivia HTTP bridge listening on http://127.0.0.1:$bound")
+  println("Zensy Asistente Bolivia HTTP bridge listening on port $bound")
   Thread.currentThread().join()
 }

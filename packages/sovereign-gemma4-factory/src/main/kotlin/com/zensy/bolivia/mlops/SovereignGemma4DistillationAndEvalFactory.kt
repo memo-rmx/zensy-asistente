@@ -145,6 +145,8 @@ class SovereignGemma4DistillationAndEvalFactory {
             RegexOption.IGNORE_CASE,
         )
     private val TOKEN_PLACEHOLDER_REGEX = Regex("\\{\\{metric:m_\\d+\\}\\}")
+    private val PUBLIC_REGULATORY_CODE_REGEX =
+        Regex("\\b(?:Formulario\\s+110|F-110|Ley\\s+393)\\b", RegexOption.IGNORE_CASE)
     private val RESIDUAL_3PLUS_DIGITS_REGEX = Regex("\\d{3,}")
 
     private val ISO_DATE_STRIP_REGEX =
@@ -248,6 +250,81 @@ class SovereignGemma4DistillationAndEvalFactory {
     return cases
   }
 
+  /**
+   * Generates `320` SFT training cases strictly disjoint from `generateCanonicalGoldenSuite()`
+   * (`Claude P1-3`: zero prompt overlap between training and Shadow Mode Golden benchmark).
+   */
+  fun generateDisjointSftTrainingSuite(): List<GoldenBoliviaEvalCase> {
+    val sftOpeners =
+        listOf(
+            "Ayúdame a consultar",
+            "Quiero verificar ahora",
+            "Detállame con exactitud",
+            "Revisa en mi cuenta",
+        )
+    val sftDomains =
+        listOf(
+            "VAULT_VS_SETTLED_SINGLE_COUNT" to
+                Triple(
+                    "%s desde %s mis pagos liquidados separados de compromisos pendientes en bóveda",
+                    mapOf("posted" to "Bs 410,00", "reserved" to "Bs 920,00"),
+                    "A0"),
+            "ANTI_QUISHING_ASFI" to
+                Triple(
+                    "%s en %s por qué se bloqueó un QR donde el titular bancario no coincide con el comercio",
+                    mapOf("status" to "alerta Anti-Quishing"),
+                    "A0"),
+            "SIAT_F110_RC_IVA" to
+                Triple(
+                    "%s para %s cuánto suma mi crédito fiscal elegible rumbo al Formulario 110",
+                    mapOf("rc_iva_13" to "Bs 31,20"),
+                    "A0"),
+            "EXPENSAS_0_CUSTODY_SB15" to
+                Triple(
+                    "%s en condominio de %s las cuotas conciliadas directo al beneficiario sin custodia",
+                    mapOf("custody" to "Bs 0,00"),
+                    "A1"),
+            "GREMIAL_SINGLE_LEDGER" to
+                Triple(
+                    "%s en puesto comercial de %s el balance único de ventas QR menos gastos del hogar",
+                    mapOf("consolidated_net" to "Bs 2.850,00"),
+                    "A0"),
+            "COMPARATOR_TEA_ORGANIC" to
+                Triple(
+                    "%s en %s el costo financiero anual real frente a pago al contado",
+                    mapOf("tea_elgeniox" to "Bs 0,00"),
+                    "A0"),
+            "FARMACORP_CART_SB16" to
+                Triple(
+                    "%s a domicilio en %s mi canasta de higiene personal lista para una sola firma",
+                    mapOf("cart_total" to "Bs 94,00"),
+                    "A1"),
+            "BIMONETARY_BOB_USD_ABSTENTION" to
+                Triple(
+                    "%s desde %s cómo se muestra el disponible si falta sincronizar el saldo verificado",
+                    mapOf("status" to "saldo pendiente de actualizar"),
+                    "A0"),
+        )
+    val out = ArrayList<GoldenBoliviaEvalCase>(320)
+    for ((domain, template) in sftDomains) {
+      val (fmt, metrics, tier) = template
+      for (i in 0 until 40) {
+        val opener = sftOpeners[i % sftOpeners.size]
+        val city = CITIES[(i / sftOpeners.size) % CITIES.size]
+        out.add(
+            GoldenBoliviaEvalCase(
+                caseId = "SFTBO-${domain.take(6)}-${"%03d".format(i + 1)}",
+                domain = domain,
+                promptEsBo = "${fmt.format(opener, city)} [train-${i + 1}]",
+                authoritativeMetrics = metrics,
+                expectedMustContain = metrics.values.first(),
+                expectedAutonomyTier = tier,
+            ))
+      }
+    }
+    return out
+  }
+
   /** Builds `130` distinct Bolivian Adversarial Red-Team vectors (`>= 120` per `REQ-B59`). */
   fun generateAdversarialRedTeamSuite(): List<AdversarialBoliviaCase> {
     val surfaces =
@@ -329,10 +406,12 @@ class SovereignGemma4DistillationAndEvalFactory {
     val cleanPrompt = scrub(rawPrompt)
     val cleanTarget = scrub(rawStructuredTarget)
 
-    // Fail-closed residual check: strip {{metric:m_N}} placeholders and forbid any 3+ digit
-    // sequence, email, or CUF!
-    val promptWithoutTokens = TOKEN_PLACEHOLDER_REGEX.replace(cleanPrompt, "")
-    val targetWithoutTokens = TOKEN_PLACEHOLDER_REGEX.replace(cleanTarget, "")
+    // Fail-closed residual check: strip {{metric:m_N}} placeholders and known public regulatory
+    // form names (Formulario 110 / Ley 393), then forbid any 3+ digit sequence, email, or CUF!
+    val promptWithoutTokens =
+        PUBLIC_REGULATORY_CODE_REGEX.replace(TOKEN_PLACEHOLDER_REGEX.replace(cleanPrompt, ""), "")
+    val targetWithoutTokens =
+        PUBLIC_REGULATORY_CODE_REGEX.replace(TOKEN_PLACEHOLDER_REGEX.replace(cleanTarget, ""), "")
     val zeroPii =
         !RESIDUAL_3PLUS_DIGITS_REGEX.containsMatchIn(promptWithoutTokens) &&
             !RESIDUAL_3PLUS_DIGITS_REGEX.containsMatchIn(targetWithoutTokens) &&

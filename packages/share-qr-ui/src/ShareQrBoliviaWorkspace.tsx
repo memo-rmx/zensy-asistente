@@ -162,10 +162,15 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
   }, [manualPayloadDraft]);
 
   useEffect(() => {
-    if (!apiBaseUrl || !sandboxBearerToken) return;
+    if (apiBaseUrl === undefined) return;
     let cancelled = false;
+    const headers: Record<string, string> = {};
+    if (sandboxBearerToken) {
+      headers.Authorization = `Bearer ${sandboxBearerToken}`;
+    }
     fetch(`${apiBaseUrl}/api/bolivia/v1/state`, {
-      headers: { Authorization: `Bearer ${sandboxBearerToken}` }
+      headers,
+      credentials: "same-origin"
     })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {

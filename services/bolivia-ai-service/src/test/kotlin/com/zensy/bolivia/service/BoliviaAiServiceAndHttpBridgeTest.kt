@@ -464,5 +464,145 @@ class BoliviaAiServiceAndHttpBridgeTest {
     } finally {
       http.stop()
     }
+
+    // 7. Cloud Run Unified Static SPA + HttpOnly Cookie Auth + Same-Origin CSRF + Path-Traversal
+    // Guard
+    val staticTmp = java.nio.file.Files.createTempDirectory("bolivia_spa_test")
+    java.nio.file.Files.createDirectories(staticTmp.resolve("assets"))
+    java.nio.file.Files.writeString(
+        staticTmp.resolve("index.html"), "<!doctype html><title>Zensy Bolivia</title>")
+    java.nio.file.Files.writeString(staticTmp.resolve("assets/app.js"), "console.log('ok');")
+    java.nio.file.Files.writeString(staticTmp.resolve("assets/app.css"), "body{margin:0}")
+    val cloudSrv =
+        BoliviaAiHttpBridgeServer(
+            service = svc,
+            port = 0,
+            staticDistDir = staticTmp,
+            allowEphemeralDemoSessions = true,
+            extraAllowedHosts = setOf("custom-preview.zensy.local"),
+        )
+    val cloudPort = cloudSrv.start()
+    try {
+      val client = HttpClient.newHttpClient()
+      val rootResp =
+          client.send(
+              HttpRequest.newBuilder(URI("http://127.0.0.1:$cloudPort/"))
+                  .header("X-Forwarded-Proto", "https")
+                  .GET()
+                  .build(),
+              HttpResponse.BodyHandlers.ofString(),
+          )
+      rootResp.statusCode() shouldBe 200
+      rootResp.body() shouldContain "Zensy Bolivia"
+      val setCookie = rootResp.headers().firstValue("Set-Cookie").orElse("")
+      setCookie shouldContain "__Host-zensy_bolivia_sid="
+      setCookie shouldContain "HttpOnly"
+      setCookie shouldContain "Secure"
+      (setCookie.contains(cloudSrv.sandboxSessionToken)) shouldBe false
+      val sidPair = setCookie.substringBefore(";")
+
+      val rootResp2 =
+          client.send(
+              HttpRequest.newBuilder(URI("http://127.0.0.1:$cloudPort/")).GET().build(),
+              HttpResponse.BodyHandlers.ofString(),
+          )
+      val sidPair2 = rootResp2.headers().firstValue("Set-Cookie").orElse("").substringBefore(";")
+      (sidPair2 != sidPair) shouldBe true
+
+      // HEAD & immutable assets & SPA fallback & 404 & 403 traversal & 405
+      client
+          .send(
+              HttpRequest.newBuilder(URI("http://127.0.0.1:$cloudPort/"))
+                  .method("HEAD", HttpRequest.BodyPublishers.noBody())
+                  .build(),
+              HttpResponse.BodyHandlers.discarding(),
+          )
+          .statusCode() shouldBe 200
+      client
+          .send(
+              HttpRequest.newBuilder(URI("http://127.0.0.1:$cloudPort/assets/app.js"))
+                  .GET()
+                  .build(),
+              HttpResponse.BodyHandlers.ofString(),
+          )
+          .statusCode() shouldBe 200
+      client
+          .send(
+              HttpRequest.newBuilder(URI("http://127.0.0.1:$cloudPort/assets/app.css"))
+                  .GET()
+                  .build(),
+              HttpResponse.BodyHandlers.ofString(),
+          )
+          .statusCode() shouldBe 200
+      client
+          .send(
+              HttpRequest.newBuilder(URI("http://127.0.0.1:$cloudPort/vault-route")).GET().build(),
+              HttpResponse.BodyHandlers.ofString(),
+          )
+          .statusCode() shouldBe 200
+      client
+          .send(
+              HttpRequest.newBuilder(URI("http://127.0.0.1:$cloudPort/assets/missing.js"))
+                  .GET()
+                  .build(),
+              HttpResponse.BodyHandlers.ofString(),
+          )
+          .statusCode() shouldBe 404
+      client
+          .send(
+              HttpRequest.newBuilder(URI("http://127.0.0.1:$cloudPort/..%2fsecret")).GET().build(),
+              HttpResponse.BodyHandlers.ofString(),
+          )
+          .statusCode() shouldBe 403
+      client
+          .send(
+              HttpRequest.newBuilder(URI("http://127.0.0.1:$cloudPort/"))
+                  .POST(HttpRequest.BodyPublishers.noBody())
+                  .build(),
+              HttpResponse.BodyHandlers.ofString(),
+          )
+          .statusCode() shouldBe 405
+
+      // Cookie GET isolates visitor tenant; cross-origin Cookie POST is blocked (401); same-origin
+      // HTTPS Cookie POST succeeds (200)!
+      val visitorState =
+          client.send(
+              HttpRequest.newBuilder(URI("http://127.0.0.1:$cloudPort/api/bolivia/v1/state"))
+                  .header("Cookie", sidPair)
+                  .GET()
+                  .build(),
+              HttpResponse.BodyHandlers.ofString(),
+          )
+      visitorState.statusCode() shouldBe 200
+      visitorState.body() shouldContain "sandbox_visitor_"
+      client
+          .send(
+              HttpRequest.newBuilder(
+                      URI("http://127.0.0.1:$cloudPort/api/bolivia/v1/mlops-shadow-eval"))
+                  .header("Cookie", sidPair)
+                  .header("Content-Type", "application/json")
+                  .header("Origin", "https://evil.example")
+                  .POST(HttpRequest.BodyPublishers.ofString("{}"))
+                  .build(),
+              HttpResponse.BodyHandlers.ofString(),
+          )
+          .statusCode() shouldBe 401
+      client
+          .send(
+              HttpRequest.newBuilder(
+                      URI("http://127.0.0.1:$cloudPort/api/bolivia/v1/mlops-shadow-eval"))
+                  .header("Cookie", sidPair)
+                  .header("Content-Type", "application/json")
+                  .header("X-Forwarded-Proto", "https")
+                  .header("Origin", "https://127.0.0.1:$cloudPort")
+                  .POST(HttpRequest.BodyPublishers.ofString("{}"))
+                  .build(),
+              HttpResponse.BodyHandlers.ofString(),
+          )
+          .statusCode() shouldBe 200
+    } finally {
+      cloudSrv.stop()
+      staticTmp.toFile().deleteRecursively()
+    }
   }
 }
