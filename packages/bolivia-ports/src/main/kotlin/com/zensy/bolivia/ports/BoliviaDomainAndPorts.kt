@@ -101,6 +101,36 @@ enum class LedgerEnvelopeScope {
   INTERNAL_MARGIN_TO_HOUSEHOLD,
 }
 
+@Serializable
+enum class BoliviaCityCode {
+  SCZ,
+  LPZ,
+  CBBA,
+  ORU,
+  PTS,
+  TJA,
+  CHQ,
+  BEN,
+  PND,
+}
+
+@Serializable
+enum class ProductSafetyCategory {
+  PERSONAL_CARE,
+  WELLNESS_OTC_SAFE,
+  RX_PRESCRIPTION_BLOCKED,
+}
+
+@Serializable
+enum class WhatsAppScopedIntent {
+  VAULT_STATUS_SUMMARY,
+  REMINDER_OPT_IN,
+  PRELIMINARY_RECEIPT_NOTE,
+  REQUEST_NATIVE_SIGN_DEEPLINK,
+  VOICE_EXPENSE_DRAFT,
+  BLOCKED_GENERAL_CHATBOT,
+}
+
 /**
  * 1:1 Domain mirror of ZENSY's production `QRProviderQRCobro` (`p2p-exchange.backend` ->
  * `payment-middleware` -> `Tesabiz/CIDRE` `POST api/read-qr`).
@@ -324,3 +354,27 @@ data class BillerLookupResult(
     val reminderOnlyPortalUrl: String? = null,
     val directPaymentSupported: Boolean,
 )
+
+@Serializable
+data class PartnerCartQrOrder(
+    val orderRef: String,
+    val merchantId: String,
+    val importeMinor: Long,
+    val codMoneda: CurrencyCode,
+    val expiresAtIso: String,
+    val rawQr: String,
+    val fulfillmentSlaEs: String,
+)
+
+/**
+ * KB-07: Partner-first Assisted Web-to-QR Port (`Farmacorp` Shopify pilot, `0` anti-bot scraping).
+ */
+interface AssistedWebToQrPort {
+  fun requestPartnerOrderQr(
+      merchantId: String,
+      city: BoliviaCityCode,
+      expectedTotalMinor: Long,
+      buyerNit: String,
+      buyerName: String,
+  ): PartnerCartQrOrder
+}

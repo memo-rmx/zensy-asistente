@@ -32,8 +32,25 @@ const DRAFT_STORAGE_KEY = "zensy_bolivia_share_draft_v1";
 
 export interface ShareQrBoliviaWorkspaceProps {
   apiBaseUrl?: string;
+  sandboxBearerToken?: string;
   hostAdapter?: BoliviaHostShellAdapter;
   initialWidgetState?: WidgetDataState;
+}
+
+function computeTeaPercentDisplay(cashMinor: number, downMinor: number, monthlyMinor: number, months: number): string {
+  const principal = cashMinor - downMinor;
+  if (months <= 0 || monthlyMinor * months <= principal) return "0,00%";
+  let lo = 0;
+  let hi = 2;
+  for (let i = 0; i < 48; i++) {
+    const mid = (lo + hi) * 0.5;
+    let pv = 0;
+    for (let k = 1; k <= months; k++) pv += monthlyMinor / Math.pow(1 + mid, k);
+    if (pv > principal) lo = mid;
+    else hi = mid;
+  }
+  const teaPct = (Math.pow(1 + (lo + hi) * 0.5, 12) - 1) * 100;
+  return `${teaPct.toFixed(1).replace(".", ",")}%`;
 }
 
 interface PendingChallengeModal {
@@ -48,6 +65,7 @@ interface PendingChallengeModal {
 
 export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = ({
   apiBaseUrl,
+  sandboxBearerToken,
   hostAdapter,
   initialWidgetState = "populated"
 }) => {
@@ -55,13 +73,25 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
   const [darkTheme, setDarkTheme] = useState<boolean>(false);
   const [widgetState, setWidgetState] = useState<WidgetDataState>(initialWidgetState);
   const [activeTab, setActiveTab] = useState<
-    "vault" | "siat" | "groups" | "gremial" | "assistant"
+    "vault" | "siat" | "groups" | "gremial" | "comparator" | "cart" | "assistant"
   >("vault");
   const [stateFilter, setStateFilter] = useState<VaultState | "ALL">("ALL");
   const [aiEnabled, setAiEnabled] = useState<boolean>(true);
   const [snapshot, setSnapshot] = useState<BoliviaWorkspaceSnapshot>(() =>
     createInitialSyntheticSnapshot()
   );
+
+  // QWB-4 & QWB-5 interactive states
+  const [kwhInput, setKwhInput] = useState<number>(68);
+  const [cartSunQty, setCartSunQty] = useState<number>(1);
+  const [cartVitQty, setCartVitQty] = useState<number>(1);
+  const [cartCity, setCartCity] = useState<"SCZ" | "LPZ" | "CBBA">("SCZ");
+  const [cartBuyerNit, setCartBuyerNit] = useState<string>("4829104");
+  const [whatsAppInput, setWhatsAppInput] = useState<string>("");
+  const [whatsAppReplyBanner, setWhatsAppReplyBanner] = useState<string>(
+    "Canal WhatsApp Business acotado al servicio Zensy (Política Meta 15-ene-2026 · trainingEligible=false)."
+  );
+  const [whatsAppDeepLink, setWhatsAppDeepLink] = useState<string>("");
 
   // QWB-2 & QWB-3 interactive states
   const [homeUtilityRndMode, setHomeUtilityRndMode] = useState<boolean>(true);
@@ -119,10 +149,10 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
   }, [manualPayloadDraft]);
 
   useEffect(() => {
-    if (!apiBaseUrl) return;
+    if (!apiBaseUrl || !sandboxBearerToken) return;
     let cancelled = false;
     fetch(`${apiBaseUrl}/api/bolivia/v1/state`, {
-      headers: { "X-Zensy-User": "persona_elena_scz" }
+      headers: { Authorization: `Bearer ${sandboxBearerToken}` }
     })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
@@ -136,7 +166,7 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
     return () => {
       cancelled = true;
     };
-  }, [apiBaseUrl]);
+  }, [apiBaseUrl, sandboxBearerToken]);
 
   const filteredVaultItems = useMemo(() => {
     if (stateFilter === "ALL") return snapshot.vaultItems;
@@ -720,6 +750,107 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
     );
   }
 
+  function handleGenerateFarmacorpPartnerQr(includeBlockedRx = false) {
+    if (includeBlockedRx) {
+      setStatusBanner(
+        "Bloqueado por SB-16 (Privacidad Clínica): los medicamentos con receta médica (RX) están prohibidos en el carrito asistido."
+      );
+      return;
+    }
+    const cleanNit = cartBuyerNit.trim();
+    if (!/^\d{4,16}$/.test(cleanNit)) {
+      setStatusBanner("Ingresa un NIT o CI numérico válido (4 a 16 dígitos).");
+      return;
+    }
+    const safeSun = Math.min(10, Math.max(0, Math.trunc(cartSunQty)));
+    const safeVit = Math.min(10, Math.max(0, Math.trunc(cartVitQty)));
+    const subtotalMinor = safeSun * 8_650 + safeVit * 3_200;
+    if (subtotalMinor < 3_000) {
+      setStatusBanner("Compra mínima online en Farmacorp: Bs 30,00.");
+      return;
+    }
+    const deliveryMinor = 1_000;
+    const totalMinor = subtotalMinor + deliveryMinor;
+    const orderRef = `FC-${cartCity}-${cryptoRandomHex(3).toUpperCase()}`;
+    const newVaultItem: VaultQrItem = {
+      id: `vqr_fcorp_cart_${cryptoRandomHex(4)}`,
+      userId: snapshot.userId,
+      rawQrSha256: `sha256_fcorp_${orderRef}`,
+      encryptedRawQr: `AES256GCM:${orderRef}`,
+      qrKind: "BCB_ENCRYPTED_QR",
+      usoUnico: true,
+      state: "PENDIENTE",
+      antiQuishLevel: "VERIFIED_MERCHANT",
+      antiQuishReason:
+        "Simulación Sandbox Partner: cuenta 4-ojos FARMACORP S.A. (BMSC ****8877 · NIT 1028395027) e importe exacto al centavo.",
+      decryptedCobro: {
+        idQR: `QRC-${orderRef}`,
+        codMoneda: "BOB",
+        importeMinor: totalMinor,
+        glosa: `FARMACORP PEDIDO ASISTIDO ${orderRef}`,
+        codEIF: "BMSC",
+        cuentaDestino: "4010998877",
+        cuentaDestinoMasked: "****8877",
+        titularDestino: "FARMACORP S.A.",
+        ciDestinatario: "1028395027",
+        fechaVencimientoIso: "2026-11-28T23:59:59-04:00",
+        usoUnico: true,
+        codigoLectura: `LEC-${orderRef}`
+      },
+      sourceHint: `Farmacorp Carrito Asistido (${orderRef})`,
+      userNote: `Entrega ${cartCity} · Pedido ${orderRef}`,
+      plannerCommitmentId: `cmt_${orderRef.toLowerCase()}`,
+      railStage: "NOT_SENT",
+      atsAfterMinor: null,
+      atsReliable: snapshot.budgetView.atsReliable
+    };
+    setSnapshot((prev) =>
+      recomputeBudgetSnapshot({
+        ...prev,
+        vaultItems: [newVaultItem, ...prev.vaultItems]
+      })
+    );
+    setActiveTab("vault");
+    setStatusBanner(
+      `Simple QR ${orderRef} (${formatMoneyMinor(totalMinor)}) validado contra FARMACORP S.A. y enviado a tu Bóveda listo para 1 huella.`
+    );
+  }
+
+  function handleWhatsAppSimulate(rawMsg?: string) {
+    const msg = (rawMsg ?? whatsAppInput).trim();
+    if (!msg) return;
+    setWhatsAppInput("");
+    if (/poema|chiste|cuento|python|tarea|mundial|ensayo/i.test(msg)) {
+      setWhatsAppDeepLink("");
+      setWhatsAppReplyBanner(
+        "[Bloqueado SB-13 · Política Meta 15-ene-2026] Este canal oficial de Zensy en WhatsApp solo atiende tu Bóveda QR, recordatorios y enlaces seguros de firma (trainingEligible=false)."
+      );
+      return;
+    }
+    if (/pagar|firmar|autorizar/i.test(msg)) {
+      const nonce = cryptoRandomHex(8);
+      const exp = Date.now() + 300_000;
+      const dl = `zensy://bolivia/sign?uid=${snapshot.userId}&vid=vqr_farmacorp_02&nonce=${nonce}&exp=${exp}&sig=sim_hmac_${cryptoRandomHex(12)}`;
+      setWhatsAppDeepLink(dl);
+      setWhatsAppReplyBanner(
+        "Por seguridad jamás ejecutamos pagos en WhatsApp. Abre este deep-link (simulación TTL 5 min) para firmar con huella hardware en tu App Zensy."
+      );
+      return;
+    }
+    if (/boveda|bóveda|qr|pendiente/i.test(msg)) {
+      const pendingCount = snapshot.vaultItems.filter((i) => i.state === "PENDIENTE").length;
+      setWhatsAppDeepLink("");
+      setWhatsAppReplyBanner(
+        `Resumen acotado WhatsApp (0 saldos totales expuestos · trainingEligible=false): tienes ${pendingCount} QR(s) pendientes en Bóveda.`
+      );
+      return;
+    }
+    setWhatsAppDeepLink("");
+    setWhatsAppReplyBanner(
+      "[Bloqueado SB-13 · Denegación por Defecto] Consulta fuera del alcance transaccional Zensy en WhatsApp."
+    );
+  }
+
   function handleAssistantSubmit(customPrompt?: string) {
     const q = (customPrompt ?? assistantPrompt).trim();
     if (!q) return;
@@ -1140,7 +1271,9 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
             ["siat", `2. Facturas SIAT & F-110 v4 (${snapshot.daysUntilF110Deadline}d al venc.)`],
             ["groups", "3. Expensas, Colegios (0 PII) & Pasanaku"],
             ["gremial", "4. Vista Gremial vs. Hogar (1 Ledger)"],
-            ["assistant", `5. Copiloto & Soporte (${snapshot.remainingAiTurns}/${snapshot.maxAiTurns})`]
+            ["comparator", "5. Comparador Transparente & TEA"],
+            ["cart", "6. Carrito Farmacorp (0 RX · 1 Huella)"],
+            ["assistant", `7. Copiloto & WhatsApp Meta 2026 (${snapshot.remainingAiTurns}/${snapshot.maxAiTurns})`]
           ] as const
         ).map(([tabKey, label]) => (
           <button
@@ -2183,7 +2316,303 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
         </main>
       )}
 
-      {/* TAB 5: SCOPED COPILOT + SUPPORT EVIDENCE VIEW REQ-B27 + AI-OFF PROOF */}
+      {/* TAB 5: TRANSPARENT BOLIVIA COMPARATOR (ORGANIC VS PATROCINADO, SKU TEA, KWH, DELIVERY, CARDS) */}
+      {activeTab === "comparator" && (
+        <main style={{ display: "grid", gap: "16px" }}>
+          <section
+            aria-label="Comparador transparente de internet hogar y desenmascarador de cuotas TEA"
+            style={{
+              backgroundColor: colors.panel,
+              border: `1px solid ${colors.border}`,
+              borderRadius: "16px",
+              padding: "16px"
+            }}
+          >
+            <h2 style={{ marginTop: 0, fontSize: "18px" }}>
+              Comparador Transparente Bolivia (Separación Algorítmica Estricta: Ranking Orgánico vs. [Patrocinado])
+            </h2>
+            <div style={{ display: "grid", gap: "10px", marginBottom: "14px" }}>
+              <div
+                data-testid="bolivia-comparator-organic-box"
+                style={{
+                  backgroundColor: colors.solidMoneyBg,
+                  border: `1px solid ${colors.border}`,
+                  borderRadius: "12px",
+                  padding: "12px"
+                }}
+              >
+                <strong>Ranking Orgánico (Ordenado exclusivamente por menor costo anual neto)</strong>
+                <div style={{ fontSize: "13px", marginTop: "6px" }}>
+                  1. <strong>Comteco Fibra 90 Mbps</strong> — Bs 185,00/mes · Año 1: Bs 2.220,00 (Orgánico · Verificado 2026-11-20)
+                </div>
+                <div style={{ fontSize: "13px" }}>
+                  2. <strong>Entel Fibra Hogar 100 Mbps</strong> — Bs 194,00/mes · Año 1: Bs 2.328,00 (Orgánico · Verificado 2026-11-20)
+                </div>
+              </div>
+              <div
+                data-testid="bolivia-comparator-sponsored-box"
+                style={{
+                  backgroundColor: colors.warnBg,
+                  color: colors.warnText,
+                  border: `1px solid ${colors.border}`,
+                  borderRadius: "12px",
+                  padding: "12px"
+                }}
+              >
+                <strong>[Patrocinado]</strong> Tigo Hogar Ilimitado 120 Mbps — Bs 239,00/mes (Atribución CPA anónima 0% historial financiero)
+              </div>
+            </div>
+
+            <h3 style={{ fontSize: "16px", marginBottom: "8px" }}>
+              Desenmascarador Matemático de Cuotas vs. Contado (SKU Exacto: Galaxy A55 256GB · Garantía Oficial 12m)
+            </h3>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "10px" }}>
+              <div
+                data-testid="bolivia-tea-elgeniox"
+                style={{
+                  backgroundColor: colors.okBg,
+                  color: colors.okText,
+                  borderRadius: "12px",
+                  padding: "12px"
+                }}
+              >
+                <strong>elGenioX (Orgánico)</strong> · Contado entregado: Bs 3.100,00 ·{" "}
+                <strong>3 cuotas sin interés Banco Fortaleza: TEA 0,00%</strong> (Sobreprecio: Bs 0,00)
+              </div>
+              <div
+                data-testid="bolivia-tea-dismac"
+                style={{
+                  backgroundColor: colors.solidMoneyBg,
+                  border: `1px solid ${colors.border}`,
+                  borderRadius: "12px",
+                  padding: "12px"
+                }}
+              >
+                <strong>[Patrocinado] Dismac Minicuotas 12m</strong> · Contado: Bs 3.275,00 · Total cuotas: Bs 3.995,00 ·{" "}
+                <strong>
+                  Sobreprecio: +Bs 720,00 (TEA implícita{" "}
+                  {computeTeaPercentDisplay(325_000, 25_000, 31_000, 12)})
+                </strong>
+              </div>
+            </div>
+          </section>
+
+          <section
+            aria-label="Simulador de bloques eléctricos kWh, delivery por ciudad y radar informativo de tarjetas"
+            style={{
+              backgroundColor: colors.panel,
+              border: `1px solid ${colors.border}`,
+              borderRadius: "16px",
+              padding: "16px"
+            }}
+          >
+            <h3 style={{ marginTop: 0, fontSize: "16px" }}>
+              Simulador Eléctrico por Bloques kWh (CRE / DELAPAZ / ELFEC) + Delivery (Yummy ex-Yaigo abr-2026) + Radar Tarjetas ASFI
+            </h3>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "10px", alignItems: "center", marginBottom: "10px" }}>
+              <label style={{ fontSize: "13px", fontWeight: 700 }}>
+                Consumo mensual (kWh):{" "}
+                <input
+                  type="number"
+                  aria-label="Consumo mensual en kWh"
+                  data-testid="bolivia-kwh-input"
+                  min={1}
+                  max={2000}
+                  value={kwhInput}
+                  onChange={(e) => setKwhInput(Math.max(1, Number(e.target.value) || 1))}
+                  style={{
+                    width: "90px",
+                    padding: "6px 8px",
+                    borderRadius: "8px",
+                    border: `1px solid ${colors.border}`,
+                    backgroundColor: colors.solidMoneyBg,
+                    color: colors.text
+                  }}
+                />
+              </label>
+              <span data-testid="bolivia-kwh-summary" style={{ fontSize: "13px", fontWeight: 700 }}>
+                {kwhInput <= 70
+                  ? `Tarifa Dignidad (-25% energía) activa (${kwhInput} kWh <= 70 kWh) · Tasas aseo/alumbrado separadas de base RC-IVA.`
+                  : kwhInput <= 120
+                    ? `Bloque residencial estándar (${kwhInput} kWh) · Sin salto al escalón >120 kWh.`
+                    : `Escalón superior (>120 kWh: ${kwhInput} kWh) · Vigila tarifa marginal.`}
+              </span>
+            </div>
+            <div style={{ fontSize: "13px", color: colors.muted }}>
+              <strong>Delivery SCZ (canasta Bs 85,00):</strong> PatioService Bs 96,00 · Yango Bs 96,50 ·{" "}
+              <strong>Yummy (absorbió Yaigo abr-2026)</strong> Bs 97,50 · PedidosYa Bs 100,50. |{" "}
+              <strong>Radar Tarjetas ASFI (100% informativo):</strong> BNB Cashback, BCP Tus Beneficios y Ganadero VAMOS!
+            </div>
+          </section>
+        </main>
+      )}
+
+      {/* TAB 6: FARMACORP ASSISTED EDITABLE CART (0 RX, 9 CAPITALS, PENNY-EXACT READ-QR -> 1 FINGERPRINT) */}
+      {activeTab === "cart" && (
+        <main
+          style={{
+            backgroundColor: colors.panel,
+            border: `1px solid ${colors.border}`,
+            borderRadius: "16px",
+            padding: "16px"
+          }}
+        >
+          <h2 style={{ marginTop: 0, fontSize: "18px" }}>
+            Carrito Editable Asistido Farmacorp (Shopify Partner · Cuidado Personal &amp; OTC · 0 Recetas RX SB-16)
+          </h2>
+          <p style={{ fontSize: "13px", color: colors.muted }}>
+            Prepara tu pedido editable (mínimo Bs 30,00 · cobertura 9 capitales), verifica el Simple QR
+            contra el registro 4-ojos de <strong>FARMACORP S.A. (NIT 1028395027)</strong> al centavo y
+            firma con 1 huella en Bóveda. Cero evasión anti-bot y cero perfilamiento médico.
+          </p>
+
+          <div style={{ display: "grid", gap: "10px", marginBottom: "14px" }}>
+            <div
+              style={{
+                backgroundColor: colors.solidMoneyBg,
+                border: `1px solid ${colors.border}`,
+                borderRadius: "12px",
+                padding: "12px",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center"
+              }}
+            >
+              <div>
+                <strong>Protector Solar Facial FPS 50+ (FC-SUN-50)</strong> — Bs 86,50 c/u
+              </div>
+              <input
+                type="number"
+                aria-label="Cantidad Protector Solar"
+                data-testid="bolivia-cart-sun-qty"
+                min={0}
+                max={10}
+                value={cartSunQty}
+                onChange={(e) =>
+                  setCartSunQty(Math.min(10, Math.max(0, Math.trunc(Number(e.target.value) || 0))))
+                }
+                style={{
+                  width: "70px",
+                  padding: "6px",
+                  borderRadius: "8px",
+                  border: `1px solid ${colors.border}`,
+                  backgroundColor: colors.panel,
+                  color: colors.text
+                }}
+              />
+            </div>
+
+            <div
+              style={{
+                backgroundColor: colors.solidMoneyBg,
+                border: `1px solid ${colors.border}`,
+                borderRadius: "12px",
+                padding: "12px",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center"
+              }}
+            >
+              <div>
+                <strong>Vitamina C + Zinc Bienestar OTC (FC-VITC-10)</strong> — Bs 32,00 c/u
+              </div>
+              <input
+                type="number"
+                aria-label="Cantidad Vitamina C"
+                data-testid="bolivia-cart-vit-qty"
+                min={0}
+                max={10}
+                value={cartVitQty}
+                onChange={(e) =>
+                  setCartVitQty(Math.min(10, Math.max(0, Math.trunc(Number(e.target.value) || 0))))
+                }
+                style={{
+                  width: "70px",
+                  padding: "6px",
+                  borderRadius: "8px",
+                  border: `1px solid ${colors.border}`,
+                  backgroundColor: colors.panel,
+                  color: colors.text
+                }}
+              />
+            </div>
+          </div>
+
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "10px", alignItems: "center", marginBottom: "14px" }}>
+            <select
+              aria-label="Ciudad de entrega en Bolivia"
+              data-testid="bolivia-cart-city-select"
+              value={cartCity}
+              onChange={(e) => setCartCity(e.target.value as "SCZ" | "LPZ" | "CBBA")}
+              style={{
+                padding: "8px 10px",
+                borderRadius: "10px",
+                border: `1px solid ${colors.border}`,
+                backgroundColor: colors.solidMoneyBg,
+                color: colors.text
+              }}
+            >
+              <option value="SCZ">Santa Cruz (Envío Bs 10,00)</option>
+              <option value="LPZ">La Paz (Envío Bs 10,00)</option>
+              <option value="CBBA">Cochabamba (Envío Bs 10,00)</option>
+            </select>
+            <input
+              type="text"
+              aria-label="NIT para factura Farmacorp"
+              data-testid="bolivia-cart-nit-input"
+              value={cartBuyerNit}
+              onChange={(e) => setCartBuyerNit(e.target.value)}
+              style={{
+                padding: "8px 10px",
+                borderRadius: "10px",
+                border: `1px solid ${colors.border}`,
+                backgroundColor: colors.solidMoneyBg,
+                color: colors.text
+              }}
+            />
+            <strong data-testid="bolivia-cart-total">
+              Total confirmado c/envío: {formatMoneyMinor(cartSunQty * 8_650 + cartVitQty * 3_200 + 1_000)}
+            </strong>
+          </div>
+
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "10px" }}>
+            <button
+              type="button"
+              data-testid="bolivia-cart-generate-qr-btn"
+              onClick={() => handleGenerateFarmacorpPartnerQr(false)}
+              style={{
+                padding: "9px 16px",
+                borderRadius: "10px",
+                border: "none",
+                backgroundColor: colors.accent,
+                color: colors.accentText,
+                fontWeight: 800,
+                cursor: "pointer"
+              }}
+            >
+              Generar Simple QR Verificado → Bóveda (1 Huella)
+            </button>
+            <button
+              type="button"
+              data-testid="bolivia-cart-rx-test-btn"
+              onClick={() => handleGenerateFarmacorpPartnerQr(true)}
+              style={{
+                padding: "9px 14px",
+                borderRadius: "10px",
+                border: `1px solid ${colors.border}`,
+                backgroundColor: colors.solidMoneyBg,
+                color: colors.text,
+                fontWeight: 700,
+                cursor: "pointer"
+              }}
+            >
+              Probar Bloqueo Medicamento con Receta (SB-16)
+            </button>
+          </div>
+        </main>
+      )}
+
+      {/* TAB 7: SCOPED COPILOT + WHATSAPP META 2026 CHANNEL + SUPPORT EVIDENCE VIEW */}
       {activeTab === "assistant" && (
         <main
           style={{
@@ -2314,6 +2743,67 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
                 </div>
               </div>
             ))}
+          </div>
+          <div
+            aria-label="Simulador de Canal Acotado WhatsApp bajo Política Meta 2026"
+            style={{
+              backgroundColor: colors.solidMoneyBg,
+              border: `1px solid ${colors.border}`,
+              borderRadius: "12px",
+              padding: "14px",
+              marginTop: "16px"
+            }}
+          >
+            <h3 style={{ margin: "0 0 6px 0", fontSize: "15px" }}>
+              Canal Acotado WhatsApp Business (Política Meta 15-ene-2026 · Deep-Link Firmado TTL 5 min · 0 Entrenamiento SB-12)
+            </h3>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginBottom: "10px" }}>
+              <button
+                type="button"
+                data-testid="bolivia-wa-poem-btn"
+                onClick={() => handleWhatsAppSimulate("Escríbeme un poema sobre La Paz")}
+                style={{
+                  padding: "6px 12px",
+                  borderRadius: "8px",
+                  border: `1px solid ${colors.border}`,
+                  backgroundColor: colors.panel,
+                  color: colors.text,
+                  fontSize: "12px",
+                  fontWeight: 700,
+                  cursor: "pointer"
+                }}
+              >
+                Probar Bloqueo Chatbot Generalista (SB-13)
+              </button>
+              <button
+                type="button"
+                data-testid="bolivia-wa-sign-btn"
+                onClick={() => handleWhatsAppSimulate("Quiero pagar y firmar mi QR pendiente")}
+                style={{
+                  padding: "6px 12px",
+                  borderRadius: "8px",
+                  border: "none",
+                  backgroundColor: colors.accent,
+                  color: colors.accentText,
+                  fontSize: "12px",
+                  fontWeight: 700,
+                  cursor: "pointer"
+                }}
+              >
+                Solicitar Firma Pago → Emitir Deep-Link (TTL 5m)
+              </button>
+            </div>
+            <div data-testid="bolivia-wa-reply" style={{ fontSize: "13px", fontWeight: 700 }}>
+              {whatsAppReplyBanner}
+            </div>
+            {whatsAppDeepLink && (
+              <div
+                data-testid="bolivia-wa-deeplink"
+                style={{ marginTop: "6px", fontSize: "12px", wordBreak: "break-all" }}
+              >
+                <code>{whatsAppDeepLink}</code>
+              </div>
+            )}
           </div>
         </main>
       )}

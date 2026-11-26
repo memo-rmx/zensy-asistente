@@ -1,5 +1,6 @@
 package com.zensy.bolivia.service
 
+import com.zensy.bolivia.adapters.SyntheticFarmacorpPartnerCartAdapter
 import com.zensy.bolivia.adapters.SyntheticTesabizQrRailAdapter
 import com.zensy.bolivia.biller.BillerGroupPasanakuAndGremialEngine
 import com.zensy.bolivia.biller.DirectBeneficiaryCollection
@@ -8,6 +9,12 @@ import com.zensy.bolivia.biller.SingleLedgerGremialProjector
 import com.zensy.bolivia.biller.SupportPaymentEvidenceDiagnostic
 import com.zensy.bolivia.biller.TaggedLedgerEntry
 import com.zensy.bolivia.biller.ZeroCustodyPasanakuNotebook
+import com.zensy.bolivia.comparator.BoliviaTransparentComparatorAndAssistedCartEngine
+import com.zensy.bolivia.comparator.CityDeliveryQuote
+import com.zensy.bolivia.comparator.ElectricityBlockSimulation
+import com.zensy.bolivia.comparator.InformativeBankCardRadarEntry
+import com.zensy.bolivia.comparator.TelcoComparisonResult
+import com.zensy.bolivia.comparator.VerifiedAssistedCartQrHandoff
 import com.zensy.bolivia.crypto.P256DynamicLinkingEngine
 import com.zensy.bolivia.engine.AntiQuishingEvaluation
 import com.zensy.bolivia.engine.AntiQuishingShieldEvaluator
@@ -20,8 +27,10 @@ import com.zensy.bolivia.engine.SiatXmlAndFlexibleReconciler
 import com.zensy.bolivia.engine.SingleCountBudgetView
 import com.zensy.bolivia.engine.UntrustedTextSanitizer
 import com.zensy.bolivia.ports.AntiQuishingLevel
+import com.zensy.bolivia.ports.AssistedWebToQrPort
 import com.zensy.bolivia.ports.BillerEcosystem
 import com.zensy.bolivia.ports.BillerLookupResult
+import com.zensy.bolivia.ports.BoliviaCityCode
 import com.zensy.bolivia.ports.DynamicLinkingChallenge
 import com.zensy.bolivia.ports.GroupCollectionKind
 import com.zensy.bolivia.ports.LedgerEnvelopeScope
@@ -33,6 +42,9 @@ import com.zensy.bolivia.ports.SiatInvoiceRecord
 import com.zensy.bolivia.ports.UserId
 import com.zensy.bolivia.ports.VaultQrItem
 import com.zensy.bolivia.ports.VaultState
+import com.zensy.bolivia.whatsapp.ScopedWhatsAppMeta2026BridgeEngine
+import com.zensy.bolivia.whatsapp.ScopedWhatsAppTurnReply
+import com.zensy.bolivia.whatsapp.SignedNativeAppDeepLink
 import java.security.KeyPair
 import java.sql.DriverManager
 import java.time.Clock
@@ -115,6 +127,11 @@ class BoliviaAiWorkspaceService(
     private val siatXmlReconciler: SiatXmlAndFlexibleReconciler = SiatXmlAndFlexibleReconciler(),
     private val billerAndGremial: BillerGroupPasanakuAndGremialEngine =
         BillerGroupPasanakuAndGremialEngine(),
+    private val comparatorAndCart: BoliviaTransparentComparatorAndAssistedCartEngine =
+        BoliviaTransparentComparatorAndAssistedCartEngine(),
+    private val whatsappBridge: ScopedWhatsAppMeta2026BridgeEngine =
+        ScopedWhatsAppMeta2026BridgeEngine(),
+    private val partnerCartPort: AssistedWebToQrPort? = null,
     val dynamicLinking: P256DynamicLinkingEngine = P256DynamicLinkingEngine(),
     private val clock: Clock = Clock.systemUTC(),
     jdbcUrl: String =
@@ -157,6 +174,7 @@ class BoliviaAiWorkspaceService(
   private val rawPayloadByVaultId = ConcurrentHashMap<String, String>()
   private val hintByVaultId = ConcurrentHashMap<String, String>()
   private val txCodeByVaultItem = ConcurrentHashMap<String, String>()
+  private val expectedCartTotalByVaultId = ConcurrentHashMap<String, Long>()
   private val siatByUser = ConcurrentHashMap<String, MutableList<SiatInvoiceRecord>>()
   private val siatLinksByUser = ConcurrentHashMap<String, MutableList<SiatLedgerLink>>()
   private val collectionsByUser =
@@ -207,6 +225,7 @@ class BoliviaAiWorkspaceService(
         rawPayloadByVaultId.remove(old.id)
         hintByVaultId.remove(old.id)
         txCodeByVaultItem.remove(old.id)
+        expectedCartTotalByVaultId.remove(old.id)
       }
       vaultByUser[uid] = mutableListOf()
       siatByUser[uid] = mutableListOf()
@@ -584,6 +603,11 @@ class BoliviaAiWorkspaceService(
         list[idx] = item
       }
       check(item.state == VaultState.PENDIENTE) { "QR_NOT_IN_PENDIENTE_STATE:${item.state}" }
+      expectedCartTotalByVaultId[item.id]?.let { expectedCartTotal ->
+        check(item.decryptedCobro?.importeMinor == expectedCartTotal) {
+          "CART_QR_AMOUNT_DRIFT_BLOCKED"
+        }
+      }
       return dynamicLinking.issueChallenge(
           userId = userId,
           vaultItem = item,
@@ -635,6 +659,9 @@ class BoliviaAiWorkspaceService(
           if (isExpired(liveCobro)) {
             list[idx] = current.copy(state = VaultState.VENCIDO, plannerCommitmentId = null)
             throw IllegalStateException("QR_EXPIRED")
+          }
+          expectedCartTotalByVaultId[current.id]?.let { expectedCartTotal ->
+            check(liveCobro.importeMinor == expectedCartTotal) { "CART_QR_AMOUNT_DRIFT_BLOCKED" }
           }
 
           val liveEval =
@@ -1061,6 +1088,140 @@ class BoliviaAiWorkspaceService(
               ?: throw NoSuchElementException("NOT_FOUND")
       return BillerGroupPasanakuAndGremialEngine.buildSupportEvidence(item)
     }
+  }
+
+  // ==========================================================================
+  // QWB-4 & QWB-5: Transparent Comparator, Farmacorp Assisted Cart & WhatsApp
+  // ==========================================================================
+
+  fun compareTelcoPlans(
+      userId: UserId,
+      currentMonthlySpendMinor: Long,
+      minSpeedMbps: Int,
+  ): TelcoComparisonResult {
+    ensurePersona(userId)
+    return comparatorAndCart.compareTelcoPlans(currentMonthlySpendMinor, minSpeedMbps)
+  }
+
+  fun simulateElectricityKwh(
+      userId: UserId,
+      distributor: String,
+      consumptionKwh: Int,
+  ): ElectricityBlockSimulation {
+    ensurePersona(userId)
+    return comparatorAndCart.simulateElectricityBlockTariff(distributor, consumptionKwh)
+  }
+
+  fun compareCityDelivery(
+      userId: UserId,
+      city: BoliviaCityCode,
+      basketMinor: Long,
+  ): List<CityDeliveryQuote> {
+    ensurePersona(userId)
+    return comparatorAndCart.compareCityDeliveryBasket(city, basketMinor)
+  }
+
+  fun getInformativeCardRadar(userId: UserId): List<InformativeBankCardRadarEntry> {
+    ensurePersona(userId)
+    return BoliviaTransparentComparatorAndAssistedCartEngine.defaultInformativeCardRadar()
+  }
+
+  fun buildAndVerifyFarmacorpCartQr(
+      userId: UserId,
+      city: BoliviaCityCode,
+      quantitiesBySku: Map<String, Int>,
+      buyerRazonSocial: String,
+  ): Pair<VerifiedAssistedCartQrHandoff, VaultQrItem> {
+    ensurePersona(userId)
+    val userNit = userCiByUser.getOrDefault(userId.value, DEFAULT_USER_CI_NIT)
+    val cart =
+        comparatorAndCart.buildEditableFarmacorpCart(
+            userId = userId,
+            city = city,
+            requestedQuantitiesBySku = quantitiesBySku,
+            buyerNit = userNit,
+            buyerRazonSocial = buyerRazonSocial,
+        )
+    val effectivePartner =
+        partnerCartPort
+            ?: (qrRail as? SyntheticTesabizQrRailAdapter)?.let {
+              SyntheticFarmacorpPartnerCartAdapter(it)
+            }
+            ?: throw IllegalStateException("PARTNER_CART_ADAPTER_NOT_CONFIGURED")
+    val merchant = dynamicLinking.listMerchants().firstOrNull { it.merchantId == "farmacorp" }
+    val handoff =
+        comparatorAndCart.requestAndVerifyPartnerCartQr(
+            cart = cart,
+            partnerPort = effectivePartner,
+            qrRail = qrRail,
+            verifiedMerchant = merchant,
+            nowMs = clock.millis(),
+        )
+    val intake =
+        shareAndIntake(
+            userId = userId,
+            rawPayload = handoff.partnerOrder.rawQr,
+            sourceHint = "Farmacorp Carrito Asistido (${handoff.partnerOrder.orderRef})",
+            expectedMerchantHint = "Farmacorp",
+            userNote = "Pedido asistido ${handoff.partnerOrder.orderRef}",
+        )
+    val vaultItem = requireNotNull(intake.vaultItem) { "CART_VAULT_INTAKE_FAILED" }
+    check(
+        vaultItem.state == VaultState.PENDIENTE &&
+            vaultItem.decryptedCobro?.idQR == handoff.verifiedDecryptedCobro.idQR &&
+            vaultItem.decryptedCobro?.importeMinor == cart.totalWithDeliveryMinor) {
+          "CART_VAULT_VERIFICATION_DRIFT_BLOCKED"
+        }
+    expectedCartTotalByVaultId[vaultItem.id] = cart.totalWithDeliveryMinor
+    return handoff to vaultItem
+  }
+
+  fun handleWhatsAppScopedTurn(
+      userId: UserId,
+      messageText: String,
+      targetVaultItemIdForSign: String? = null,
+  ): ScopedWhatsAppTurnReply {
+    ensurePersona(userId)
+    val (pendingCount, quishCount, resolvedVid) =
+        synchronized(lockFor(userId)) {
+          val list = vaultByUser.getValue(userId.value)
+          val p = list.count { it.state == VaultState.PENDIENTE }
+          val q = list.count { it.antiQuishLevel == AntiQuishingLevel.QUISHING_SUSPECT_MISMATCH }
+          val validTarget =
+              targetVaultItemIdForSign?.takeIf { tid ->
+                list.any {
+                  it.id == tid &&
+                      it.state == VaultState.PENDIENTE &&
+                      it.antiQuishLevel != AntiQuishingLevel.QUISHING_SUSPECT_MISMATCH
+                }
+              }
+          Triple(p, q, validTarget)
+        }
+    return whatsappBridge.handleInboundWhatsAppTurn(
+        userId = userId,
+        messageText = messageText,
+        pendingVaultCount = pendingCount,
+        quishingAlertCount = quishCount,
+        targetVaultItemIdForSign = resolvedVid,
+        nowMs = clock.millis(),
+    )
+  }
+
+  fun verifyWhatsAppDeepLink(
+      userId: UserId,
+      deepLink: SignedNativeAppDeepLink,
+  ): Boolean {
+    ensurePersona(userId)
+    val itemStillSignable =
+        synchronized(lockFor(userId)) {
+          vaultByUser.getValue(userId.value).any {
+            it.id == deepLink.vaultItemId &&
+                it.state == VaultState.PENDIENTE &&
+                it.antiQuishLevel != AntiQuishingLevel.QUISHING_SUSPECT_MISMATCH
+          }
+        }
+    if (!itemStillSignable) return false
+    return whatsappBridge.verifyAndConsumeDeepLink(userId, deepLink, clock.millis())
   }
 
   fun handleScopedAssistantTurn(

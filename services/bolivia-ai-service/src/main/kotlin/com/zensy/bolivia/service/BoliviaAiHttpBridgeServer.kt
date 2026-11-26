@@ -2,10 +2,14 @@ package com.zensy.bolivia.service
 
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import com.zensy.bolivia.comparator.VerifiedAssistedCartQrHandoff
 import com.zensy.bolivia.ports.BillerEcosystem
+import com.zensy.bolivia.ports.BoliviaCityCode
 import com.zensy.bolivia.ports.GroupCollectionKind
 import com.zensy.bolivia.ports.LedgerEnvelopeScope
 import com.zensy.bolivia.ports.UserId
+import com.zensy.bolivia.ports.VaultQrItem
+import com.zensy.bolivia.whatsapp.SignedNativeAppDeepLink
 import java.net.InetSocketAddress
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
@@ -129,6 +133,43 @@ data class GremialEntryHttpReq(
 @Serializable data class FreezeHttpReq(val frozen: Boolean)
 
 @Serializable data class ResetHttpReq(val scope: String = "all")
+
+@Serializable
+data class TelcoCompareHttpReq(
+    val currentMonthlySpendMinor: Long = 24_000L,
+    val minSpeedMbps: Int = 80,
+)
+
+@Serializable
+data class KwhSimHttpReq(
+    val distributor: String = "CRE",
+    val consumptionKwh: Int = 110,
+)
+
+@Serializable
+data class DeliveryCompareHttpReq(
+    val city: BoliviaCityCode = BoliviaCityCode.SCZ,
+    val basketMinor: Long = 8_500L,
+)
+
+@Serializable
+data class FarmacorpCartHttpReq(
+    val city: BoliviaCityCode = BoliviaCityCode.SCZ,
+    val quantitiesBySku: Map<String, Int>,
+    val buyerRazonSocial: String,
+)
+
+@Serializable
+data class FarmacorpCartHttpResp(
+    val handoff: VerifiedAssistedCartQrHandoff,
+    val vaultItem: VaultQrItem,
+)
+
+@Serializable
+data class WhatsAppTurnHttpReq(
+    val messageText: String,
+    val targetVaultItemIdForSign: String? = null,
+)
 
 class BoliviaAiHttpBridgeServer(
     private val service: BoliviaAiWorkspaceService = BoliviaAiWorkspaceService(),
@@ -327,6 +368,52 @@ class BoliviaAiHttpBridgeServer(
       handlePost(ex) { uid, body ->
         val req = json.decodeFromString<AssistantHttpReq>(body)
         json.encodeToString(service.handleScopedAssistantTurn(uid, req.prompt, req.aiEnabled))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/comparator-telco") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<TelcoCompareHttpReq>(body)
+        json.encodeToString(
+            service.compareTelcoPlans(uid, req.currentMonthlySpendMinor, req.minSpeedMbps))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/comparator-kwh") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<KwhSimHttpReq>(body)
+        json.encodeToString(
+            service.simulateElectricityKwh(uid, req.distributor, req.consumptionKwh))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/comparator-delivery") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<DeliveryCompareHttpReq>(body)
+        json.encodeToString(service.compareCityDelivery(uid, req.city, req.basketMinor))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/card-radar") { ex ->
+      handleGet(ex) { uid -> json.encodeToString(service.getInformativeCardRadar(uid)) }
+    }
+    srv.createContext("/api/bolivia/v1/farmacorp-cart-qr") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<FarmacorpCartHttpReq>(body)
+        val (handoff, vaultItem) =
+            service.buildAndVerifyFarmacorpCartQr(
+                uid, req.city, req.quantitiesBySku, req.buyerRazonSocial)
+        json.encodeToString(FarmacorpCartHttpResp(handoff, vaultItem))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/whatsapp-turn") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<WhatsAppTurnHttpReq>(body)
+        json.encodeToString(
+            service.handleWhatsAppScopedTurn(uid, req.messageText, req.targetVaultItemIdForSign))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/whatsapp-verify-deeplink") { ex ->
+      handlePost(ex) { uid, body ->
+        val dl = json.decodeFromString<SignedNativeAppDeepLink>(body)
+        val ok = service.verifyWhatsAppDeepLink(uid, dl)
+        """{"verified":$ok}"""
       }
     }
     srv.createContext("/api/bolivia/v1/freeze-switch") { ex ->

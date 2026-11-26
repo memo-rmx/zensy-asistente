@@ -1,6 +1,9 @@
 package com.zensy.bolivia.adapters
 
+import com.zensy.bolivia.ports.AssistedWebToQrPort
+import com.zensy.bolivia.ports.BoliviaCityCode
 import com.zensy.bolivia.ports.CurrencyCode
+import com.zensy.bolivia.ports.PartnerCartQrOrder
 import com.zensy.bolivia.ports.ProviderDecryptedQrCobro
 import com.zensy.bolivia.ports.QrRailResolutionAndPayPort
 import com.zensy.bolivia.ports.RailPayExecutionResult
@@ -302,5 +305,53 @@ class SyntheticTesabizQrRailAdapter : QrRailResolutionAndPayPort {
                 approvedBy2 = "risk_mauricio",
             ),
         )
+  }
+}
+
+/**
+ * Partner-first synthetic Shopify/Simple-QR adapter for `Farmacorp` (`QWB-4`, `REQ-B46..B49`, `0`
+ * scraping).
+ */
+class SyntheticFarmacorpPartnerCartAdapter(
+    private val qrRail: SyntheticTesabizQrRailAdapter,
+) : AssistedWebToQrPort {
+  override fun requestPartnerOrderQr(
+      merchantId: String,
+      city: BoliviaCityCode,
+      expectedTotalMinor: Long,
+      buyerNit: String,
+      buyerName: String,
+  ): PartnerCartQrOrder {
+    require(merchantId == "farmacorp") { "UNSUPPORTED_PARTNER_MERCHANT" }
+    val suffix = java.util.UUID.randomUUID().toString().replace("-", "").take(8).uppercase()
+    val orderRef = "FC-$city-$suffix"
+    val rawQr = "BCB1:ENC:FARMACORP_CART_${orderRef}_$expectedTotalMinor"
+    val expIso = "2026-11-28T23:59:59-04:00"
+    qrRail.putCustomQrFixture(
+        rawQr,
+        ProviderDecryptedQrCobro(
+            idQR = "QRC-$orderRef",
+            codMoneda = CurrencyCode.BOB,
+            importeMinor = expectedTotalMinor,
+            glosa = "FARMACORP PEDIDO ASISTIDO $orderRef",
+            codEIF = "BMSC",
+            cuentaDestino = "4010998877",
+            cuentaDestinoMasked = "****8877",
+            titularDestino = "FARMACORP S.A.",
+            ciDestinatario = "1028395027",
+            fechaVencimientoIso = expIso,
+            usoUnico = true,
+            codigoLectura = "LEC-$suffix",
+        ))
+    return PartnerCartQrOrder(
+        orderRef = orderRef,
+        merchantId = merchantId,
+        importeMinor = expectedTotalMinor,
+        codMoneda = CurrencyCode.BOB,
+        expiresAtIso = expIso,
+        rawQr = rawQr,
+        fulfillmentSlaEs =
+            "Despacho, stock y devoluciones (24–48 h hábiles en $city) gestionados por FARMACORP S.A.",
+    )
   }
 }

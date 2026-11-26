@@ -42,6 +42,9 @@ class BoliviaDomainAndPortsTest {
     GroupCollectionKind.entries.forEach { assertBothRoundtrips(it) }
     UnitConciliationState.entries.forEach { assertBothRoundtrips(it) }
     LedgerEnvelopeScope.entries.forEach { assertBothRoundtrips(it) }
+    BoliviaCityCode.entries.forEach { assertBothRoundtrips(it) }
+    ProductSafetyCategory.entries.forEach { assertBothRoundtrips(it) }
+    WhatsAppScopedIntent.entries.forEach { assertBothRoundtrips(it) }
 
     val billerRes =
         BillerLookupResult(
@@ -404,6 +407,40 @@ class BoliviaDomainAndPortsTest {
     dummyBillerPort
         .lookupServiceDebtOrReminder(BillerEcosystem.LIBELULA_TODOTIX, "CONDO", "4B")
         .amountMinor shouldBe 35_000L
+
+    val partnerOrder =
+        PartnerCartQrOrder(
+            orderRef = "FC-2026-9001",
+            merchantId = "farmacorp",
+            importeMinor = 9_850L,
+            codMoneda = CurrencyCode.BOB,
+            expiresAtIso = "2026-11-26T23:59:59-04:00",
+            rawQr = "BCB1:ENC:FARMACORP_PARTNER_9850",
+            fulfillmentSlaEs = "Despacho 24-48h por Farmacorp S.A.",
+        )
+    assertBothRoundtrips(partnerOrder)
+    partnerOrder.copy(orderRef = "FC-2").orderRef shouldBe "FC-2"
+    val (oRef, oMer, oImp, oMon, oExp, oQr, oSla) = partnerOrder
+    (oRef.isNotEmpty() &&
+        oMer == "farmacorp" &&
+        oImp == 9_850L &&
+        oMon == CurrencyCode.BOB &&
+        oExp.isNotEmpty() &&
+        oQr.isNotEmpty() &&
+        oSla.isNotEmpty()) shouldBe true
+    val dummyWebToQr =
+        object : AssistedWebToQrPort {
+          override fun requestPartnerOrderQr(
+              merchantId: String,
+              city: BoliviaCityCode,
+              expectedTotalMinor: Long,
+              buyerNit: String,
+              buyerName: String,
+          ): PartnerCartQrOrder = partnerOrder
+        }
+    dummyWebToQr
+        .requestPartnerOrderQr("farmacorp", BoliviaCityCode.SCZ, 9_850L, "4829104", "FLORES MAMANI")
+        .orderRef shouldBe "FC-2026-9001"
 
     val dummyClassifier =
         object : QrPayloadClassifierPort {

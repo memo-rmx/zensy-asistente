@@ -1,6 +1,6 @@
 {
-  "schemaVersion": "1.1.0",
-  "module": "zensy-asistente-bolivia-qwb1-qwb2-qwb3",
+  "schemaVersion": "1.2.0",
+  "module": "zensy-asistente-bolivia-qwb1-to-qwb5",
   "selectors": {
     "workspaceRoot": "bolivia-workspace-root",
     "productTitle": "bolivia-product-title",
@@ -19,6 +19,8 @@
     "tabSiat": "bolivia-tab-siat",
     "tabGroups": "bolivia-tab-groups",
     "tabGremial": "bolivia-tab-gremial",
+    "tabComparator": "bolivia-tab-comparator",
+    "tabCart": "bolivia-tab-cart",
     "tabAssistant": "bolivia-tab-assistant",
     "presetCidreBtn": "bolivia-preset-cidre",
     "presetSiatBtn": "bolivia-preset-siat",
@@ -51,9 +53,26 @@
     "gremialConsolidated": "bolivia-gremial-consolidated",
     "gremialAddSaleBtn": "bolivia-gremial-add-sale-btn",
     "gremialXferHomeBtn": "bolivia-gremial-xfer-home-btn",
+    "comparatorOrganicBox": "bolivia-comparator-organic-box",
+    "comparatorSponsoredBox": "bolivia-comparator-sponsored-box",
+    "teaElgeniox": "bolivia-tea-elgeniox",
+    "teaDismac": "bolivia-tea-dismac",
+    "kwhInput": "bolivia-kwh-input",
+    "kwhSummary": "bolivia-kwh-summary",
+    "cartSunQty": "bolivia-cart-sun-qty",
+    "cartVitQty": "bolivia-cart-vit-qty",
+    "cartCitySelect": "bolivia-cart-city-select",
+    "cartNitInput": "bolivia-cart-nit-input",
+    "cartTotal": "bolivia-cart-total",
+    "cartGenerateQrBtn": "bolivia-cart-generate-qr-btn",
+    "cartRxTestBtn": "bolivia-cart-rx-test-btn",
     "assistantQuotaBadge": "bolivia-assistant-quota",
     "resetAiQuotaBtn": "bolivia-reset-ai-quota-btn",
     "assistantInput": "bolivia-assistant-input",
-    "assistantSendBtn": "bolivia-assistant-send-btn"
+    "assistantSendBtn": "bolivia-assistant-send-btn",
+    "waPoemBtn": "bolivia-wa-poem-btn",
+    "waSignBtn": "bolivia-wa-sign-btn",
+    "waReply": "bolivia-wa-reply",
+    "waDeeplink": "bolivia-wa-deeplink"
   }
 }

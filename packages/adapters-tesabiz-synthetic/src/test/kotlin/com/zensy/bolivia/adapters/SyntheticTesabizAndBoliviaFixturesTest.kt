@@ -41,5 +41,19 @@ class SyntheticTesabizAndBoliviaFixturesTest {
     adapter.payQr(userA, staticQr, "TX-ST-2").vaultState shouldBe VaultState.PAGADO
 
     adapter.queryPaymentStatus(userA, "UNKNOWN", "UNKNOWN").vaultState shouldBe VaultState.PENDIENTE
+
+    val partnerCart = SyntheticFarmacorpPartnerCartAdapter(adapter)
+    val ord =
+        partnerCart.requestPartnerOrderQr(
+            "farmacorp",
+            com.zensy.bolivia.ports.BoliviaCityCode.SCZ,
+            9_650L,
+            "4829104",
+            "FLORES MAMANI")
+    adapter.readQr(ord.rawQr)?.importeMinor shouldBe 9_650L
+    shouldThrow<IllegalArgumentException> {
+      partnerCart.requestPartnerOrderQr(
+          "other", com.zensy.bolivia.ports.BoliviaCityCode.SCZ, 5_000L, "4829104", "X")
+    }
   }
 }

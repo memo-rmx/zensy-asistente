@@ -118,6 +118,25 @@ describe("ShareQrBoliviaWorkspace (QWB-1 + QWB-2 + QWB-3)", () => {
     const consolidatedBefore = screen.getByTestId("bolivia-gremial-consolidated").textContent;
     fireEvent.click(screen.getByTestId("bolivia-gremial-xfer-home-btn"));
     expect(screen.getByTestId("bolivia-gremial-consolidated").textContent).toBe(consolidatedBefore);
+
+    // 4. QWB-4: Transparent Comparator (`Orgánico` vs `[Patrocinado]` + kWh Dignidad) & Farmacorp Cart (`SB-16` RX block + verified Simple QR)
+    fireEvent.click(screen.getByTestId("bolivia-tab-comparator"));
+    expect(screen.getByTestId("bolivia-comparator-organic-box")).toHaveTextContent("Ranking Orgánico");
+    expect(screen.getByTestId("bolivia-comparator-sponsored-box")).toHaveTextContent("[Patrocinado]");
+    expect(screen.getByTestId("bolivia-kwh-summary")).toHaveTextContent("Tarifa Dignidad");
+
+    fireEvent.click(screen.getByTestId("bolivia-tab-cart"));
+    fireEvent.click(screen.getByTestId("bolivia-cart-rx-test-btn"));
+    expect(screen.getByTestId("bolivia-status-banner")).toHaveTextContent("Bloqueado por SB-16");
+    fireEvent.click(screen.getByTestId("bolivia-cart-generate-qr-btn"));
+    expect(screen.getByTestId("bolivia-status-banner")).toHaveTextContent("FARMACORP S.A.");
+
+    // 5. QWB-5: Scoped WhatsApp Meta 2026 (`SB-13` general AI blocked + `TTL 5 min` signed deep-link)
+    fireEvent.click(screen.getByTestId("bolivia-tab-assistant"));
+    fireEvent.click(screen.getByTestId("bolivia-wa-poem-btn"));
+    expect(screen.getByTestId("bolivia-wa-reply")).toHaveTextContent("Bloqueado SB-13");
+    fireEvent.click(screen.getByTestId("bolivia-wa-sign-btn"));
+    expect(screen.getByTestId("bolivia-wa-deeplink")).toHaveTextContent("zensy://bolivia/sign");
   });
 
   it("supports all 7 mandatory widget states (REQ-49) and persists manual draft (REQ-142)", () => {

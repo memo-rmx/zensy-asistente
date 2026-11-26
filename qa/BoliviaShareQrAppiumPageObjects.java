@@ -2,9 +2,7 @@ package com.zensy.qa.bolivia.pages;
 
 /**
  * Layer 5 E2E Contract Bridge (`AutomatizacionZensy` Appium 9 / Selenium 4 Page Object).
- * Mirrors `qa/selectors-bolivia-ai.json` 1:1 for `JB-01` (Share-QR + Anti-Quishing + ECDSA P-256),
- * `JB-02` (SIAT XML & Formulario 110 v4), `JB-04` (Direct Expensas / 0-PII Schools / 0-Custody Pasanaku),
- * and `JB-05` (Single-Ledger Gremial vs. Household View).
+ * Mirrors `qa/selectors-bolivia-ai.json` 1:1 across `QWB-1..QWB-5`.
  */
 public final class BoliviaShareQrAppiumPageObjects {
 
@@ -19,6 +17,8 @@ public final class BoliviaShareQrAppiumPageObjects {
   public static final String TAB_SIAT = "bolivia-tab-siat";
   public static final String TAB_GROUPS = "bolivia-tab-groups";
   public static final String TAB_GREMIAL = "bolivia-tab-gremial";
+  public static final String TAB_COMPARATOR = "bolivia-tab-comparator";
+  public static final String TAB_CART = "bolivia-tab-cart";
   public static final String TAB_ASSISTANT = "bolivia-tab-assistant";
 
   public static final String PRESET_CIDRE_BTN = "bolivia-preset-cidre";
@@ -47,8 +47,18 @@ public final class BoliviaShareQrAppiumPageObjects {
   public static final String GREMIAL_ADD_SALE_BTN = "bolivia-gremial-add-sale-btn";
   public static final String GREMIAL_XFER_HOME_BTN = "bolivia-gremial-xfer-home-btn";
 
+  public static final String COMPARATOR_ORGANIC_BOX = "bolivia-comparator-organic-box";
+  public static final String COMPARATOR_SPONSORED_BOX = "bolivia-comparator-sponsored-box";
+  public static final String KWH_INPUT = "bolivia-kwh-input";
+  public static final String CART_GENERATE_QR_BTN = "bolivia-cart-generate-qr-btn";
+  public static final String CART_RX_TEST_BTN = "bolivia-cart-rx-test-btn";
+
   public static final String ASSISTANT_QUOTA_BADGE = "bolivia-assistant-quota";
   public static final String RESET_AI_QUOTA_BTN = "bolivia-reset-ai-quota-btn";
+  public static final String WA_POEM_BTN = "bolivia-wa-poem-btn";
+  public static final String WA_SIGN_BTN = "bolivia-wa-sign-btn";
+  public static final String WA_REPLY = "bolivia-wa-reply";
+  public static final String WA_DEEPLINK = "bolivia-wa-deeplink";
 
   private BoliviaShareQrAppiumPageObjects() {}
 

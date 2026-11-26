@@ -8,6 +8,7 @@ dependencies {
   api(project(":packages:qr-and-siat-engine"))
   api(project(":packages:p256-dynamic-linking"))
   api(project(":packages:biller-group-and-gremial"))
+  api(project(":packages:comparator-cart-and-whatsapp"))
   api(project(":packages:adapters-tesabiz-synthetic"))
 
   implementation("io.grpc:grpc-netty-shaded:1.69.1")

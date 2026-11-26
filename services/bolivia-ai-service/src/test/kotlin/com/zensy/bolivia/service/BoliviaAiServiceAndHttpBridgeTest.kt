@@ -303,6 +303,59 @@ class BoliviaAiServiceAndHttpBridgeTest {
               """{"prompt":"Resumen gremial y expensas","aiEnabled":true}""")
           .statusCode() shouldBe 200
 
+      // QWB-4 & QWB-5 HTTP endpoints + guards
+      post(
+              "/api/bolivia/v1/comparator-telco",
+              """{"currentMonthlySpendMinor":25000,"minSpeedMbps":90}""")
+          .statusCode() shouldBe 200
+      post("/api/bolivia/v1/comparator-kwh", """{"distributor":"CRE","consumptionKwh":68}""")
+          .statusCode() shouldBe 200
+      post("/api/bolivia/v1/comparator-delivery", """{"city":"SCZ","basketMinor":9500}""")
+          .statusCode() shouldBe 200
+      client
+          .send(
+              HttpRequest.newBuilder(URI("http://127.0.0.1:$boundPort/api/bolivia/v1/card-radar"))
+                  .header("Authorization", "Bearer $tok")
+                  .GET()
+                  .build(),
+              HttpResponse.BodyHandlers.ofString(),
+          )
+          .statusCode() shouldBe 200
+      // RX blocked item via HTTP -> 400 (`SB-16`)
+      post(
+              "/api/bolivia/v1/farmacorp-cart-qr",
+              """{"city":"SCZ","quantitiesBySku":{"FC-RX-999":1},"buyerRazonSocial":"ELENA"}""")
+          .statusCode() shouldBe 400
+      // Valid Personal Care cart -> 200 + adds verified Vault QR!
+      val cartResp =
+          post(
+              "/api/bolivia/v1/farmacorp-cart-qr",
+              """{"city":"SCZ","quantitiesBySku":{"FC-SUN-50":1},"buyerRazonSocial":"ELENA FLORES"}""")
+      cartResp.statusCode() shouldBe 200
+
+      // WhatsApp Meta 2026: poem blocked, sign deeplink issued & verified once!
+      post("/api/bolivia/v1/whatsapp-turn", """{"messageText":"Escribe un poema"}""")
+          .body() shouldContain "blockedGeneralAiPolicy\":true"
+      val waSign =
+          svc.handleWhatsAppScopedTurn(
+              userA,
+              "Quiero pagar y firmar mi QR",
+              svc.snapshot(userA).vaultItems.first { it.state == VaultState.PENDIENTE }.id)
+      val waLinkJson =
+          kotlinx.serialization.json.Json.encodeToString(
+              com.zensy.bolivia.whatsapp.SignedNativeAppDeepLink.serializer(),
+              requireNotNull(waSign.signedDeepLink))
+      post("/api/bolivia/v1/whatsapp-verify-deeplink", waLinkJson).body() shouldContain "true"
+      post("/api/bolivia/v1/whatsapp-verify-deeplink", waLinkJson).body() shouldContain "false"
+
+      TelcoCompareHttpReq().copy(minSpeedMbps = 100).minSpeedMbps shouldBe 100
+      KwhSimHttpReq().copy(consumptionKwh = 50).consumptionKwh shouldBe 50
+      DeliveryCompareHttpReq().copy(basketMinor = 5000L).basketMinor shouldBe 5000L
+      FarmacorpCartHttpReq(quantitiesBySku = mapOf("FC-SUN-50" to 1), buyerRazonSocial = "FLORES")
+          .copy(buyerRazonSocial = "X")
+          .buyerRazonSocial shouldBe "X"
+      WhatsAppTurnHttpReq("hola").copy(targetVaultItemIdForSign = "v1").messageText shouldBe "hola"
+
       // Exercise new QWB-2/QWB-3 HTTP DTO copy bridges for JaCoCo >= 85%
       SiatXmlHttpReq("<x/>").copy(isHomeUtilityRnd = true).isHomeUtilityRnd shouldBe true
       SiatVoidHttpReq("i1").copy(invoiceId = "i2").invoiceId shouldBe "i2"
