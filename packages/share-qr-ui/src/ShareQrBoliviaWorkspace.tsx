@@ -175,7 +175,18 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (!cancelled && data && Array.isArray(data.vaultItems)) {
-          setSnapshot(data as BoliviaWorkspaceSnapshot);
+          const packDays = (data as { f110Pack?: { daysUntil20thDeadline?: number } }).f110Pack
+            ?.daysUntil20thDeadline;
+          setSnapshot((prev) => ({
+            ...prev,
+            ...(data as BoliviaWorkspaceSnapshot),
+            daysUntilF110Deadline:
+              typeof data.daysUntilF110Deadline === "number"
+                ? data.daysUntilF110Deadline
+                : typeof packDays === "number"
+                  ? packDays
+                  : prev.daysUntilF110Deadline
+          }));
         }
       })
       .catch(() => {
