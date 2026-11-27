@@ -1191,26 +1191,45 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
       setStatusBanner("Compra mínima online asistida: Bs 30,00.");
       return;
     }
+    const isChavez = cartMerchant === "chavez";
+    const deliveryMinor = isChavez ? 1_200 : 1_000;
+    const totalMinor = subtotalMinor + deliveryMinor;
     if (apiBaseUrl !== undefined) {
-      const endpoint =
-        cartMerchant === "chavez"
-          ? "/api/bolivia/v1/chavez-cart-qr"
-          : "/api/bolivia/v1/farmacorp-cart-qr";
-      const skus =
-        cartMerchant === "chavez"
-          ? { "CH-DERM-01": safeSun, "CH-HYDR-02": safeVit }
-          : { "FC-SUN-50": safeSun, "FC-VITC-30": safeVit };
-      void apiCallJson(endpoint, "POST", {
+      const endpoint = isChavez
+        ? "/api/bolivia/v1/chavez-cart-qr"
+        : "/api/bolivia/v1/farmacorp-cart-qr";
+      const skus = isChavez
+        ? { "CH-DERM-01": safeSun, "CH-HYDR-02": safeVit }
+        : { "FC-SUN-50": safeSun, "FC-VITC-30": safeVit };
+      void apiCallJson<{
+        handoff?: { partnerOrderId?: string; confirmedTotalMinor?: number };
+        vaultItem?: VaultQrItem;
+      }>(endpoint, "POST", {
         city: cartCity,
         quantitiesBySku: skus,
+        buyerNit: cleanNit,
         buyerRazonSocial: "CLIENTE VERIFICADO"
-      }).then((res) => {
-        if (res) void refreshLiveBackendState();
+      }).then(async (srvResp) => {
+        if (!srvResp?.vaultItem) {
+          setStatusBanner("Error de conexión al generar el QR asistido: no se creó ningún cobro.");
+          return;
+        }
+        await refreshLiveBackendState();
+        setActiveTab("vault");
+        const srvTotal =
+          srvResp.vaultItem.decryptedCobro?.importeMinor ??
+          srvResp.handoff?.confirmedTotalMinor ??
+          totalMinor;
+        const srvOrderRef =
+          srvResp.handoff?.partnerOrderId ||
+          srvResp.vaultItem.sourceHint ||
+          srvResp.vaultItem.id;
+        setStatusBanner(
+          `Simple QR ${srvOrderRef} (${formatMoneyMinor(srvTotal)}) validado contra ${isChavez ? "FARMACIAS CHAVEZ S.A." : "FARMACORP S.A."} y enviado a tu Bóveda listo para 1 huella.`
+        );
       });
+      return;
     }
-    const deliveryMinor = 1_000;
-    const totalMinor = subtotalMinor + deliveryMinor;
-    const isChavez = cartMerchant === "chavez";
     const orderRef = `${isChavez ? "CHV-INSTALEAP" : "FC"}-${cartCity}-${cryptoRandomHex(3).toUpperCase()}`;
     const newVaultItem: VaultQrItem = {
       id: `vqr_${cartMerchant}_cart_${cryptoRandomHex(4)}`,
@@ -3397,7 +3416,7 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
               {formatMoneyMinor(
                 cartSunQty * (cartMerchant === "chavez" ? 7_400 : 8_650) +
                   cartVitQty * (cartMerchant === "chavez" ? 2_800 : 3_200) +
-                  1_000
+                  (cartMerchant === "chavez" ? 1_200 : 1_000)
               )}
             </strong>
           </div>
