@@ -22,7 +22,41 @@ test.describe("Zensy Asistente Bolivia — 100% PRD E2E, Degraded QR Decode & WC
 
     await page.setViewportSize({ width: 412, height: 915 });
     await expect(page.getByTestId("bolivia-zfold7-live-copilot-pane")).toHaveCount(0);
+    await expect(page.getByTestId("bolivia-mobile-bottom-nav")).toBeVisible();
     await page.setViewportSize({ width: 1280, height: 900 });
+    await expect(page.getByTestId("bolivia-desktop-sidebar-nav")).toBeVisible();
+
+    // 0b. Operational Web Hub: "Continuar con Zensy" PKCE S256, Planes Bs + Bonus 0% PII & Centro Legal/ARCO + Axe
+    await page.getByTestId("bolivia-open-auth-btn").click();
+    await expect(page.getByTestId("bolivia-operational-hub-modal")).toBeVisible();
+    expect(
+      (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
+        .violations
+    ).toEqual([]);
+    await page.getByTestId("bolivia-login-zensy-btn").click();
+    await expect(page.getByTestId("bolivia-active-account-card")).toBeVisible();
+
+    await page.getByTestId("bolivia-op-tab-plans").click();
+    await page.getByTestId("bolivia-select-plan-PERSONAL_F110").click();
+    await page.getByTestId("bolivia-prepaid-5bs-btn").click();
+    await page.getByTestId("bolivia-optin-training-toggle").check();
+    await page.getByTestId("bolivia-contribute-submit-btn").click();
+    await expect(page.getByTestId("bolivia-contribute-feedback")).toContainText("0% PII");
+    expect(
+      (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
+        .violations
+    ).toEqual([]);
+
+    await page.getByTestId("bolivia-op-tab-legal").click();
+    await expect(page.getByTestId("bolivia-legal-doc-PRIVACY_POLICY_BO")).toBeVisible();
+    await expect(page.getByTestId("bolivia-legal-doc-TERMS_ASFI_SIN_BO")).toBeVisible();
+    await page.getByTestId("bolivia-arco-export-btn").click();
+    await expect(page.getByTestId("bolivia-arco-export-preview")).toContainText("Art. 130 CPE");
+    expect(
+      (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
+        .violations
+    ).toEqual([]);
+    await page.getByTestId("bolivia-op-hub-close-btn").click();
 
     // 1. Real Degraded JPEG QR Upload (`REQ-B03` / `REQ-B04` via BarcodeDetector / jsQR)
     const qr = qrcode(0, "M");

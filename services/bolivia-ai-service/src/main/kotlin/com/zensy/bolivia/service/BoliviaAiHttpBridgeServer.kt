@@ -265,6 +265,76 @@ data class MicroProxyReadQrHttpReq(
     val saveToVault: Boolean = false,
 )
 
+@Serializable
+data class ZensyOidcStartHttpReq(
+    val codeChallenge: String,
+    val codeChallengeMethod: String = "S256",
+    val linkCurrentAccount: Boolean = false,
+    val zensyDisplayNameHint: String = "Titular Zensy Bolivia",
+    val acceptMandatoryLegalTerms: Boolean = true,
+)
+
+@Serializable
+data class ZensyOidcExchangeHttpReq(
+    val state: String,
+    val code: String,
+    val codeVerifier: String,
+    val deviceLabel: String = "Navegador Web Bolivia",
+)
+
+@Serializable data class OtpRequestHttpReq(val identifier: String)
+
+@Serializable
+data class OtpVerifyHttpReq(
+    val identifier: String,
+    val otpCode: String,
+    val displayName: String = "",
+    val referralCode: String = "",
+    val deviceLabel: String = "Navegador Web Bolivia",
+    val acceptMandatoryLegalTerms: Boolean = true,
+)
+
+@Serializable
+data class PasskeyRegisterHttpReq(
+    val credentialId: String,
+    val publicKeySpkiBase64: String,
+    val challengeId: String,
+    val signatureDerBase64: String,
+)
+
+@Serializable
+data class PasskeyVerifyHttpReq(
+    val challengeId: String,
+    val credentialId: String,
+    val signatureDerBase64: String,
+    val deviceLabel: String = "Llave Dispositivo P-256",
+)
+
+@Serializable data class LogoutHttpReq(val revokeAllOtherOnly: Boolean = false)
+
+@Serializable
+data class SelectPlanHttpReq(
+    val planCode: SubscriptionPlanCode,
+    val settlementReference: String = "",
+    val acceptBillingTerms: Boolean = true,
+)
+
+@Serializable
+data class PrepaidPackHttpReq(
+    val settlementReference: String = "",
+    val acceptBillingTerms: Boolean = true,
+)
+
+@Serializable
+data class ContributeDataHttpReq(
+    val kind: DataContributionKind = DataContributionKind.A1_CONFIRMED_MODISM,
+    val rawSampleEsBo: String,
+)
+
+@Serializable data class LegalConsentHttpReq(val docCode: String, val accepted: Boolean)
+
+@Serializable data class DeleteAccountHttpReq(val confirmPhrase: String)
+
 class BoliviaAiHttpBridgeServer(
     private val service: BoliviaAiWorkspaceService = BoliviaAiWorkspaceService(),
     private val port: Int = 8091,
@@ -319,6 +389,10 @@ class BoliviaAiHttpBridgeServer(
     private const val WEB_SESSION_TTL_MS = 3_600_000L
     private const val LOCAL_COOKIE_NAME = "zensy_bolivia_sid"
     private const val HOST_LOCKED_COOKIE_NAME = "__Host-zensy_bolivia_sid"
+    private const val LOCAL_OP_COOKIE_NAME = "zensy_bolivia_op_sid"
+    private const val HOST_LOCKED_OP_COOKIE_NAME = "__Host-zensy_bolivia_op_sid"
+    private const val LOCAL_PREAUTH_COOKIE_NAME = "zensy_bolivia_preauth"
+    private const val HOST_LOCKED_PREAUTH_COOKIE_NAME = "__Host-zensy_bolivia_preauth"
     private val CLOUD_RUN_HOST_REGEX =
         Regex("^zensy-bolivia-[a-z0-9-]+\\.(?:us-central1\\.run\\.app|a\\.run\\.app)$")
   }
@@ -761,6 +835,201 @@ class BoliviaAiHttpBridgeServer(
     srv.createContext("/api/bolivia/v1/flywheel-status") { ex ->
       handleGet(ex) { uid -> json.encodeToString(service.getFlywheelStatus(uid)) }
     }
+    srv.createContext("/api/bolivia/v1/legal/catalog") { ex ->
+      handlePublicGet(ex) { json.encodeToString(service.operationalEngine.canonicalLegalCatalog) }
+    }
+    srv.createContext("/api/bolivia/v1/auth/me") { ex ->
+      handlePublicGet(ex) {
+        val opCookie = extractOperationalCookie(ex)
+        val uid = authenticateSessionUser(ex, isStateChangingPost = false)
+        if (uid != null) {
+          json.encodeToString(
+              service.operationalEngine.getAuthMeOverview(uid, opCookie.takeIf { it.isNotEmpty() }))
+        } else {
+          json.encodeToString(
+              OperationalAuthMeResponseDto(
+                  authenticated = false,
+                  sandboxOtpEnabled = service.operationalEngine.allowSandboxOtpPreview,
+                  sandboxBillingEnabled = service.operationalEngine.allowSandboxBillingSimulator,
+                  legalDocuments = service.operationalEngine.canonicalLegalCatalog,
+              ))
+        }
+      }
+    }
+    srv.createContext("/api/bolivia/v1/auth/zensy/start") { ex ->
+      handlePublicPost(ex) { body ->
+        val req = json.decodeFromString<ZensyOidcStartHttpReq>(body)
+        val preAuthTok = getOrIssueBrowserPreAuthCookie(ex)
+        val currentUid =
+            if (req.linkCurrentAccount) {
+              authenticateSessionUser(ex, isStateChangingPost = true)?.takeIf {
+                it.value.startsWith("usr_")
+              }
+            } else null
+        json.encodeToString(
+            service.operationalEngine.startZensyOidcPkce(
+                codeChallenge = req.codeChallenge,
+                browserPreAuthToken = preAuthTok,
+                codeChallengeMethod = req.codeChallengeMethod,
+                linkToAuthenticatedUserId = currentUid,
+                displayNamePreference = req.zensyDisplayNameHint,
+                acceptMandatoryLegalTerms = req.acceptMandatoryLegalTerms,
+            ))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/auth/zensy/exchange") { ex ->
+      handlePublicPost(ex) { body ->
+        val req = json.decodeFromString<ZensyOidcExchangeHttpReq>(body)
+        val preAuthTok = extractBrowserPreAuthCookie(ex)
+        val activeLinkUid =
+            authenticateSessionUser(ex, isStateChangingPost = true)?.takeIf {
+              it.value.startsWith("usr_")
+            }
+        val issued =
+            service.operationalEngine.exchangeZensyOidcPkce(
+                state = req.state,
+                code = req.code,
+                codeVerifier = req.codeVerifier,
+                browserPreAuthToken = preAuthTok,
+                verifiedActiveLinkUserId = activeLinkUid,
+                deviceLabel = req.deviceLabel,
+            )
+        setOperationalSessionCookie(ex, issued.rawSessionToken)
+        json.encodeToString(
+            service.operationalEngine.getAuthMeOverview(issued.userId, issued.rawSessionToken))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/auth/otp/request") { ex ->
+      handlePublicPost(ex) { body ->
+        val req = json.decodeFromString<OtpRequestHttpReq>(body)
+        json.encodeToString(service.operationalEngine.requestDirectOtp(req.identifier))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/auth/otp/verify") { ex ->
+      handlePublicPost(ex) { body ->
+        val req = json.decodeFromString<OtpVerifyHttpReq>(body)
+        val issued =
+            service.operationalEngine.verifyDirectOtpAndSignIn(
+                rawIdentifier = req.identifier,
+                otpCode = req.otpCode,
+                displayNameRaw = req.displayName,
+                referralCodeUsed = req.referralCode,
+                deviceLabel = req.deviceLabel,
+                acceptMandatoryLegalTerms = req.acceptMandatoryLegalTerms,
+            )
+        setOperationalSessionCookie(ex, issued.rawSessionToken)
+        json.encodeToString(
+            service.operationalEngine.getAuthMeOverview(issued.userId, issued.rawSessionToken))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/auth/passkey/register") { ex ->
+      handlePost(ex) { uid, body ->
+        require(uid.value.startsWith("usr_")) { "PASSKEY_REQUIRES_OPERATIONAL_ACCOUNT" }
+        val req = json.decodeFromString<PasskeyRegisterHttpReq>(body)
+        service.operationalEngine.registerPasskeyForUser(
+            uid,
+            req.credentialId,
+            req.publicKeySpkiBase64,
+            req.challengeId,
+            req.signatureDerBase64,
+        )
+        json.encodeToString(
+            service.operationalEngine.getAuthMeOverview(
+                uid, extractOperationalCookie(ex).takeIf { it.isNotEmpty() }))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/auth/passkey/challenge") { ex ->
+      handlePublicPost(ex) { _ ->
+        val host =
+            ex.requestHeaders
+                .getFirst("Host")
+                ?.substringBefore(':')
+                ?.trim()
+                ?.lowercase()
+                .orEmpty()
+                .ifEmpty { "localhost" }
+        val optUid =
+            authenticateSessionUser(ex, isStateChangingPost = false)?.takeIf {
+              it.value.startsWith("usr_")
+            }
+        json.encodeToString(service.operationalEngine.issuePasskeyChallenge(host, optUid))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/auth/passkey/verify") { ex ->
+      handlePublicPost(ex) { body ->
+        val req = json.decodeFromString<PasskeyVerifyHttpReq>(body)
+        val issued =
+            service.operationalEngine.verifyPasskeyAndSignIn(
+                challengeId = req.challengeId,
+                credentialId = req.credentialId,
+                signatureDerBase64 = req.signatureDerBase64,
+                deviceLabel = req.deviceLabel,
+            )
+        setOperationalSessionCookie(ex, issued.rawSessionToken)
+        json.encodeToString(
+            service.operationalEngine.getAuthMeOverview(issued.userId, issued.rawSessionToken))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/auth/logout") { ex ->
+      handlePost(ex) { uid, body ->
+        val req =
+            if (body.isBlank()) LogoutHttpReq() else json.decodeFromString<LogoutHttpReq>(body)
+        val opCookie = extractOperationalCookie(ex).takeIf { it.isNotEmpty() }
+        service.operationalEngine.revokeSessions(uid, opCookie, req.revokeAllOtherOnly)
+        if (!req.revokeAllOtherOnly) {
+          clearOperationalSessionCookie(ex)
+        }
+        """{"loggedOut":${!req.revokeAllOtherOnly},"revokedOthers":${req.revokeAllOtherOnly}}"""
+      }
+    }
+    srv.createContext("/api/bolivia/v1/billing/select-plan") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<SelectPlanHttpReq>(body)
+        json.encodeToString(
+            service.operationalEngine.selectSubscriptionPlan(
+                uid, req.planCode, req.settlementReference, req.acceptBillingTerms))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/billing/prepaid-qr-pack") { ex ->
+      handlePost(ex) { uid, body ->
+        val req =
+            if (body.isBlank()) PrepaidPackHttpReq()
+            else json.decodeFromString<PrepaidPackHttpReq>(body)
+        json.encodeToString(
+            service.operationalEngine.creditPrepaidQr5BsPack(
+                uid, req.settlementReference, req.acceptBillingTerms))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/billing/contribute-data") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<ContributeDataHttpReq>(body)
+        json.encodeToString(service.contributeCleanDataForQuota(uid, req.kind, req.rawSampleEsBo))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/legal/consent") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<LegalConsentHttpReq>(body)
+        json.encodeToString(service.updateOperationalLegalConsent(uid, req.docCode, req.accepted))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/account/export-json") { ex ->
+      handleGet(ex) { uid ->
+        json.encodeToString(
+            service.exportArcoDataBundle(
+                uid, extractOperationalCookie(ex).takeIf { it.isNotEmpty() }))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/account/delete") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<DeleteAccountHttpReq>(body)
+        require(req.confirmPhrase.trim().uppercase() == "ELIMINAR MI CUENTA") {
+          "INVALID_DELETE_CONFIRMATION_PHRASE"
+        }
+        service.deleteAccountAndPurgeAllData(uid)
+        clearOperationalSessionCookie(ex)
+        """{"deleted":true}"""
+      }
+    }
     srv.start()
     server = srv
     return srv.address.port
@@ -789,14 +1058,87 @@ class BoliviaAiHttpBridgeServer(
         CLOUD_RUN_HOST_REGEX.matches(hostOnly)
   }
 
+  private fun isLoopbackHost(ex: HttpExchange): Boolean {
+    val hostOnly =
+        ex.requestHeaders.getFirst("Host")?.lowercase()?.trim().orEmpty().substringBefore(':')
+    return (hostOnly == "127.0.0.1" || hostOnly == "localhost") && !allowCloudRunHostPattern
+  }
+
+  private fun extractOperationalCookie(ex: HttpExchange): String {
+    val requireHostPrefix = isHttpsRequest(ex) && !isLoopbackHost(ex)
+    val rawCookies = ex.requestHeaders.getFirst("Cookie").orEmpty()
+    for (part in rawCookies.split(';')) {
+      val trimmed = part.trim()
+      if (trimmed.startsWith("$HOST_LOCKED_OP_COOKIE_NAME=")) {
+        return trimmed.substringAfter('=').trim()
+      }
+      if (!requireHostPrefix && trimmed.startsWith("$LOCAL_OP_COOKIE_NAME=")) {
+        return trimmed.substringAfter('=').trim()
+      }
+    }
+    return ""
+  }
+
+  private fun extractBrowserPreAuthCookie(ex: HttpExchange): String {
+    val requireHostPrefix = isHttpsRequest(ex) && !isLoopbackHost(ex)
+    val rawCookies = ex.requestHeaders.getFirst("Cookie").orEmpty()
+    for (part in rawCookies.split(';')) {
+      val trimmed = part.trim()
+      if (trimmed.startsWith("$HOST_LOCKED_PREAUTH_COOKIE_NAME=")) {
+        return trimmed.substringAfter('=').trim()
+      }
+      if (!requireHostPrefix && trimmed.startsWith("$LOCAL_PREAUTH_COOKIE_NAME=")) {
+        return trimmed.substringAfter('=').trim()
+      }
+    }
+    return ""
+  }
+
+  private fun getOrIssueBrowserPreAuthCookie(ex: HttpExchange): String {
+    val existing = extractBrowserPreAuthCookie(ex)
+    if (existing.startsWith("zpre_") && existing.length >= 32) {
+      return existing
+    }
+    val fresh = service.operationalEngine.issueBrowserPreAuthToken()
+    val https = isHttpsRequest(ex)
+    val cookieName = if (https) HOST_LOCKED_PREAUTH_COOKIE_NAME else LOCAL_PREAUTH_COOKIE_NAME
+    val secureAttr = if (https) "; Secure" else ""
+    ex.responseHeaders.add(
+        "Set-Cookie",
+        "$cookieName=$fresh; Path=/; Max-Age=604800; HttpOnly; SameSite=Lax$secureAttr",
+    )
+    return fresh
+  }
+
+  private fun setOperationalSessionCookie(ex: HttpExchange, rawToken: String) {
+    val https = isHttpsRequest(ex)
+    val cookieName = if (https) HOST_LOCKED_OP_COOKIE_NAME else LOCAL_OP_COOKIE_NAME
+    val secureAttr = if (https) "; Secure" else ""
+    ex.responseHeaders.add(
+        "Set-Cookie",
+        "$cookieName=$rawToken; Path=/; Max-Age=604800; HttpOnly; SameSite=Lax$secureAttr",
+    )
+  }
+
+  private fun clearOperationalSessionCookie(ex: HttpExchange) {
+    val https = isHttpsRequest(ex)
+    val cookieName = if (https) HOST_LOCKED_OP_COOKIE_NAME else LOCAL_OP_COOKIE_NAME
+    val secureAttr = if (https) "; Secure" else ""
+    ex.responseHeaders.add(
+        "Set-Cookie",
+        "$cookieName=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax$secureAttr",
+    )
+  }
+
   private fun extractWebSessionId(ex: HttpExchange): String {
+    val requireHostPrefix = isHttpsRequest(ex) && !isLoopbackHost(ex)
     val rawCookies = ex.requestHeaders.getFirst("Cookie").orEmpty()
     for (part in rawCookies.split(';')) {
       val trimmed = part.trim()
       if (trimmed.startsWith("$HOST_LOCKED_COOKIE_NAME=")) {
         return trimmed.substringAfter('=').trim()
       }
-      if (trimmed.startsWith("$LOCAL_COOKIE_NAME=")) {
+      if (!requireHostPrefix && trimmed.startsWith("$LOCAL_COOKIE_NAME=")) {
         return trimmed.substringAfter('=').trim()
       }
     }
@@ -842,6 +1184,17 @@ class BoliviaAiHttpBridgeServer(
               sandboxSessionToken.toByteArray(StandardCharsets.UTF_8),
           )
       return if (ok) sessionUser else null
+    }
+
+    val opCookie = extractOperationalCookie(ex)
+    if (opCookie.isNotEmpty()) {
+      if (isStateChangingPost && !isSameOriginCookieRequest(ex)) {
+        return null
+      }
+      val opUser = service.operationalEngine.authenticateOperationalCookie(opCookie)
+      if (opUser != null) {
+        return opUser
+      }
     }
 
     if (!allowEphemeralDemoSessions) return null
@@ -927,6 +1280,8 @@ class BoliviaAiHttpBridgeServer(
           realCandidate.toString().endsWith(".js") -> "application/javascript; charset=utf-8"
           realCandidate.toString().endsWith(".css") -> "text/css; charset=utf-8"
           realCandidate.toString().endsWith(".svg") -> "image/svg+xml"
+          realCandidate.toString().endsWith(".webmanifest") ->
+              "application/manifest+json; charset=utf-8"
           realCandidate.toString().endsWith(".json") -> "application/json; charset=utf-8"
           else -> "application/octet-stream"
         }
@@ -943,7 +1298,11 @@ class BoliviaAiHttpBridgeServer(
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'",
     )
     if (servingIndex) {
-      if (allowEphemeralDemoSessions && ex.requestMethod == "GET") {
+      val hasActiveOpSession =
+          extractOperationalCookie(ex)
+              .takeIf { it.isNotEmpty() }
+              ?.let { service.operationalEngine.authenticateOperationalCookie(it) } != null
+      if (!hasActiveOpSession && allowEphemeralDemoSessions && ex.requestMethod == "GET") {
         val (sid, _) = getOrIssueEphemeralSession(extractWebSessionId(ex))
         val cookieName = if (https) HOST_LOCKED_COOKIE_NAME else LOCAL_COOKIE_NAME
         val secureAttr = if (https) "; Secure" else ""
@@ -980,6 +1339,70 @@ class BoliviaAiHttpBridgeServer(
     }
     require(total <= MAX_REQUEST_BYTES) { "PAYLOAD_TOO_LARGE" }
     return String(buf, 0, total, StandardCharsets.UTF_8)
+  }
+
+  private fun handlePublicGet(ex: HttpExchange, block: () -> String) {
+    if (!isAllowedHost(ex)) {
+      respondJson(ex, 403, """{"error":"FORBIDDEN_HOST"}""")
+      return
+    }
+    if (ex.requestMethod == "OPTIONS") {
+      respondJson(ex, 204, "")
+      return
+    }
+    if (ex.requestMethod != "GET") {
+      respondJson(ex, 405, """{"error":"METHOD_NOT_ALLOWED"}""")
+      return
+    }
+    try {
+      respondJson(ex, 200, block())
+    } catch (se: SecurityException) {
+      respondJson(ex, 403, """{"error":${json.encodeToString(sanitizeErrorCode(se))}}""")
+    } catch (e: Exception) {
+      respondJson(ex, 400, """{"error":${json.encodeToString(sanitizeErrorCode(e))}}""")
+    }
+  }
+
+  private fun handlePublicPost(ex: HttpExchange, block: (String) -> String) {
+    if (!isAllowedHost(ex)) {
+      respondJson(ex, 403, """{"error":"FORBIDDEN_HOST"}""")
+      return
+    }
+    if (ex.requestMethod == "OPTIONS") {
+      respondJson(ex, 204, "")
+      return
+    }
+    if (ex.requestMethod != "POST") {
+      respondJson(ex, 405, """{"error":"METHOD_NOT_ALLOWED"}""")
+      return
+    }
+    val ct = ex.requestHeaders.getFirst("Content-Type")?.lowercase().orEmpty()
+    if (!ct.startsWith("application/json")) {
+      respondJson(ex, 415, """{"error":"UNSUPPORTED_MEDIA_TYPE"}""")
+      return
+    }
+    val origin = ex.requestHeaders.getFirst("Origin")
+    if (isHttpsRequest(ex) && !isSameOriginCookieRequest(ex)) {
+      respondJson(ex, 403, """{"error":"CROSS_ORIGIN_AUTH_BLOCKED"}""")
+      return
+    }
+    if (origin != null) {
+      val localOrigins =
+          if (allowCloudRunHostPattern) emptySet()
+          else setOf("http://localhost:5173", "http://127.0.0.1:5173", "http://127.0.0.1:4195")
+      if (!isSameOriginCookieRequest(ex) && origin !in (localOrigins + extraAllowedOrigins)) {
+        respondJson(ex, 403, """{"error":"CROSS_ORIGIN_AUTH_BLOCKED"}""")
+        return
+      }
+    }
+    try {
+      val body = readBoundedBody(ex)
+      respondJson(ex, 200, block(body))
+    } catch (se: SecurityException) {
+      respondJson(ex, 403, """{"error":${json.encodeToString(sanitizeErrorCode(se))}}""")
+    } catch (e: Exception) {
+      respondJson(ex, 400, """{"error":${json.encodeToString(sanitizeErrorCode(e))}}""")
+    }
   }
 
   private fun handleGet(ex: HttpExchange, block: (UserId) -> String) {

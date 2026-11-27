@@ -1040,6 +1040,12 @@ class ReadOnlyQrDecryptMicroProxy(
             .sorted()
       }
 
+  fun revokeAllDevicesForUser(ownerUserId: UserId) {
+    synchronized(allowlistLock) {
+      allowlistedDevices.entries.removeIf { it.value.ownerUserId == ownerUserId.value }
+    }
+  }
+
   private fun verifyP256Signature(
       spkiBase64: String,
       canonicalPayload: String,

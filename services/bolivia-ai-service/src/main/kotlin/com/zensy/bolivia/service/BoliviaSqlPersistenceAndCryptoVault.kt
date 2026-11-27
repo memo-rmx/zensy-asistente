@@ -318,6 +318,7 @@ object NubefinDistillationOutboxTable : Table("bolivia_ai.nubefin_distillation_o
   val sanitizedPrompt = varchar("sanitized_prompt", 1024)
   val structuredTargetJson = varchar("structured_target_json", 2048)
   val exportedAt = timestampWithTimeZone("exported_at").nullable()
+  val ownerHmac = varchar("owner_hmac", 64).nullable()
   override val primaryKey = PrimaryKey(traceId)
 }
 
@@ -847,7 +848,10 @@ class BoliviaExposedSqlRepository(
             ?.get(GranularBoliviaConsentTable.granted) ?: false
       }
 
-  fun insertNubefinOutboxTrace(trace: com.zensy.bolivia.mlops.NubefinTokenizedTrace) {
+  fun insertNubefinOutboxTrace(
+      trace: com.zensy.bolivia.mlops.NubefinTokenizedTrace,
+      ownerHmacVal: String? = null,
+  ) {
     transaction(db) {
       NubefinDistillationOutboxTable.upsert {
         it[traceId] = trace.traceId.take(64)
@@ -855,15 +859,24 @@ class BoliviaExposedSqlRepository(
         it[sanitizedPrompt] = trace.sanitizedPromptWithTokens.take(1024)
         it[structuredTargetJson] = trace.structuredTargetWithTokens.take(2048)
         it[exportedAt] = nowUtc()
+        it[ownerHmac] = ownerHmacVal?.take(64)
       }
     }
   }
 
-  fun purgeConsentedTracesFromOutbox() {
+  fun purgeConsentedTracesFromOutbox(ownerHmacVal: String? = null) {
     transaction(db) {
-      NubefinDistillationOutboxTable.deleteWhere {
-        NubefinDistillationOutboxTable.provenance eq
-            com.zensy.bolivia.mlops.DistillationProvenance.CONSENTED_USER_ANONYMIZED.name
+      if (ownerHmacVal != null) {
+        NubefinDistillationOutboxTable.deleteWhere {
+          (NubefinDistillationOutboxTable.provenance eq
+              com.zensy.bolivia.mlops.DistillationProvenance.CONSENTED_USER_ANONYMIZED.name) and
+              (NubefinDistillationOutboxTable.ownerHmac eq ownerHmacVal)
+        }
+      } else {
+        NubefinDistillationOutboxTable.deleteWhere {
+          NubefinDistillationOutboxTable.provenance eq
+              com.zensy.bolivia.mlops.DistillationProvenance.CONSENTED_USER_ANONYMIZED.name
+        }
       }
     }
   }
@@ -897,6 +910,7 @@ class BoliviaExposedSqlRepository(
         PasanakuCalendarNotebookTable.creatorUserId eq userIdVal
       }
       MerchantAnalyticalTagTable.deleteWhere { MerchantAnalyticalTagTable.userId eq userIdVal }
+      GranularBoliviaConsentTable.deleteWhere { GranularBoliviaConsentTable.userId eq userIdVal }
       HardwareSigningKeyTable.deleteWhere { HardwareSigningKeyTable.userId eq userIdVal }
     }
   }

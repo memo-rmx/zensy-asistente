@@ -1,5 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import type { OperationalAuthMeUi } from "./OperationalAuthBillingLegalModal";
 import { decodeQrFromImageFile } from "./qrImageDecoder";
+
+const LazyOperationalHubModal = React.lazy(() => import("./OperationalAuthBillingLegalModal"));
 import {
   createInitialSyntheticSnapshot,
   recomputeBudgetSnapshot,
@@ -165,6 +168,19 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
   const [isFoldableUnfolded, setIsFoldableUnfolded] = useState<boolean>(() =>
     typeof window !== "undefined" ? window.innerWidth >= 740 : false
   );
+  const [isDesktopWeb, setIsDesktopWeb] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 1024 : false
+  );
+  const [operationalHubSection, setOperationalHubSection] = useState<
+    "auth" | "plans" | "legal" | null
+  >(null);
+  const [authMe, setAuthMe] = useState<OperationalAuthMeUi>({
+    authenticated: false,
+    user: null,
+    subscription: null,
+    activeSessions: [],
+    legalDocuments: []
+  });
   const [offlineQueuedCount, setOfflineQueuedCount] = useState<number>(0);
   const roSignerRef = useRef<Awaited<ReturnType<typeof createReadOnlyMicroProxyP256Signer>> | null>(
     null
@@ -248,7 +264,7 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
   }
 
   async function refreshLiveBackendState(): Promise<void> {
-    const [data, fw] = await Promise.all([
+    const [data, fw, me] = await Promise.all([
       apiCallJson("/api/bolivia/v1/state", "GET"),
       apiCallJson<{
         externalFastGatewayConfigured?: boolean;
@@ -257,9 +273,11 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
         microProxyEnabled?: boolean;
         microProxyUpstreamMode?: string;
         enrolledDeviceKeyIds?: string[];
-      }>("/api/bolivia/v1/flywheel-status", "GET")
+      }>("/api/bolivia/v1/flywheel-status", "GET"),
+      apiCallJson<OperationalAuthMeUi>("/api/bolivia/v1/auth/me", "GET")
     ]);
     if (data) applyServerSnapshot(data);
+    if (me) setAuthMe(me);
     if (fw) {
       setFlywheelLiveStatus((prev) => ({
         externalFastGatewayConfigured:
@@ -319,6 +337,15 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
             enrolledDeviceKeyIds: fw.enrolledDeviceKeyIds ?? prev.enrolledDeviceKeyIds
           }));
         }
+        return fetch(`${apiBaseUrl}/api/bolivia/v1/auth/me`, {
+          headers,
+          credentials: "same-origin"
+        }).then((mr) => (mr.ok ? mr.json() : null));
+      })
+      .then((me) => {
+        if (!cancelled && me) {
+          setAuthMe(me as OperationalAuthMeUi);
+        }
       })
       .catch(() => {
         // Stay seamlessly on local deterministic engine if backend is offline
@@ -330,7 +357,10 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const onResize = () => setIsFoldableUnfolded(window.innerWidth >= 740);
+    const onResize = () => {
+      setIsFoldableUnfolded(window.innerWidth >= 740);
+      setIsDesktopWeb(window.innerWidth >= 1024);
+    };
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
@@ -1863,10 +1893,10 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
         color: colors.text,
         fontFamily: "Inter, system-ui, -apple-system, sans-serif",
         fontVariantNumeric: "tabular-nums lining-nums",
-        padding: "12px"
+        padding: isFoldableUnfolded ? "16px 20px" : "12px 12px 82px 12px"
       }}
     >
-      {/* Top Governance & Dual-Shell Bar */}
+      {/* Operational Web Header (Desktop + Mobile Bolivia + Non-Custodial Notice) */}
       <header
         style={{
           backgroundColor: colors.panel,
@@ -1882,8 +1912,11 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
         }}
       >
         <div>
-          <div style={{ fontSize: "12px", fontWeight: 700, color: colors.muted }}>
-            ZENSY BOLIVIA LAB · ESCUDO ANTI-QUISHING ASFI &amp; BÓVEDA QR
+          <div
+            data-testid="bolivia-independent-lab-notice"
+            style={{ fontSize: "11px", fontWeight: 800, color: colors.muted }}
+          >
+            LABORATORIO INDEPENDIENTE · Bs 0,00 EN CUSTODIA (NO-EIF LEY 393) · APOYO ORIENTATIVO SIAT
           </div>
           <h1
             data-testid="bolivia-product-title"
@@ -1892,10 +1925,13 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
             {snapshot.productTitle}
           </h1>
           <div style={{ fontSize: "13px", color: colors.muted }}>
-            Shell activo: <strong>{shellMode}</strong> · Riel: <code>Tesabiz/CIDRE read-qr</code> ·
-            Firma: <code>ECDSA P-256 Dynamic Linking</code>
+            Escudo Anti-Quishing <code>read-qr</code> · Firma en dispositivo{" "}
+            <code>ECDSA P-256</code> · Organizador <code>Form. 110 v4</code>
             {offlineQueuedCount > 0 && (
-              <span> · Cola Offline: <strong>{offlineQueuedCount}</strong></span>
+              <span>
+                {" "}
+                · Cola sin señal: <strong>{offlineQueuedCount}</strong>
+              </span>
             )}
           </div>
           <div
@@ -1909,6 +1945,7 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
               aria-pressed={activeTab !== "gremial"}
               onClick={() => setActiveTab("vault")}
               style={{
+                minHeight: "38px",
                 padding: "6px 14px",
                 borderRadius: "999px",
                 border: `1px solid ${colors.border}`,
@@ -1927,6 +1964,7 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
               aria-pressed={activeTab === "gremial"}
               onClick={() => setActiveTab("gremial")}
               style={{
+                minHeight: "38px",
                 padding: "6px 14px",
                 borderRadius: "999px",
                 border: `1px solid ${colors.border}`,
@@ -1943,57 +1981,68 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
         </div>
 
         <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
-          <label style={{ fontSize: "13px", fontWeight: 600 }}>
-            Shell:{" "}
-            <select
-              aria-label="Seleccionar Host Shell"
-              data-testid="bolivia-shell-selector"
-              value={shellMode}
-              onChange={(e) => setShellMode(e.target.value as HostShellMode)}
-              style={{
-                padding: "6px 8px",
-                borderRadius: "8px",
-                border: `1px solid ${colors.border}`,
-                backgroundColor: colors.solidMoneyBg,
-                color: colors.text
-              }}
-            >
-              <option value="sandbox">Sandbox Autónomo</option>
-              <option value="zensy_app_v1">Zensy App 1.x (Capacitor 7.4)</option>
-              <option value="zensy_app_v2">Zensy App 2.0 (Solvik Glass)</option>
-            </select>
-          </label>
+          <button
+            type="button"
+            data-testid="bolivia-open-auth-btn"
+            onClick={() => setOperationalHubSection("auth")}
+            style={{
+              minHeight: "44px",
+              padding: "8px 14px",
+              borderRadius: "10px",
+              border: "none",
+              backgroundColor: colors.accent,
+              color: colors.accentText,
+              fontWeight: 800,
+              cursor: "pointer"
+            }}
+          >
+            {authMe.authenticated && authMe.user && !authMe.user.isGuestDemo
+              ? `✓ ${authMe.user.displayName} (${authMe.subscription?.turnsRemaining ?? snapshot.remainingAiTurns} turnos)`
+              : "Continuar con Zensy / Ingresar"}
+          </button>
 
-          <label style={{ fontSize: "13px", fontWeight: 600 }}>
-            Estado UI:{" "}
-            <select
-              aria-label="Estado del widget"
-              data-testid="bolivia-widget-state-selector"
-              value={widgetState}
-              onChange={(e) => setWidgetState(e.target.value as WidgetDataState)}
-              style={{
-                padding: "6px 8px",
-                borderRadius: "8px",
-                border: `1px solid ${colors.border}`,
-                backgroundColor: colors.solidMoneyBg,
-                color: colors.text
-              }}
-            >
-              <option value="populated">Populated</option>
-              <option value="loading">Loading (Skeleton)</option>
-              <option value="empty">Empty</option>
-              <option value="insufficient_data">Insufficient Data</option>
-              <option value="stale">Stale (&gt;60m)</option>
-              <option value="partial">Partial</option>
-              <option value="error">Error Aislado</option>
-            </select>
-          </label>
+          <button
+            type="button"
+            data-testid="bolivia-open-plans-btn"
+            onClick={() => setOperationalHubSection("plans")}
+            style={{
+              minHeight: "44px",
+              padding: "8px 12px",
+              borderRadius: "10px",
+              border: `1px solid ${colors.border}`,
+              backgroundColor: colors.solidMoneyBg,
+              color: colors.text,
+              fontWeight: 800,
+              cursor: "pointer"
+            }}
+          >
+            Planes Bs 9,90 · +Turnos
+          </button>
+
+          <button
+            type="button"
+            data-testid="bolivia-open-legal-btn"
+            onClick={() => setOperationalHubSection("legal")}
+            style={{
+              minHeight: "44px",
+              padding: "8px 12px",
+              borderRadius: "10px",
+              border: `1px solid ${colors.border}`,
+              backgroundColor: colors.solidMoneyBg,
+              color: colors.text,
+              fontWeight: 700,
+              cursor: "pointer"
+            }}
+          >
+            Privacidad y Legal
+          </button>
 
           <button
             type="button"
             data-testid="bolivia-toggle-ai-mode"
             onClick={() => setAiEnabled((v) => !v)}
             style={{
+              minHeight: "44px",
               padding: "8px 12px",
               borderRadius: "10px",
               border: `1px solid ${colors.border}`,
@@ -2017,6 +2066,7 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
               }
             }}
             style={{
+              minHeight: "44px",
               padding: "8px 12px",
               borderRadius: "10px",
               border: `1px solid ${colors.border}`,
@@ -2035,6 +2085,7 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
             aria-pressed={sunlightContrast}
             onClick={() => setSunlightContrast((v) => !v)}
             style={{
+              minHeight: "44px",
               padding: "8px 12px",
               borderRadius: "10px",
               border: `${sunlightContrast ? 2 : 1}px solid ${colors.border}`,
@@ -2052,6 +2103,7 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
             data-testid="bolivia-theme-toggle"
             onClick={() => setDarkTheme((v) => !v)}
             style={{
+              minHeight: "44px",
               padding: "8px 12px",
               borderRadius: "10px",
               border: `1px solid ${colors.border}`,
@@ -2064,22 +2116,96 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
             {darkTheme ? "Modo Claro" : "Modo Oscuro"}
           </button>
 
-          <button
-            type="button"
-            data-testid="bolivia-reset-all-btn"
-            onClick={() => handleReset("all")}
-            style={{
-              padding: "8px 12px",
-              borderRadius: "10px",
-              border: "none",
-              backgroundColor: colors.accent,
-              color: colors.accentText,
-              fontWeight: 700,
-              cursor: "pointer"
-            }}
-          >
-            Reset Demo
-          </button>
+          <details data-testid="bolivia-advanced-tools-drawer" style={{ fontSize: "12px" }}>
+            <summary
+              style={{
+                cursor: "pointer",
+                padding: "8px 10px",
+                borderRadius: "10px",
+                border: `1px solid ${colors.border}`,
+                backgroundColor: colors.solidMoneyBg,
+                fontWeight: 700
+              }}
+            >
+               Diagnóstico
+            </summary>
+            <div
+              style={{
+                marginTop: "6px",
+                padding: "8px",
+                borderRadius: "10px",
+                border: `1px solid ${colors.border}`,
+                backgroundColor: colors.panel,
+                display: "flex",
+                flexWrap: "wrap",
+                gap: "8px",
+                alignItems: "center"
+              }}
+            >
+              <label style={{ fontSize: "12px", fontWeight: 600 }}>
+                Shell:{" "}
+                <select
+                  aria-label="Seleccionar Host Shell"
+                  data-testid="bolivia-shell-selector"
+                  value={shellMode}
+                  onChange={(e) => setShellMode(e.target.value as HostShellMode)}
+                  style={{
+                    padding: "4px 6px",
+                    borderRadius: "6px",
+                    border: `1px solid ${colors.border}`,
+                    backgroundColor: colors.solidMoneyBg,
+                    color: colors.text
+                  }}
+                >
+                  <option value="sandbox">Web Operacional</option>
+                  <option value="zensy_app_v1">Zensy App 1.x</option>
+                  <option value="zensy_app_v2">Zensy App 2.0</option>
+                </select>
+              </label>
+
+              <label style={{ fontSize: "12px", fontWeight: 600 }}>
+                Estado UI:{" "}
+                <select
+                  aria-label="Estado del widget"
+                  data-testid="bolivia-widget-state-selector"
+                  value={widgetState}
+                  onChange={(e) => setWidgetState(e.target.value as WidgetDataState)}
+                  style={{
+                    padding: "4px 6px",
+                    borderRadius: "6px",
+                    border: `1px solid ${colors.border}`,
+                    backgroundColor: colors.solidMoneyBg,
+                    color: colors.text
+                  }}
+                >
+                  <option value="populated">Populated</option>
+                  <option value="loading">Loading (Skeleton)</option>
+                  <option value="empty">Empty</option>
+                  <option value="insufficient_data">Insufficient Data</option>
+                  <option value="stale">Stale (&gt;60m)</option>
+                  <option value="partial">Partial</option>
+                  <option value="error">Error Aislado</option>
+                </select>
+              </label>
+
+              <button
+                type="button"
+                data-testid="bolivia-reset-all-btn"
+                onClick={() => handleReset("all")}
+                style={{
+                  padding: "6px 10px",
+                  borderRadius: "8px",
+                  border: "none",
+                  backgroundColor: colors.accent,
+                  color: colors.accentText,
+                  fontWeight: 700,
+                  cursor: "pointer"
+                }}
+              >
+                Restablecer Datos Prueba
+              </button>
+            </div>
+          </details>
         </div>
       </header>
 
@@ -2240,56 +2366,114 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
         </div>
       </section>
 
-      {/* Primary Navigation Tabs */}
-      <nav
-        aria-label="Módulos Zensy Bolivia"
-        style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginBottom: "16px" }}
-      >
-        {(
-          [
-            ["vault", "1. Compartir QR & Bóveda Anti-Quishing"],
-            ["siat", `2. Facturas SIAT & F-110 v4 (${snapshot.daysUntilF110Deadline}d al venc.)`],
-            ["groups", "3. Expensas, Colegios (0 PII) & Pasanaku"],
-            ["gremial", "4. Vista Gremial vs. Hogar (1 Ledger)"],
-            ["comparator", "5. Comparador Transparente & TEA"],
-            ["cart", "6. Carrito Farmacorp (0 RX · 1 Huella)"],
-            ["assistant", `7. Copiloto & WhatsApp Meta 2026 (${snapshot.remainingAiTurns}/${snapshot.maxAiTurns})`],
-            ["mlops", "8. Fábrica Gemma 4 & Eval (320/130)"]
-          ] as const
-        ).map(([tabKey, label]) => (
-          <button
-            key={tabKey}
-            type="button"
-            data-testid={`bolivia-tab-${tabKey}`}
-            aria-pressed={activeTab === tabKey}
-            onClick={() => setActiveTab(tabKey)}
-            style={{
-              padding: "10px 16px",
-              borderRadius: "12px",
-              border: `1px solid ${colors.border}`,
-              backgroundColor: activeTab === tabKey ? colors.accent : colors.panel,
-              color: activeTab === tabKey ? colors.accentText : colors.text,
-              fontWeight: 700,
-              cursor: "pointer"
-            }}
-          >
-            {label}
-          </button>
-        ))}
-      </nav>
+      {/* Adaptive Desktop Left Rail (>=1024px) vs Foldable/Mobile Pill Navigation */}
+      {!isDesktopWeb && (
+        <nav
+          aria-label="Módulos Zensy Bolivia"
+          style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginBottom: "16px" }}
+        >
+          {(
+            [
+              ["vault", "Bóveda QR & Anti-Quishing"],
+              ["siat", `Facturas SIAT & F-110 (${snapshot.daysUntilF110Deadline}d)`],
+              ["groups", "Expensas, Colegios & Pasanaku"],
+              ["gremial", "Mi Negocio vs. Hogar"],
+              ["comparator", "Comparador Tarifas & TEA"],
+              ["cart", "Pedidos Farmacia QR"],
+              ["assistant", `Copiloto & WhatsApp (${snapshot.remainingAiTurns}/${snapshot.maxAiTurns})`],
+              ["mlops", "Privacidad IA & Auditoría"]
+            ] as const
+          ).map(([tabKey, label]) => (
+            <button
+              key={tabKey}
+              type="button"
+              data-testid={`bolivia-tab-${tabKey}`}
+              aria-pressed={activeTab === tabKey}
+              onClick={() => setActiveTab(tabKey)}
+              style={{
+                minHeight: "44px",
+                padding: "8px 14px",
+                borderRadius: "12px",
+                border: `1px solid ${colors.border}`,
+                backgroundColor: activeTab === tabKey ? colors.accent : colors.panel,
+                color: activeTab === tabKey ? colors.accentText : colors.text,
+                fontWeight: 700,
+                cursor: "pointer"
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+      )}
 
       <div
         data-testid="bolivia-adaptive-foldable-grid"
         style={{
           display: "grid",
-          gridTemplateColumns:
-            isFoldableUnfolded && aiEnabled
+          gridTemplateColumns: isDesktopWeb
+            ? aiEnabled
+              ? "220px minmax(0, 1.45fr) minmax(280px, 0.9fr)"
+              : "220px minmax(0, 1fr)"
+            : isFoldableUnfolded && aiEnabled
               ? "minmax(0, 1.35fr) minmax(280px, 0.95fr)"
               : "minmax(0, 1fr)",
           gap: "16px",
           alignItems: "start"
         }}
       >
+        {isDesktopWeb && (
+          <nav
+            aria-label="Módulos Zensy Bolivia"
+            data-testid="bolivia-desktop-sidebar-nav"
+            style={{
+              backgroundColor: colors.panel,
+              border: `1px solid ${colors.border}`,
+              borderRadius: "16px",
+              padding: "12px",
+              display: "grid",
+              gap: "6px"
+            }}
+          >
+            <div style={{ fontSize: "11px", fontWeight: 800, color: colors.muted, padding: "2px 6px" }}>
+              ESPACIOS DE TRABAJO
+            </div>
+            {(
+              [
+                ["vault", "Bóveda QR & Anti-Quishing"],
+                ["siat", `Form. 110 SIAT (${snapshot.daysUntilF110Deadline}d)`],
+                ["gremial", "Mi Negocio vs. Hogar"],
+                ["groups", "Expensas, Colegios & Junta"],
+                ["cart", "Pedidos Farmacia QR"],
+                ["comparator", "Comparador Tarifas & TEA"],
+                ["assistant", `Copiloto & WhatsApp (${snapshot.remainingAiTurns})`],
+                ["mlops", "Privacidad IA & Auditoría"]
+              ] as const
+            ).map(([tabKey, label]) => (
+              <button
+                key={tabKey}
+                type="button"
+                data-testid={`bolivia-tab-${tabKey}`}
+                aria-pressed={activeTab === tabKey}
+                onClick={() => setActiveTab(tabKey)}
+                style={{
+                  minHeight: "44px",
+                  textAlign: "left",
+                  padding: "8px 12px",
+                  borderRadius: "10px",
+                  border: `1px solid ${colors.border}`,
+                  backgroundColor: activeTab === tabKey ? colors.accent : colors.solidMoneyBg,
+                  color: activeTab === tabKey ? colors.accentText : colors.text,
+                  fontWeight: 700,
+                  fontSize: "13px",
+                  cursor: "pointer"
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
+        )}
       <div>
       {/* TAB 1: SHARE-QR & 6-STATE VAULT */}
       {activeTab === "vault" && (
@@ -4914,6 +5098,161 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
         >
           Última prueba criptográfica P-256 emitida: <code>{lastSignatureProof}</code>
         </footer>
+      )}
+
+      {/* MOBILE WEB THUMB BAR (<740px · >=48px touch targets · 0 overflow at 320px/200%) */}
+      {!isFoldableUnfolded && (
+        <nav
+          aria-label="Acceso rápido móvil"
+          data-testid="bolivia-mobile-bottom-nav"
+          style={{
+            position: "fixed",
+            left: 0,
+            right: 0,
+            bottom: 0,
+            maxWidth: "100vw",
+            boxSizing: "border-box",
+            backgroundColor: colors.panel,
+            borderTop: `2px solid ${colors.border}`,
+            padding: "6px 8px",
+            display: "grid",
+            gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+            gap: "6px",
+            zIndex: 40
+          }}
+        >
+          <button
+            type="button"
+            data-testid="bolivia-mobnav-vault"
+            onClick={() => setActiveTab("vault")}
+            style={{
+              minHeight: "48px",
+              padding: "4px",
+              borderRadius: "10px",
+              border: `1px solid ${colors.border}`,
+              backgroundColor: activeTab === "vault" ? colors.accent : colors.solidMoneyBg,
+              color: activeTab === "vault" ? colors.accentText : colors.text,
+              fontSize: "11px",
+              fontWeight: 800,
+              cursor: "pointer"
+            }}
+          >
+            Bóveda QR
+          </button>
+          <button
+            type="button"
+            data-testid="bolivia-mobnav-siat"
+            onClick={() => setActiveTab("siat")}
+            style={{
+              minHeight: "48px",
+              padding: "4px",
+              borderRadius: "10px",
+              border: `1px solid ${colors.border}`,
+              backgroundColor: activeTab === "siat" ? colors.accent : colors.solidMoneyBg,
+              color: activeTab === "siat" ? colors.accentText : colors.text,
+              fontSize: "11px",
+              fontWeight: 800,
+              cursor: "pointer"
+            }}
+          >
+            Form. 110
+          </button>
+          <button
+            type="button"
+            data-testid="bolivia-mobnav-gremial"
+            onClick={() => setActiveTab("gremial")}
+            style={{
+              minHeight: "48px",
+              padding: "4px",
+              borderRadius: "10px",
+              border: `1px solid ${colors.border}`,
+              backgroundColor: activeTab === "gremial" ? colors.accent : colors.solidMoneyBg,
+              color: activeTab === "gremial" ? colors.accentText : colors.text,
+              fontSize: "11px",
+              fontWeight: 800,
+              cursor: "pointer"
+            }}
+          >
+            Mi Negocio
+          </button>
+          <button
+            type="button"
+            data-testid="bolivia-mobnav-account"
+            onClick={() => setOperationalHubSection("auth")}
+            style={{
+              minHeight: "48px",
+              padding: "4px",
+              borderRadius: "10px",
+              border: `1px solid ${colors.border}`,
+              backgroundColor: authMe.authenticated ? colors.okBg : colors.solidMoneyBg,
+              color: authMe.authenticated ? colors.okText : colors.text,
+              fontSize: "11px",
+              fontWeight: 800,
+              cursor: "pointer"
+            }}
+          >
+            {authMe.authenticated ? "Mi Cuenta" : "Con Zensy"}
+          </button>
+        </nav>
+      )}
+
+      {/* LAZY-LOADED OPERATIONAL AUTH ("CONTINUAR CON ZENSY"), PLANS IN BS & LEGAL CENTER */}
+      {operationalHubSection !== null && (
+        <Suspense
+          fallback={
+            <div
+              role="status"
+              style={{
+                position: "fixed",
+                inset: 0,
+                backgroundColor: "rgba(9, 13, 22, 0.72)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                color: "#FFFFFF",
+                fontWeight: 800,
+                zIndex: 60
+              }}
+            >
+              Cargando Centro de Cuenta y Privacidad...
+            </div>
+          }
+        >
+          <LazyOperationalHubModal
+            initialSection={operationalHubSection}
+            authMe={authMe}
+            apiBaseUrl={apiBaseUrl}
+            sandboxBearerToken={sandboxBearerToken}
+            colors={colors}
+            onClose={() => setOperationalHubSection(null)}
+            onAuthMeUpdated={(next, msg) => {
+              setAuthMe(next);
+              if (next.subscription) {
+                setSnapshot((prev) => ({
+                  ...prev,
+                  remainingAiTurns: next.subscription!.turnsRemaining,
+                  maxAiTurns: next.subscription!.totalEffectiveTurns
+                }));
+              }
+              if (msg) setStatusBanner(msg);
+              void refreshLiveBackendState();
+            }}
+            onAccountDeleted={() => {
+              setAuthMe({
+                authenticated: false,
+                user: null,
+                subscription: null,
+                activeSessions: [],
+                legalDocuments: []
+              });
+              setOperationalHubSection(null);
+              setSnapshot(createInitialSyntheticSnapshot());
+              setStatusBanner(
+                "Sesión cerrada o cuenta eliminada definitivamente. Estás en Modo Invitado sin registro."
+              );
+            }}
+          />
+        </Suspense>
       )}
     </div>
   );

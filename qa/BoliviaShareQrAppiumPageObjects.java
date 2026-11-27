@@ -8,6 +8,19 @@ public final class BoliviaShareQrAppiumPageObjects {
 
   public static final String WORKSPACE_ROOT = "bolivia-workspace-root";
   public static final String PRODUCT_TITLE = "bolivia-product-title";
+  public static final String INDEPENDENT_LAB_NOTICE = "bolivia-independent-lab-notice";
+  public static final String OPEN_AUTH_BTN = "bolivia-open-auth-btn";
+  public static final String OPEN_PLANS_BTN = "bolivia-open-plans-btn";
+  public static final String OPEN_LEGAL_BTN = "bolivia-open-legal-btn";
+  public static final String OPERATIONAL_HUB_MODAL = "bolivia-operational-hub-modal";
+  public static final String LOGIN_ZENSY_BTN = "bolivia-login-zensy-btn";
+  public static final String SELECT_PLAN_PERSONAL_BTN = "bolivia-select-plan-PERSONAL_F110";
+  public static final String PREPAID_5BS_BTN = "bolivia-prepaid-5bs-btn";
+  public static final String OPTIN_TRAINING_TOGGLE = "bolivia-optin-training-toggle";
+  public static final String CONTRIBUTE_SUBMIT_BTN = "bolivia-contribute-submit-btn";
+  public static final String ARCO_EXPORT_BTN = "bolivia-arco-export-btn";
+  public static final String DESKTOP_SIDEBAR_NAV = "bolivia-desktop-sidebar-nav";
+  public static final String MOBILE_BOTTOM_NAV = "bolivia-mobile-bottom-nav";
   public static final String SPACE_HOME_BTN = "bolivia-space-home-btn";
   public static final String SPACE_BUSINESS_BTN = "bolivia-space-business-btn";
   public static final String INLINE_AI_COPILOT_CARD = "bolivia-inline-ai-copilot-card";

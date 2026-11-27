@@ -169,6 +169,7 @@ class BoliviaAiWorkspaceService(
         BoliviaOperatingEnvironment.SANDBOX_SYNTHETIC,
     private val serverRegulatorySignoffs: RegulatoryComplianceSignoffs =
         RegulatoryComplianceSignoffs(ds5519AgeticCopySeparationVerified = true),
+    allowSandboxOtpPreviewOverride: Boolean? = null,
 ) {
 
   companion object {
@@ -271,12 +272,26 @@ class BoliviaAiWorkspaceService(
       ConcurrentHashMap<
           String, java.util.concurrent.CopyOnWriteArrayList<DiasporaBillSettlementReceipt>>()
   val sqlRepo: BoliviaExposedSqlRepository
+  val operationalEngine: OperationalAuthBillingAndLegalEngine
 
   init {
     val dbUser = System.getenv("BOLIVIA_DB_USER") ?: "sa"
     val dbPass = System.getenv("BOLIVIA_DB_PASS") ?: ""
     runLiquibaseMigrations(jdbcUrl, dbUser, dbPass)
     sqlRepo = BoliviaExposedSqlRepository(jdbcUrl, dbUser, dbPass)
+    operationalEngine =
+        if (allowSandboxOtpPreviewOverride != null) {
+          OperationalAuthBillingAndLegalEngine(
+              db = sqlRepo.db,
+              evalFactory = mlopsFactory,
+              allowSandboxOtpPreview = allowSandboxOtpPreviewOverride,
+          )
+        } else {
+          OperationalAuthBillingAndLegalEngine(
+              db = sqlRepo.db,
+              evalFactory = mlopsFactory,
+          )
+        }
     if (qrRail is SyntheticTesabizQrRailAdapter) {
       qrRail.putCustomQrFixture(
           NonProdReadOnlyQrMicroProxyServer.LIVE_ZFOLD7_FARMACORP_FIXTURE,
@@ -308,7 +323,7 @@ class BoliviaAiWorkspaceService(
       if (jdbcUrl.startsWith("jdbc:h2:", ignoreCase = true)) {
         conn
             .prepareStatement(
-                "SELECT 1 FROM information_schema.tables WHERE LOWER(table_name) = 'qr_vault_item'")
+                "SELECT 1 FROM information_schema.tables WHERE LOWER(table_name) = 'operational_user_account'")
             .use { ps -> ps.executeQuery().use { rs -> if (rs.next()) return } }
       }
       val database =
@@ -1090,6 +1105,10 @@ class BoliviaAiWorkspaceService(
       val list = siatByUser.getValue(userId.value)
       val existing = list.firstOrNull { it.cuf == parsed.cuf }
       if (existing != null) return existing
+      if (isOperationalAccount(userId)) {
+        val cap = operationalEngine.getSiatMonthlyCap(userId)
+        require(list.size < cap) { "SIAT_MONTHLY_PLAN_CAP_EXCEEDED" }
+      }
       list.add(0, parsed)
       sqlRepo.upsertSiatInvoice(parsed)
       if (!linkedTxId.isNullOrBlank() && parsed.totalMinor > 0L) {
@@ -1143,6 +1162,10 @@ class BoliviaAiWorkspaceService(
           return upgraded
         }
         return prev
+      }
+      if (isOperationalAccount(userId)) {
+        val cap = operationalEngine.getSiatMonthlyCap(userId)
+        require(list.size < cap) { "SIAT_MONTHLY_PLAN_CAP_EXCEEDED" }
       }
       list.add(0, parsed)
       sqlRepo.upsertSiatInvoice(parsed)
@@ -1485,16 +1508,111 @@ class BoliviaAiWorkspaceService(
       )
   val triRouter: SovereignLlmRouterPort = customTriRouter ?: flywheelRouter
 
+  private fun isOperationalAccount(userId: UserId): Boolean = userId.value.startsWith("usr_")
+
   fun updateTrainingConsent(userId: UserId, granted: Boolean) {
     ensurePersona(userId)
+    val ownerHmac = operationalEngine.computeOwnerOutboxHmac(userId)
     trainingConsentByUser[userId.value] = granted
     sqlRepo.upsertGranularConsent(userId.value, "ai_anonymous_bolivia_training", granted)
+    operationalEngine.updateLegalConsent(userId, "AI_TRAINING_OPT_IN_BO", granted)
     if (!granted) {
       flywheelRouter.purgeUserTraces(userId)
       nubefinOutboxByUser[userId.value]?.removeIf {
         it.provenance == DistillationProvenance.CONSENTED_USER_ANONYMIZED
       }
-      sqlRepo.purgeConsentedTracesFromOutbox()
+      sqlRepo.purgeConsentedTracesFromOutbox(ownerHmac)
+    }
+  }
+
+  fun updateOperationalLegalConsent(
+      userId: UserId,
+      docCode: String,
+      accepted: Boolean,
+  ): List<LegalDocumentSummaryDto> {
+    require(isOperationalAccount(userId)) { "CONSENT_REQUIRES_OPERATIONAL_ACCOUNT" }
+    ensurePersona(userId)
+    val doc =
+        operationalEngine.canonicalLegalCatalog.firstOrNull { it.docCode == docCode }
+            ?: throw IllegalArgumentException("UNKNOWN_LEGAL_DOC_CODE")
+    if (doc.mandatoryForAccount && !accepted) {
+      throw IllegalArgumentException("MANDATORY_LEGAL_DOC_REQUIRES_ACCOUNT_DELETION")
+    }
+    if (docCode == "AI_TRAINING_OPT_IN_BO") {
+      updateTrainingConsent(userId, accepted)
+      return operationalEngine.getAuthMeOverview(userId, null).legalDocuments
+    }
+    return operationalEngine.updateLegalConsent(userId, docCode, accepted)
+  }
+
+  fun contributeCleanDataForQuota(
+      userId: UserId,
+      kind: DataContributionKind,
+      rawSampleEsBo: String,
+  ): DataContributionOutcomeDto {
+    require(isOperationalAccount(userId)) { "DATA_CONTRIBUTION_REQUIRES_OPERATIONAL_ACCOUNT" }
+    ensurePersona(userId)
+    val ownerHmac = operationalEngine.computeOwnerOutboxHmac(userId)
+    return operationalEngine.contributeTrainingSignalForBonus(userId, kind, rawSampleEsBo) { trace
+      ->
+      nubefinOutboxByUser
+          .computeIfAbsent(userId.value) { java.util.concurrent.CopyOnWriteArrayList() }
+          .add(trace)
+      sqlRepo.insertNubefinOutboxTrace(trace, ownerHmac)
+    }
+  }
+
+  fun exportArcoDataBundle(userId: UserId, currentRawCookie: String?): ArcoDataExportBundleDto {
+    require(isOperationalAccount(userId)) { "ARCO_EXPORT_REQUIRES_OPERATIONAL_ACCOUNT" }
+    ensurePersona(userId)
+    val me = operationalEngine.getAuthMeOverview(userId, currentRawCookie)
+    val snap = snapshot(userId)
+    return ArcoDataExportBundleDto(
+        exportedAtIso = java.time.Instant.now().toString(),
+        profile = requireNotNull(me.user),
+        subscription = requireNotNull(me.subscription),
+        activeSessions = me.activeSessions,
+        legalAcceptances = me.legalDocuments,
+        vaultItemCount = snap.vaultItems.size,
+        siatInvoiceCount = snap.siatInvoices.size,
+        vaultItemsSanitized =
+            snap.vaultItems.map { it.copy(encryptedRawQr = "[AES-256-GCM-ENVELOPE-REDACTED]") },
+        siatInvoices = snap.siatInvoices,
+    )
+  }
+
+  fun deleteAccountAndPurgeAllData(userId: UserId) {
+    require(isOperationalAccount(userId)) { "CANNOT_DELETE_GUEST_DEMO_PERSONA" }
+    synchronized(lockFor(userId)) {
+      val uid = userId.value
+      updateTrainingConsent(userId, false)
+      dynamicLinking.clearUserState(userId)
+      readOnlyMicroProxy.revokeAllDevicesForUser(userId)
+      challengeMetaById.entries.removeIf { it.value.userId == uid }
+      diasporaIdempotencyByKey.keys.removeIf { it.startsWith("$uid:") }
+      topUpIdempotencyByKey.keys.removeIf { it.startsWith("$uid:") }
+      vaultByUser.remove(uid)?.forEach { old ->
+        rawPayloadByVaultId.remove(old.id)
+        hintByVaultId.remove(old.id)
+        txCodeByVaultItem.remove(old.id)
+        expectedCartTotalByVaultId.remove(old.id)
+        cartMetaByVaultId.remove(old.id)
+      }
+      siatByUser.remove(uid)
+      siatLinksByUser.remove(uid)
+      collectionsByUser.remove(uid)
+      pasanakusByUser.remove(uid)
+      gremialByUser.remove(uid)
+      settledLedgerDebitsByUser.remove(uid)
+      knownRecipientsByUser.remove(uid)
+      walletBalanceByUser.remove(uid)
+      userCiByUser.remove(uid)
+      aiTurnsUsedByUser.remove(uid)
+      demoKeyPairs.remove(uid)
+      nubefinOutboxByUser.remove(uid)
+      diasporaReceiptsByUser.remove(uid)
+      sqlRepo.purgeUserState(uid)
+      operationalEngine.deleteOperationalAccountCompletely(userId)
     }
   }
 
@@ -1545,7 +1663,7 @@ class BoliviaAiWorkspaceService(
     nubefinOutboxByUser
         .computeIfAbsent(userId.value) { java.util.concurrent.CopyOnWriteArrayList() }
         .add(trace)
-    sqlRepo.insertNubefinOutboxTrace(trace)
+    sqlRepo.insertNubefinOutboxTrace(trace, operationalEngine.computeOwnerOutboxHmac(userId))
     return trace
   }
 
@@ -1927,7 +2045,14 @@ class BoliviaAiWorkspaceService(
   ): AssistantTurnOutcome {
     ensurePersona(userId)
     val trimmed = prompt.trim()
+    val isOpUser = isOperationalAccount(userId)
     val used = aiTurnsUsedByUser.getOrDefault(userId.value, 0)
+    val currentRemaining =
+        if (isOpUser) {
+          operationalEngine.getAuthMeOverview(userId, null).subscription?.turnsRemaining ?: 0
+        } else {
+          (MAX_DEMO_AI_TURNS - used).coerceAtLeast(0)
+        }
 
     if (trimmed.length > MAX_PROMPT_CHARS) {
       return AssistantTurnOutcome(
@@ -1936,7 +2061,7 @@ class BoliviaAiWorkspaceService(
           autonomyTier = "A0",
           aiModeActive = aiEnabled,
           deterministicFallbackUsed = true,
-          remainingSessionTurns = (MAX_DEMO_AI_TURNS - used).coerceAtLeast(0),
+          remainingSessionTurns = currentRemaining,
           blockedByGuardrail = true,
       )
     }
@@ -1948,7 +2073,7 @@ class BoliviaAiWorkspaceService(
           autonomyTier = "A0",
           aiModeActive = aiEnabled,
           deterministicFallbackUsed = true,
-          remainingSessionTurns = (MAX_DEMO_AI_TURNS - used).coerceAtLeast(0),
+          remainingSessionTurns = currentRemaining,
           blockedByGuardrail = true,
       )
     }
@@ -1985,33 +2110,51 @@ class BoliviaAiWorkspaceService(
           autonomyTier = routedOff.autonomyTier,
           aiModeActive = false,
           deterministicFallbackUsed = true,
-          remainingSessionTurns = (MAX_DEMO_AI_TURNS - used).coerceAtLeast(0),
+          remainingSessionTurns = currentRemaining,
           modelVersionTag = routedOff.modelVersionTag,
           executedToolName = routedOff.executedToolName,
       )
     }
 
-    if (used >= MAX_DEMO_AI_TURNS) {
-      return AssistantTurnOutcome(
-          replyMarkdown =
-              "Alcanzaste el límite de demostración (`$MAX_DEMO_AI_TURNS/$MAX_DEMO_AI_TURNS` turnos). Usa **Resets → Restablecer Cuota IA** o sigue operando tu Bóveda y pagos al `100%` en Modo Sin IA.",
-          autonomyTier = "A0",
-          aiModeActive = false,
-          deterministicFallbackUsed = true,
-          remainingSessionTurns = 0,
-          blockedByGuardrail = true,
-      )
-    }
+    val remainingAfterConsume: Int =
+        if (isOpUser) {
+          val (allowed, subAfter) = operationalEngine.consumeOneQuotaTurnIfAvailable(userId)
+          if (!allowed) {
+            return AssistantTurnOutcome(
+                replyMarkdown =
+                    "Alcanzaste los `${subAfter.totalEffectiveTurns}` turnos de tu **${subAfter.planTitleEs}**. Activa una **Recarga Suelta QR Bs 5 (+80 turnos)**, gana turnos gratis en **Aporta y Suma Turnos (0% PII)** o sigue operando al `100%` en Modo Sin IA.",
+                autonomyTier = "A0",
+                aiModeActive = false,
+                deterministicFallbackUsed = true,
+                remainingSessionTurns = 0,
+                blockedByGuardrail = true,
+            )
+          }
+          subAfter.turnsRemaining
+        } else {
+          if (used >= MAX_DEMO_AI_TURNS) {
+            return AssistantTurnOutcome(
+                replyMarkdown =
+                    "Alcanzaste el límite de demostración (`$MAX_DEMO_AI_TURNS/$MAX_DEMO_AI_TURNS` turnos). Usa **Resets → Restablecer Cuota IA** o sigue operando tu Bóveda y pagos al `100%` en Modo Sin IA.",
+                autonomyTier = "A0",
+                aiModeActive = false,
+                deterministicFallbackUsed = true,
+                remainingSessionTurns = 0,
+                blockedByGuardrail = true,
+            )
+          }
+          val nextUsed = used + 1
+          aiTurnsUsedByUser[userId.value] = nextUsed
+          MAX_DEMO_AI_TURNS - nextUsed
+        }
 
-    val nextUsed = used + 1
-    aiTurnsUsedByUser[userId.value] = nextUsed
     val routed = triRouter.routeScopedTurn(userId, trimmed, true, authMetrics, deterministicReply)
     return AssistantTurnOutcome(
         replyMarkdown = routed.replyMarkdown,
         autonomyTier = routed.autonomyTier,
         aiModeActive = true,
         deterministicFallbackUsed = routed.usedDeterministicFallback,
-        remainingSessionTurns = MAX_DEMO_AI_TURNS - nextUsed,
+        remainingSessionTurns = remainingAfterConsume,
         modelVersionTag = routed.modelVersionTag,
         executedToolName = routed.executedToolName,
     )
@@ -2057,6 +2200,7 @@ class BoliviaAiWorkspaceService(
   }
 
   fun resetDemo(userId: UserId, scope: String) {
+    require(!isOperationalAccount(userId)) { "DEMO_RESET_FORBIDDEN_FOR_OPERATIONAL_ACCOUNT" }
     when (scope.lowercase()) {
       "ai_quota" -> aiTurnsUsedByUser[userId.value] = 0
       else -> {
@@ -2098,6 +2242,13 @@ class BoliviaAiWorkspaceService(
       val gremialList = gremialByUser[uid].orEmpty().toList()
       val gremialSum = SingleLedgerGremialProjector.project(gremialList)
       val usedTurns = aiTurnsUsedByUser.getOrDefault(uid, 0)
+      val opSub =
+          if (isOperationalAccount(userId))
+              operationalEngine.getAuthMeOverview(userId, null).subscription
+          else null
+      val effectiveRemainingTurns =
+          opSub?.turnsRemaining ?: (MAX_DEMO_AI_TURNS - usedTurns).coerceAtLeast(0)
+      val effectiveMaxTurns = opSub?.totalEffectiveTurns ?: MAX_DEMO_AI_TURNS
       val demoKeyId = demoKeyPairs.getValue(uid).first
       val maskedMerchants =
           dynamicLinking.listMerchants().map { m ->
@@ -2114,8 +2265,8 @@ class BoliviaAiWorkspaceService(
           userId = uid,
           fastAuthFrozen = dynamicLinking.isFastAuthorizationsFrozen(userId),
           defaultDemoDeviceKeyId = demoKeyId,
-          remainingAiTurns = (MAX_DEMO_AI_TURNS - usedTurns).coerceAtLeast(0),
-          maxAiTurns = MAX_DEMO_AI_TURNS,
+          remainingAiTurns = effectiveRemainingTurns,
+          maxAiTurns = effectiveMaxTurns,
           budgetView =
               SingleCountBudgetViewDto(
                   postedExpensesMinor = bv.postedExpensesMinor,
@@ -2174,7 +2325,9 @@ class BoliviaAiWorkspaceService(
         importSiatDocument(userId, url, amountMinor, REFERENCE_DATE_ISO, null)
       }
     }
-    val hasConsent = trainingConsentByUser.getOrDefault(userId.value, false)
+    val hasConsent =
+        if (isOperationalAccount(userId)) operationalEngine.isAiTrainingOptInActive(userId)
+        else trainingConsentByUser.getOrDefault(userId.value, false)
     val trace =
         flywheelRouter.recordUserConfirmedA1GroundTruth(
             userId = userId,
@@ -2189,10 +2342,21 @@ class BoliviaAiWorkspaceService(
             confirmedAmountBsFormatted = formatBs(amountMinor),
         )
     if (hasConsent && trace != null) {
+      val ownerHmac = operationalEngine.computeOwnerOutboxHmac(userId)
       nubefinOutboxByUser
           .computeIfAbsent(userId.value) { java.util.concurrent.CopyOnWriteArrayList() }
           .add(trace)
-      sqlRepo.insertNubefinOutboxTrace(trace)
+      sqlRepo.insertNubefinOutboxTrace(trace, ownerHmac)
+      if (isOperationalAccount(userId)) {
+        operationalEngine.contributeTrainingSignalForBonus(
+            userId = userId,
+            kind = DataContributionKind.A1_CONFIRMED_MODISM,
+            rawSampleEsBo =
+                rawPrompt.ifBlank {
+                  "Borrador confirmado $cleanTitle por ${formatBs(amountMinor)}"
+                },
+        )
+      }
     }
     return snapshot(userId)
   }
