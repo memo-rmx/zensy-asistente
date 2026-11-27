@@ -229,6 +229,32 @@ data class RegulatoryGateHttpReq(
     val signoffs: RegulatoryComplianceSignoffs = RegulatoryComplianceSignoffs(),
 )
 
+@Serializable data class OmnibarParseHttpReq(val rawInputEsBo: String)
+
+@Serializable
+data class ConfirmA1DraftHttpReq(
+    val rawPrompt: String = "",
+    val kind: EditableA1DraftKind,
+    val titleEs: String,
+    val amountMinor: Long,
+    val nitOrRef: String = "",
+)
+
+@Serializable
+data class MicroProxyRegisterDeviceResp(
+    val registered: Boolean,
+    val deviceKeyId: String,
+)
+
+@Serializable
+data class MicroProxyReadQrHttpReq(
+    val deviceKeyId: String,
+    val rawQrPayload: String,
+    val timestampEpochSec: Long,
+    val nonce: String,
+    val deviceSignatureDerBase64: String,
+)
+
 class BoliviaAiHttpBridgeServer(
     private val service: BoliviaAiWorkspaceService = BoliviaAiWorkspaceService(),
     private val port: Int = 8091,
@@ -637,6 +663,51 @@ class BoliviaAiHttpBridgeServer(
       } else {
         handlePost(ex) { _, _ -> json.encodeToString(service.currentRegulatoryGateStatus()) }
       }
+    }
+    srv.createContext("/api/bolivia/v1/omnibar-parse") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<OmnibarParseHttpReq>(body)
+        json.encodeToString(service.parseOmnibarMultimodalDrafts(uid, req.rawInputEsBo))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/confirm-a1-draft") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<ConfirmA1DraftHttpReq>(body)
+        json.encodeToString(
+            service.confirmEditableA1Draft(
+                uid, req.rawPrompt, req.kind, req.titleEs, req.amountMinor, req.nitOrRef))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/microproxy/register-device") { ex ->
+      // Claude P1-5: device enrollment requires operator Bearer token (blocks anonymous visitors)
+      val authHdr = ex.requestHeaders.getFirst("Authorization")?.trim().orEmpty()
+      if (!authHdr.startsWith("Bearer ")) {
+        respondJson(ex, 403, """{"error":"OPERATOR_BEARER_REQUIRED_FOR_MICROPROXY_ENROLLMENT"}""")
+        return@createContext
+      }
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<RegisterKeyHttpReq>(body)
+        service.registerMicroProxyDeviceKey(uid, req.keyId, req.publicKeySpkiBase64)
+        json.encodeToString(
+            MicroProxyRegisterDeviceResp(registered = true, deviceKeyId = req.keyId))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/microproxy/read-qr-only") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<MicroProxyReadQrHttpReq>(body)
+        json.encodeToString(
+            service.resolveQrViaReadOnlyMicroProxy(
+                uid,
+                req.deviceKeyId,
+                req.rawQrPayload,
+                req.timestampEpochSec,
+                req.nonce,
+                req.deviceSignatureDerBase64,
+            ))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/flywheel-status") { ex ->
+      handleGet(ex) { uid -> json.encodeToString(service.getFlywheelStatus(uid)) }
     }
     srv.start()
     server = srv

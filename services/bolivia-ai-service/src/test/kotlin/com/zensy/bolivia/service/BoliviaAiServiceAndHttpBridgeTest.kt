@@ -1115,4 +1115,344 @@ class BoliviaAiServiceAndHttpBridgeTest {
     svc.sqlRepo.purgeUserState("nonexistent_test_user")
     svc.sqlRepo.close()
   }
+
+  @Test
+  fun `verifies DualEngineShadowFlywheelRouter RN-B27 graduation, Omnibar A1 composer, and zero-debit ReadOnlyQrDecryptMicroProxy`() {
+    val rail = SyntheticTesabizQrRailAdapter()
+    val userZ = UserId("persona_zfold7_bo")
+    val userOther = UserId("persona_other_bo")
+
+    // 1. Dual-Engine Shadow Flywheel (`Claude P1-2, P1-3, P1-4, P2-7` & `Codex P1-05, P1-06`
+    // remediated)
+    var shadowMispredict = true
+    var externalHallucinateMoney = false
+    var consentFlag = true
+    var externalCallCounter = 0
+    val flyRouter =
+        DualEngineShadowFlywheelRouter(
+            externalGateway = { _, tokenizedSysCtx, defaultTool, metrics ->
+              externalCallCounter += 1
+              // Verify raw user Bs amounts never leak into system context (`Claude P1-3`)
+              (tokenizedSysCtx.contains("1663.50")) shouldBe false
+              ExternalFastTurnResult(
+                  providerTag = "fast-external:gemini-3.8-flash(store=false)",
+                  selectedToolName = defaultTool.toolName,
+                  candidateReplyEs =
+                      if (externalHallucinateMoney) {
+                        "Saldo inventado Bs 999999.99"
+                      } else {
+                        "Verificado en caliente: disponible ${metrics["ats"] ?: "Bs 1663.50"}."
+                      },
+                  storeFalseEnforced = true,
+              )
+            },
+            realShadowPredictor = { prompt ->
+              if (shadowMispredict) "comparator_telco_plans"
+              else BoliviaAgentToolRegistry.selectToolForPrompt(prompt).toolName
+            },
+            userConsentLookup = { consentFlag },
+            graduationMinSamples = 3,
+        )
+
+    val authMetrics = mapOf("ats" to "Bs 1663.50", "zero" to "0")
+    // Consented disagreement -> mines CONSENTED_USER_ANONYMIZED trace (0% proprietary text!)
+    val turnDisagree =
+        flyRouter.routeScopedTurn(
+            userZ,
+            "¿Cuánto tengo disponible hoy mi CI 4829104?",
+            true,
+            authMetrics,
+            "Disponible Bs 1663.50",
+        )
+    turnDisagree.modelVersionTag shouldContain "gemini-3.8-flash(store=false)"
+    flyRouter.listMinedDisagreementTraces().size shouldBe 1
+    flyRouter.listMinedDisagreementTraces().first().zeroPiiVerified shouldBe true
+
+    // Fail-closed PII scrubber test (`Claude P1-2` / `Codex P1-05`): residual 3-digit token `123`
+    // MUST block calling external gateway!
+    val callsBeforePiiBlock = externalCallCounter
+    val failClosedTurn =
+        flyRouter.routeScopedTurn(
+            userZ, "casa 123 consulta", true, authMetrics, "Disponible Bs 1663.50")
+    failClosedTurn.usedDeterministicFallback shouldBe true
+    externalCallCounter shouldBe callsBeforePiiBlock
+
+    // Revoking consent purges in-memory flywheel traces (`Claude P1-4`)
+    consentFlag = false
+    flyRouter.purgeUserTraces(userZ)
+    flyRouter.listMinedDisagreementTraces().size shouldBe 0
+    flyRouter.recordUserConfirmedA1GroundTruth(
+        userZ,
+        false,
+        "85 Bs verduras",
+        "draft_voice_expense_note",
+        "HOME_EXPENSE",
+        "Bs 85.00") shouldBe null
+    consentFlag = true
+
+    // Hallucinated money from external API -> blocked by NumberCheck!
+    externalHallucinateMoney = true
+    val turnBlocked =
+        flyRouter.routeScopedTurn(
+            userZ, "¿Tengo quishing sospechoso?", true, authMetrics, "Alerta ASFI 0")
+    turnBlocked.usedDeterministicFallback shouldBe true
+    externalHallucinateMoney = false
+
+    // Graduate `siat_f110_monthly_summary` with 3 clean shadow agreements (100% >= 99%)
+    shadowMispredict = false
+    repeat(3) {
+      flyRouter.routeScopedTurn(
+          userZ, "Resumen factura 110 SIAT", true, authMetrics, "Disponible Bs 1663.50")
+    }
+    val turnGraduated =
+        flyRouter.routeScopedTurn(
+            userZ, "Resumen factura 110 SIAT", true, authMetrics, "Disponible Bs 1663.50")
+    turnGraduated.modelVersionTag shouldBe "sovereign:gemma-4-e4b-it-graduated"
+    (flyRouter.statusSnapshot().totalGraduatedSovereignTurns >= 1) shouldBe true
+
+    val noKeyGateway = HttpZeroRetentionDualGateway(geminiApiKey = "", openAiApiKey = "")
+    noKeyGateway.hasConfiguredExternalApi() shouldBe false
+    noKeyGateway.invokeFastZeroRetention(
+        "hola",
+        "{{metric:m_0}}",
+        BoliviaAgentToolRegistry.ALL_24_TOOLS.first(),
+        authMetrics,
+    ) shouldBe null
+
+    // 2. Omnibar Multimodal A1 Composer
+    OmnibarMultimodalDraftComposer.parseIntoEditableA1Cards("   ").accepted shouldBe false
+    OmnibarMultimodalDraftComposer.parseIntoEditableA1Cards("Pagué 80 digo 95 Bs").accepted shouldBe
+        false
+    OmnibarMultimodalDraftComposer.parseIntoEditableA1Cards("Pagué 1.250 Bs").accepted shouldBe
+        false
+    val parsedMulti =
+        OmnibarMultimodalDraftComposer.parseIntoEditableA1Cards(
+            "Anotá 85 bolivianos de verduras para la casa y 240 Bs de mercadería para mi negocio, y revisá esta factura de luz CRE Bs 105,00")
+    parsedMulti.accepted shouldBe true
+    parsedMulti.drafts.size shouldBe 3
+
+    // 3. Zero-Debit Read-Only `read-qr` Micro-Proxy (`Claude P1-5, P1-6` + `Codex P1-02..04`
+    // remediated)
+    shouldThrow<SecurityException> {
+      ReadOnlyQrDecryptMicroProxy(
+          upstreamBaseUrl = "https://staging.internal/pay-qr",
+          upstreamReadOnlyPort = { _, h -> rail.readQr(h) })
+    }
+    shouldThrow<IllegalArgumentException> {
+      ReadOnlyQrDecryptMicroProxy(
+          upstreamBaseUrl = "http://insecure.internal",
+          upstreamReadOnlyPort = { _, h -> rail.readQr(h) })
+    }
+
+    var nowMs = 1_795_742_400_000L
+    val mpx =
+        ReadOnlyQrDecryptMicroProxy(
+            upstreamBaseUrl = "https://staging-ro.internal",
+            upstreamReadOnlyPort = { _, h -> rail.readQr(h) },
+            maxPerMinute = 2,
+            maxPerDay = 5,
+            clockMs = { nowMs },
+        )
+    mpx.validatedReadOnlyEndpointUri.toString() shouldBe "https://staging-ro.internal/api/read-qr"
+
+    val kpg = java.security.KeyPairGenerator.getInstance("EC")
+    kpg.initialize(java.security.spec.ECGenParameterSpec("secp256r1"))
+    val zfoldKp = kpg.generateKeyPair()
+    val zfoldSpkiB64 = java.util.Base64.getEncoder().encodeToString(zfoldKp.public.encoded)
+    val otherKp = kpg.generateKeyPair()
+    val otherSpkiB64 = java.util.Base64.getEncoder().encodeToString(otherKp.public.encoded)
+    val rawQr = "BCB1:ENC:MPX_FARMACORP_TEST_8650"
+    rail.putCustomQrFixture(
+        rawQr,
+        ProviderDecryptedQrCobro(
+            idQR = "QRC-FC-MPX-01",
+            codMoneda = CurrencyCode.BOB,
+            importeMinor = 8_650L,
+            glosa = "FARMACORP PEDIDO EQUIPETROL",
+            codEIF = "BMSC",
+            cuentaDestino = "4010998877",
+            cuentaDestinoMasked = "****8877",
+            titularDestino = "FARMACORP S.A.",
+            ciDestinatario = "1028395027",
+            fechaVencimientoIso = "2026-11-30T23:59:59-04:00",
+            usoUnico = true,
+            codigoLectura = "LEC-FC-MPX-01",
+        ))
+
+    fun signMpx(uid: UserId, tsSec: Long, nonce: String): String {
+      val payload = "${uid.value}|$tsSec|${com.zensy.bolivia.engine.Sha256Hex.of(rawQr)}|$nonce"
+      val s = java.security.Signature.getInstance("SHA256withECDSA")
+      s.initSign(zfoldKp.private)
+      s.update(payload.toByteArray(Charsets.UTF_8))
+      return java.util.Base64.getEncoder().encodeToString(s.sign())
+    }
+
+    mpx.resolveReadOnly(userZ, "unregistered_zfold", rawQr, nowMs / 1000L, "nonce_0001", "AA==")
+        .errorCode shouldBe "DEVICE_NOT_ALLOWLISTED_FOR_MICROPROXY"
+
+    mpx.registerAllowlistedDeviceKey(userZ, "zfold7_hw_01", zfoldSpkiB64)
+    // Key overwrite attempt rejected (`Claude P1-5` / `Codex P1-02`)
+    shouldThrow<IllegalArgumentException> {
+      mpx.registerAllowlistedDeviceKey(userZ, "zfold7_hw_01", otherSpkiB64)
+    }
+    // Cross-user IDOR attempt rejected
+    mpx.resolveReadOnly(
+            userOther,
+            "zfold7_hw_01",
+            rawQr,
+            nowMs / 1000L,
+            "nonce_idor",
+            signMpx(userOther, nowMs / 1000L, "nonce_idor"))
+        .errorCode shouldBe "DEVICE_OWNER_MISMATCH_FOR_MICROPROXY"
+
+    mpx.enabled = false
+    mpx.resolveReadOnly(
+            userZ,
+            "zfold7_hw_01",
+            rawQr,
+            nowMs / 1000L,
+            "nonce_0002",
+            signMpx(userZ, nowMs / 1000L, "nonce_0002"))
+        .errorCode shouldBe "MICROPROXY_DISABLED_BY_KILL_SWITCH"
+    mpx.enabled = true
+
+    val okRes =
+        mpx.resolveReadOnly(
+            userZ,
+            "zfold7_hw_01",
+            rawQr,
+            nowMs / 1000L,
+            "nonce_0003",
+            signMpx(userZ, nowMs / 1000L, "nonce_0003"))
+    okRes.resolved shouldBe true
+    okRes.trainingEligible shouldBe false
+    okRes.executionMode shouldBe "READ_ONLY_ZERO_DEBIT"
+    okRes.cobro!!.titularDestino shouldBe "FARMACORP S.A."
+    okRes.cobro!!.cuentaDestinoMasked shouldBe "•••• 8877"
+    okRes.cobro!!.documentoMasked shouldBe "DOC ••••027"
+    okRes.cobro!!.cuentaDestinoVerifyHash shouldContain "hmac256_"
+
+    mpx.resolveReadOnly(
+            userZ,
+            "zfold7_hw_01",
+            rawQr,
+            nowMs / 1000L,
+            "nonce_0003",
+            signMpx(userZ, nowMs / 1000L, "nonce_0003"))
+        .errorCode shouldBe "REPLAY_NONCE_ALREADY_CONSUMED"
+
+    mpx.resolveReadOnly(
+            userZ,
+            "zfold7_hw_01",
+            rawQr,
+            nowMs / 1000L,
+            "nonce_0004",
+            signMpx(userZ, nowMs / 1000L, "nonce_0004"))
+        .resolved shouldBe true
+    mpx.resolveReadOnly(
+            userZ,
+            "zfold7_hw_01",
+            rawQr,
+            nowMs / 1000L,
+            "nonce_0005",
+            signMpx(userZ, nowMs / 1000L, "nonce_0005"))
+        .errorCode shouldBe "MICROPROXY_QUOTA_EXCEEDED"
+
+    // 4. Verify HTTP routes + operator Bearer requirement on microproxy/register-device
+    val svc = BoliviaAiWorkspaceService(qrRail = rail)
+    svc.updateTrainingConsent(userZ, true)
+    val http = BoliviaAiHttpBridgeServer(service = svc, port = 0, sessionUser = userZ)
+    val port = http.start()
+    val client = HttpClient.newHttpClient()
+    val tok = http.sandboxSessionToken
+    try {
+      // Anonymous request without Bearer blocked with 403 on register-device (`Claude P1-5`)
+      client
+          .send(
+              HttpRequest.newBuilder(
+                      URI("http://127.0.0.1:$port/api/bolivia/v1/microproxy/register-device"))
+                  .header("Content-Type", "application/json")
+                  .POST(HttpRequest.BodyPublishers.ofString("{}"))
+                  .build(),
+              HttpResponse.BodyHandlers.ofString(),
+          )
+          .statusCode() shouldBe 403
+
+      val omniResp =
+          client.send(
+              HttpRequest.newBuilder(URI("http://127.0.0.1:$port/api/bolivia/v1/omnibar-parse"))
+                  .header("Authorization", "Bearer $tok")
+                  .header("Content-Type", "application/json")
+                  .POST(
+                      HttpRequest.BodyPublishers.ofString(
+                          """{"rawInputEsBo":"85 Bs verduras casa y 105 Bs factura luz CRE"}"""))
+                  .build(),
+              HttpResponse.BodyHandlers.ofString(),
+          )
+      omniResp.statusCode() shouldBe 200
+      omniResp.body() shouldContain "SIAT_UTILITY_F110"
+
+      for (k in listOf("HOME_EXPENSE", "GREMIAL_BUSINESS", "SIAT_UTILITY_F110")) {
+        client
+            .send(
+                HttpRequest.newBuilder(
+                        URI("http://127.0.0.1:$port/api/bolivia/v1/confirm-a1-draft"))
+                    .header("Authorization", "Bearer $tok")
+                    .header("Content-Type", "application/json")
+                    .POST(
+                        HttpRequest.BodyPublishers.ofString(
+                            """{"rawPrompt":"borrador Bs 45.00","kind":"$k","titleEs":"Item","amountMinor":4500}"""))
+                    .build(),
+                HttpResponse.BodyHandlers.ofString(),
+            )
+            .statusCode() shouldBe 200
+      }
+
+      client
+          .send(
+              HttpRequest.newBuilder(
+                      URI("http://127.0.0.1:$port/api/bolivia/v1/microproxy/register-device"))
+                  .header("Authorization", "Bearer $tok")
+                  .header("Content-Type", "application/json")
+                  .POST(
+                      HttpRequest.BodyPublishers.ofString(
+                          """{"keyId":"zfold7_http_01","publicKeySpkiBase64":"$zfoldSpkiB64","platform":"STRONGBOX_ZFOLD7"}"""))
+                  .build(),
+              HttpResponse.BodyHandlers.ofString(),
+          )
+          .statusCode() shouldBe 200
+
+      val tsNow = System.currentTimeMillis() / 1000L
+      val sigHttp = signMpx(userZ, tsNow, "nonce_http_01")
+      val mpxHttp =
+          client.send(
+              HttpRequest.newBuilder(
+                      URI("http://127.0.0.1:$port/api/bolivia/v1/microproxy/read-qr-only"))
+                  .header("Authorization", "Bearer $tok")
+                  .header("Content-Type", "application/json")
+                  .POST(
+                      HttpRequest.BodyPublishers.ofString(
+                          """{"deviceKeyId":"zfold7_http_01","rawQrPayload":"$rawQr","timestampEpochSec":$tsNow,"nonce":"nonce_http_01","deviceSignatureDerBase64":"$sigHttp"}"""))
+                  .build(),
+              HttpResponse.BodyHandlers.ofString(),
+          )
+      mpxHttp.statusCode() shouldBe 200
+      mpxHttp.body() shouldContain "READ_ONLY_ZERO_DEBIT"
+
+      val fwStatus =
+          client.send(
+              HttpRequest.newBuilder(URI("http://127.0.0.1:$port/api/bolivia/v1/flywheel-status"))
+                  .header("Authorization", "Bearer $tok")
+                  .GET()
+                  .build(),
+              HttpResponse.BodyHandlers.ofString(),
+          )
+      fwStatus.statusCode() shouldBe 200
+      fwStatus.body() shouldContain "rnB27ZeroProprietaryOutputVerified"
+      svc.updateTrainingConsent(userZ, false)
+    } finally {
+      http.stop()
+      svc.sqlRepo.close()
+    }
+  }
 }

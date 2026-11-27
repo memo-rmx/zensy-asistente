@@ -8,5 +8,9 @@ test-results/
 .env.*
 *.pem
 *.key
+*.p12
+*.jks
+**/.local-keystore/
+**/dist-apk/
 .DS_Store
 Thumbs.db

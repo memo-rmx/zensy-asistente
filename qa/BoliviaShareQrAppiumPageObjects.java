@@ -8,6 +8,12 @@ public final class BoliviaShareQrAppiumPageObjects {
 
   public static final String WORKSPACE_ROOT = "bolivia-workspace-root";
   public static final String PRODUCT_TITLE = "bolivia-product-title";
+  public static final String SPACE_HOME_BTN = "bolivia-space-home-btn";
+  public static final String SPACE_BUSINESS_BTN = "bolivia-space-business-btn";
+  public static final String INLINE_AI_COPILOT_CARD = "bolivia-inline-ai-copilot-card";
+  public static final String ZFOLD7_LIVE_COPILOT_PANE = "bolivia-zfold7-live-copilot-pane";
+  public static final String OMNIBAR_INPUT = "bolivia-omnibar-input";
+  public static final String OMNIBAR_SUBMIT_BTN = "bolivia-omnibar-submit-btn";
   public static final String TOGGLE_AI_MODE_BTN = "bolivia-toggle-ai-mode";
   public static final String FREEZE_KILL_SWITCH_BTN = "bolivia-freeze-kill-switch";
   public static final String SUNLIGHT_TOGGLE_BTN = "bolivia-sunlight-toggle";

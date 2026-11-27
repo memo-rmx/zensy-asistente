@@ -74,8 +74,12 @@ def main() -> int:
     if not has_sft_report_to_none(trees):
         fail("SFTConfig must pass keyword argument report_to='none' in AST")
     joined = "\n".join(full_code)
-    if "gate_token.get('passed') is not True" not in joined:
-        fail("push_verified_private_adapter must enforce gate_token['passed'] is True")
+    if "gate_token.get('passed') is not True" not in joined or "gate_token.get('dry_run') is not False" not in joined:
+        fail("push_verified_private_adapter must enforce passed is True and dry_run is False")
+    if "fp16=True" not in joined or "bf16=False" not in joined:
+        fail("Notebook must explicitly enforce fp16=True, bf16=False for Kaggle T4 compatibility")
+    if "train_on_responses_only" not in joined or "freeze_multimodal_vision_and_audio_towers" not in joined:
+        fail("Notebook must enforce assistant-only loss mask and freeze multimodal vision/audio towers")
 
     manifest = json.loads((DATASET_DIR / "mlops_training_manifest.json").read_text(encoding="utf-8"))
     if not (manifest.get("hfPrivateEnforced") is True and manifest.get("kaggleDatasetPrivateEnforced") is True):

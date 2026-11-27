@@ -13,6 +13,7 @@ import {
   BoliviaWorkspaceSnapshot,
   buildCanonicalLinkingJson,
   computeRcIva13MinorHalfEven,
+  computeSingleLedgerGremialClose,
   createBrowserP256Signer,
   cryptoRandomHex,
   formatMoneyMinor,
@@ -150,6 +151,20 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
   const [exportedCsvPreview, setExportedCsvPreview] = useState<string>("");
 
   const [assistantPrompt, setAssistantPrompt] = useState<string>("");
+  const [omnibarInput, setOmnibarInput] = useState<string>("");
+  const [a1DraftCards, setA1DraftCards] = useState<
+    Array<{
+      draftId: string;
+      kind: "HOME_EXPENSE" | "GREMIAL_BUSINESS" | "SIAT_UTILITY_F110";
+      titleEs: string;
+      amountMinor: number;
+      eligibleF110: boolean;
+    }>
+  >([]);
+  const [isFoldableUnfolded, setIsFoldableUnfolded] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 740 : false
+  );
+  const [offlineQueuedCount, setOfflineQueuedCount] = useState<number>(0);
   const [assistantLog, setAssistantLog] = useState<
     Array<{
       prompt: string;
@@ -253,6 +268,196 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
       cancelled = true;
     };
   }, [apiBaseUrl, sandboxBearerToken]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onResize = () => setIsFoldableUnfolded(window.innerWidth >= 740);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  useEffect(() => {
+    const g = globalThis as unknown as {
+      __ZENSY_RECEIVE_NATIVE_SHARE__?: (payloadJson: string) => void;
+      ZensyNativeBridge?: { consumePendingShareJson?: () => string };
+    };
+    const handleNativeJson = (payloadJson: string) => {
+      try {
+        const parsed = JSON.parse(payloadJson) as {
+          rawPayload?: string;
+          sourceHint?: string;
+          expectedMerchantHint?: string;
+          abstained?: boolean;
+          reason?: string;
+        };
+        if (parsed.abstained && parsed.reason) {
+          setActiveTab("vault");
+          setStatusBanner(parsed.reason);
+          return;
+        }
+        if (parsed.rawPayload) {
+          setActiveTab("vault");
+          handleShareIntake({
+            rawPayload: parsed.rawPayload,
+            sourceHint: parsed.sourceHint ?? "WhatsApp → Z Fold 7 Share",
+            expectedMerchantHint: parsed.expectedMerchantHint ?? "",
+            userNote: "Recibido desde hoja nativa Android ACTION_SEND"
+          });
+        }
+      } catch {
+        // Ignore malformed bridge messages
+      }
+    };
+    g.__ZENSY_RECEIVE_NATIVE_SHARE__ = handleNativeJson;
+    const initialPending = g.ZensyNativeBridge?.consumePendingShareJson?.();
+    if (initialPending) {
+      handleNativeJson(initialPending);
+    }
+    return () => {
+      delete g.__ZENSY_RECEIVE_NATIVE_SHARE__;
+    };
+  });
+
+  function handleOmnibarSubmit(overrideText?: string) {
+    const text = (overrideText ?? omnibarInput).trim();
+    if (!text) {
+      setStatusBanner("Escribe o dicta un gasto o sube un recibo en la barra multimodal.");
+      return;
+    }
+    if (/digo|mejor\s+dicho|perd[oó]n|no\s+espera/i.test(text)) {
+      setStatusBanner(
+        "Corrección hablada detectada ('digo / mejor dicho'): confirma el monto exacto antes de crear el borrador A1."
+      );
+      return;
+    }
+    if (apiBaseUrl !== undefined) {
+      void apiCallJson<{
+        accepted: boolean;
+        abstainedReasonEs?: string | null;
+        drafts?: Array<{
+          draftId: string;
+          kind: "HOME_EXPENSE" | "GREMIAL_BUSINESS" | "SIAT_UTILITY_F110";
+          titleEs: string;
+          amountMinor: number;
+          eligibleF110: boolean;
+        }>;
+      }>("/api/bolivia/v1/omnibar-parse", "POST", { rawInputEsBo: text }).then((res) => {
+        if (!res) {
+          setOfflineQueuedCount((c) => c + 1);
+          setStatusBanner("Sin señal: borrador guardado en cola local para sincronizar al reconectar.");
+          return;
+        }
+        if (!res.accepted || !res.drafts?.length) {
+          setStatusBanner(res.abstainedReasonEs ?? "No se pudo extraer un monto claro.");
+          return;
+        }
+        setA1DraftCards(res.drafts);
+        setOmnibarInput("");
+        setActiveTab("vault");
+        setStatusBanner(
+          `Copiloto Gemma 4 preparó ${res.drafts.length} borrador(es) A1 para tu confirmación.`
+        );
+      });
+      return;
+    }
+
+    const clauses = text
+      .split(/(?:\s*,\s*y\s+|\s+y\s+(?=\d|revis|anot|pag)|\s*;\s*)/i)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const nextCards: Array<{
+      draftId: string;
+      kind: "HOME_EXPENSE" | "GREMIAL_BUSINESS" | "SIAT_UTILITY_F110";
+      titleEs: string;
+      amountMinor: number;
+      eligibleF110: boolean;
+    }> = [];
+    for (const clause of clauses.slice(0, 4)) {
+      const m = clause.match(/\b(\d{1,5}(?:[.,]\d{1,2})?)\b/);
+      if (!m?.[1]) continue;
+      const minor = parseBoundedDecimalStringToMinor(m[1].replace(",", "."));
+      if (minor <= 0) continue;
+      const low = clause.toLowerCase();
+      const kind =
+        /luz|agua|cre|delapaz|elfec|factura|110/.test(low)
+          ? "SIAT_UTILITY_F110"
+          : /negocio|mercader|puesto|venta|cliente|taxi aeropuerto/.test(low)
+            ? "GREMIAL_BUSINESS"
+            : "HOME_EXPENSE";
+      const titleEs =
+        kind === "SIAT_UTILITY_F110"
+          ? "Recibo Servicio / Factura leído"
+          : kind === "GREMIAL_BUSINESS"
+            ? "Movimiento Mi Negocio"
+            : "Gasto Mi Hogar";
+      nextCards.push({
+        draftId: `drf_${cryptoRandomHex(4)}`,
+        kind,
+        titleEs,
+        amountMinor: minor,
+        eligibleF110: kind === "SIAT_UTILITY_F110"
+      });
+    }
+    if (nextCards.length === 0) {
+      setStatusBanner("Indica un monto claro en bolivianos (ej. '85 Bs verduras para la casa').");
+      return;
+    }
+    setA1DraftCards(nextCards);
+    setOmnibarInput("");
+    setActiveTab("vault");
+    setStatusBanner(
+      `Copiloto Gemma 4 preparó ${nextCards.length} borrador(es) A1 listos para revisar y confirmar.`
+    );
+  }
+
+  function handleConfirmA1DraftCard(card: {
+    draftId: string;
+    kind: "HOME_EXPENSE" | "GREMIAL_BUSINESS" | "SIAT_UTILITY_F110";
+    titleEs: string;
+    amountMinor: number;
+    eligibleF110: boolean;
+  }) {
+    setA1DraftCards((prev) => prev.filter((c) => c.draftId !== card.draftId));
+    if (apiBaseUrl !== undefined) {
+      void apiCallJson("/api/bolivia/v1/confirm-a1-draft", "POST", {
+        rawPrompt: `${card.titleEs} ${formatMoneyMinor(card.amountMinor)}`,
+        kind: card.kind,
+        titleEs: card.titleEs,
+        amountMinor: card.amountMinor
+      }).then((snap) => {
+        if (snap) applyServerSnapshot(snap);
+      });
+    } else {
+      setSnapshot((prev) => {
+        if (card.kind === "SIAT_UTILITY_F110") {
+          const credit = Math.round(card.amountMinor * 0.13);
+          return {
+            ...prev,
+            valid120dRcIva13Minor: prev.valid120dRcIva13Minor + credit
+          };
+        }
+        const nextEntries = [
+          {
+            txId: `ge_${cryptoRandomHex(4)}`,
+            scope: (card.kind === "GREMIAL_BUSINESS"
+              ? "MERCHANT_SALE_QR"
+              : "HOUSEHOLD_EXPENSE") as LedgerEnvelopeScope,
+            amountMinor: card.amountMinor,
+            description: card.titleEs
+          },
+          ...prev.gremialEntries
+        ];
+        return {
+          ...prev,
+          gremialEntries: nextEntries,
+          gremialSummary: computeSingleLedgerGremialClose(nextEntries)
+        };
+      });
+    }
+    setStatusBanner(
+      `Borrador A1 confirmado (${card.titleEs} · ${formatMoneyMinor(card.amountMinor)}) y señal limpia registrada para Gemma 4.`
+    );
+  }
 
   const filteredVaultItems = useMemo(() => {
     if (stateFilter === "ALL") return snapshot.vaultItems;
@@ -507,6 +712,26 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
         orderRef: `ORD-${item.id.slice(-6).toUpperCase()}`
       });
       if (srvCh) {
+        // Claude P2-19: verify canonicalJson matches displayed item fields before signing!
+        try {
+          const parsedCanon = JSON.parse(srvCh.canonicalJson) as {
+            idQR?: string;
+            cuentaDestino?: string;
+            importeMinor?: number;
+          };
+          if (
+            parsedCanon.idQR !== item.decryptedCobro.idQR ||
+            parsedCanon.cuentaDestino !== item.decryptedCobro.cuentaDestino ||
+            parsedCanon.importeMinor !== item.decryptedCobro.importeMinor
+          ) {
+            setStatusBanner(
+              "Alerta de integridad: el desafío de firma del servidor no coincide con el QR mostrado."
+            );
+            return;
+          }
+        } catch {
+          return;
+        }
         setStepUpChecked(!srvCh.requiresStepUp);
         setChallengeModal({
           item,
@@ -940,7 +1165,7 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
       setStatusBanner("Indica un único monto claro en bolivianos en tu nota de voz (REQ-B58).");
       return;
     }
-    const valMinor = Math.round(Number((nums[0]?.[1] ?? "0").replace(",", ".")) * 100);
+    const valMinor = parseBoundedDecimalStringToMinor((nums[0]?.[1] ?? "0").replace(",", "."));
     if (apiBaseUrl !== undefined) {
       void apiCallJson("/api/bolivia/v1/voice-draft", "POST", { transcriptEsBo: clean });
     }
@@ -1502,6 +1727,51 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
           <div style={{ fontSize: "13px", color: colors.muted }}>
             Shell activo: <strong>{shellMode}</strong> · Riel: <code>Tesabiz/CIDRE read-qr</code> ·
             Firma: <code>ECDSA P-256 Dynamic Linking</code>
+            {offlineQueuedCount > 0 && (
+              <span> · Cola Offline: <strong>{offlineQueuedCount}</strong></span>
+            )}
+          </div>
+          <div
+            role="group"
+            aria-label="Selector rápido Mi Hogar vs Mi Negocio"
+            style={{ display: "inline-flex", gap: "6px", marginTop: "8px", flexWrap: "wrap" }}
+          >
+            <button
+              type="button"
+              data-testid="bolivia-space-home-btn"
+              aria-pressed={activeTab !== "gremial"}
+              onClick={() => setActiveTab("vault")}
+              style={{
+                padding: "6px 14px",
+                borderRadius: "999px",
+                border: `1px solid ${colors.border}`,
+                backgroundColor: activeTab !== "gremial" ? colors.accent : colors.solidMoneyBg,
+                color: activeTab !== "gremial" ? colors.accentText : colors.text,
+                fontSize: "12px",
+                fontWeight: 800,
+                cursor: "pointer"
+              }}
+            >
+              Mi Hogar
+            </button>
+            <button
+              type="button"
+              data-testid="bolivia-space-business-btn"
+              aria-pressed={activeTab === "gremial"}
+              onClick={() => setActiveTab("gremial")}
+              style={{
+                padding: "6px 14px",
+                borderRadius: "999px",
+                border: `1px solid ${colors.border}`,
+                backgroundColor: activeTab === "gremial" ? colors.accent : colors.solidMoneyBg,
+                color: activeTab === "gremial" ? colors.accentText : colors.text,
+                fontSize: "12px",
+                fontWeight: 800,
+                cursor: "pointer"
+              }}
+            >
+              Mi Negocio
+            </button>
           </div>
         </div>
 
@@ -1841,9 +2111,205 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
         ))}
       </nav>
 
+      <div
+        data-testid="bolivia-adaptive-foldable-grid"
+        style={{
+          display: "grid",
+          gridTemplateColumns:
+            isFoldableUnfolded && aiEnabled
+              ? "minmax(0, 1.35fr) minmax(280px, 0.95fr)"
+              : "minmax(0, 1fr)",
+          gap: "16px",
+          alignItems: "start"
+        }}
+      >
+      <div>
       {/* TAB 1: SHARE-QR & 6-STATE VAULT */}
       {activeTab === "vault" && (
         <main style={{ display: "grid", gap: "16px" }}>
+          {aiEnabled && (
+            <section
+              aria-label="Copiloto Gemma 4 integrado en Bóveda"
+              data-testid="bolivia-inline-ai-copilot-card"
+              style={{
+                backgroundColor: colors.panel,
+                border: `2px solid ${colors.accent}`,
+                borderRadius: "16px",
+                padding: "14px 16px"
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  justifyContent: "space-between",
+                  gap: "8px",
+                  marginBottom: "6px"
+                }}
+              >
+                <strong style={{ fontSize: "15px" }}>
+                  ✦ Copiloto Gemma 4 · Resumen al día
+                </strong>
+                <span style={{ fontSize: "12px", color: colors.muted, fontWeight: 700 }}>
+                  A0 Lectura / A1 Borrador · Nunca mueve dinero sin tu huella
+                </span>
+              </div>
+              <div style={{ fontSize: "13px", marginBottom: "10px", lineHeight: 1.45 }}>
+                Tienes{" "}
+                <strong>
+                  {snapshot.vaultItems.filter((i) => i.state === "PENDIENTE").length} QR(s)
+                </strong>{" "}
+                verificados por pagar y{" "}
+                <strong>
+                  {
+                    snapshot.vaultItems.filter(
+                      (i) => i.antiQuishLevel === "QUISHING_SUSPECT_MISMATCH"
+                    ).length
+                  }{" "}
+                  QR bloqueado
+                </strong>{" "}
+                porque el titular real en banco es distinto al comercio anunciado. Tu Form. 110
+                vence en <strong>{snapshot.daysUntilF110Deadline} días</strong>.
+              </div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+                <button
+                  type="button"
+                  data-testid="bolivia-ai-chip-explain-quish"
+                  onClick={() => {
+                    setStateFilter("REQUIERE_REVISION");
+                    setStatusBanner(
+                      "Copiloto Gemma 4: El banco descifró otro titular distinto al comercio anunciado. Recomendación ASFI: no pagar y reportar."
+                    );
+                  }}
+                  style={{
+                    padding: "7px 12px",
+                    borderRadius: "10px",
+                    border: `1px solid ${colors.border}`,
+                    backgroundColor: colors.solidMoneyBg,
+                    color: colors.text,
+                    fontSize: "12px",
+                    fontWeight: 700,
+                    cursor: "pointer"
+                  }}
+                >
+                  Explicar QR sospechoso
+                </button>
+                <button
+                  type="button"
+                  data-testid="bolivia-ai-chip-read-receipt"
+                  onClick={() =>
+                    handleOmnibarSubmit("Revisá esta factura de luz CRE Bs 105,00")
+                  }
+                  style={{
+                    padding: "7px 12px",
+                    borderRadius: "10px",
+                    border: `1px solid ${colors.border}`,
+                    backgroundColor: colors.solidMoneyBg,
+                    color: colors.text,
+                    fontSize: "12px",
+                    fontWeight: 700,
+                    cursor: "pointer"
+                  }}
+                >
+                  Leer foto recibo
+                </button>
+                <button
+                  type="button"
+                  data-testid="bolivia-ai-chip-dictate-expense"
+                  onClick={() =>
+                    handleOmnibarSubmit(
+                      "Anotá 85 bolivianos de verduras para la casa y 240 Bs de mercadería para mi negocio"
+                    )
+                  }
+                  style={{
+                    padding: "7px 12px",
+                    borderRadius: "10px",
+                    border: `1px solid ${colors.border}`,
+                    backgroundColor: colors.solidMoneyBg,
+                    color: colors.text,
+                    fontSize: "12px",
+                    fontWeight: 700,
+                    cursor: "pointer"
+                  }}
+                >
+                  Dictar gasto por voz
+                </button>
+              </div>
+
+              {a1DraftCards.length > 0 && (
+                <div style={{ display: "grid", gap: "8px", marginTop: "12px" }}>
+                  {a1DraftCards.map((d) => (
+                    <div
+                      key={d.draftId}
+                      data-testid={`bolivia-a1-draft-card-${d.draftId}`}
+                      style={{
+                        display: "flex",
+                        flexWrap: "wrap",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: "8px",
+                        padding: "10px 12px",
+                        borderRadius: "12px",
+                        backgroundColor: colors.solidMoneyBg,
+                        border: `1px solid ${colors.border}`
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: "12px", fontWeight: 700, color: colors.muted }}>
+                          {d.kind === "GREMIAL_BUSINESS"
+                            ? "Mi Negocio · Borrador A1"
+                            : d.kind === "SIAT_UTILITY_F110"
+                              ? "Carpeta Form. 110 · Elegible ✓"
+                              : "Mi Hogar · Borrador A1"}
+                        </div>
+                        <div style={{ fontSize: "15px", fontWeight: 800 }}>
+                          {d.titleEs} · {formatMoneyMinor(d.amountMinor)}
+                        </div>
+                      </div>
+                      <div style={{ display: "flex", gap: "6px" }}>
+                        <button
+                          type="button"
+                          data-testid={`bolivia-a1-confirm-${d.draftId}`}
+                          onClick={() => handleConfirmA1DraftCard(d)}
+                          style={{
+                            padding: "7px 12px",
+                            borderRadius: "8px",
+                            border: "none",
+                            backgroundColor: colors.accent,
+                            color: colors.accentText,
+                            fontSize: "12px",
+                            fontWeight: 800,
+                            cursor: "pointer"
+                          }}
+                        >
+                          Confirmar Borrador
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setA1DraftCards((prev) => prev.filter((x) => x.draftId !== d.draftId))
+                          }
+                          style={{
+                            padding: "7px 10px",
+                            borderRadius: "8px",
+                            border: `1px solid ${colors.border}`,
+                            backgroundColor: colors.panel,
+                            color: colors.text,
+                            fontSize: "12px",
+                            fontWeight: 700,
+                            cursor: "pointer"
+                          }}
+                        >
+                          Descartar
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
           <section
             aria-label="Simulador de hoja nativa Compartir a Zensy y respaldo de galería"
             style={{
@@ -3906,6 +4372,150 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
           </section>
         </main>
       )}
+      </div>
+
+      {/* SAMSUNG GALAXY Z FOLD 7 UNFOLDED (>=740px) LIVE COMPANION PANE */}
+      {isFoldableUnfolded && aiEnabled && (
+        <aside
+          aria-label="Copiloto Gemma 4 en Vivo para pantalla desplegada"
+          data-testid="bolivia-zfold7-live-copilot-pane"
+          style={{
+            backgroundColor: colors.panel,
+            border: `1px solid ${colors.border}`,
+            borderRadius: "16px",
+            padding: "16px",
+            display: "grid",
+            gap: "12px"
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <strong style={{ fontSize: "16px" }}>✦ Copiloto Gemma 4 en Vivo</strong>
+            <span
+              style={{
+                padding: "3px 8px",
+                borderRadius: "999px",
+                backgroundColor: colors.okBg,
+                color: colors.okText,
+                fontSize: "11px",
+                fontWeight: 800
+              }}
+            >
+              Panel Dual Activo
+            </span>
+          </div>
+          {(() => {
+            const leadVerified = snapshot.vaultItems.find(
+              (v) => v.state === "PENDIENTE" && v.antiQuishLevel !== "QUISHING_SUSPECT_MISMATCH"
+            );
+            return leadVerified?.decryptedCobro ? (
+              <div
+                style={{
+                  backgroundColor: colors.solidMoneyBg,
+                  border: `1px solid ${colors.border}`,
+                  borderRadius: "12px",
+                  padding: "12px",
+                  fontSize: "13px"
+                }}
+              >
+                <div style={{ fontWeight: 800, color: colors.okText, marginBottom: "4px" }}>
+                  ✓ Verificación Cruzada OK (read-qr)
+                </div>
+                <div>
+                  Comercio: <strong>{leadVerified.decryptedCobro.titularDestino}</strong>
+                </div>
+                <div>
+                  CI/NIT: <strong>{leadVerified.decryptedCobro.ciDestinatario}</strong> · Cuenta:{" "}
+                  <strong>
+                    {leadVerified.decryptedCobro.codEIF}{" "}
+                    {leadVerified.decryptedCobro.cuentaDestinoMasked}
+                  </strong>
+                </div>
+                <div>
+                  Importe exacto:{" "}
+                  <strong>{formatMoneyMinor(leadVerified.decryptedCobro.importeMinor)}</strong> ·
+                  Crédito F-110: al adjuntar factura SIAT.
+                </div>
+              </div>
+            ) : null;
+          })()}
+
+          <div
+            style={{
+              backgroundColor: colors.solidMoneyBg,
+              border: `1px solid ${colors.border}`,
+              borderRadius: "12px",
+              padding: "12px",
+              fontSize: "12px"
+            }}
+          >
+            <div style={{ fontWeight: 800, marginBottom: "4px" }}>
+              Motor Dual Rápido + Fábrica Soberana (RN-B27)
+            </div>
+            <div style={{ color: colors.muted }}>
+              Carril caliente: <code>Gemini 3.8 Flash + OpenAI (store=false)</code> · Sombra:{" "}
+              <code>Gemma 4 E4B</code> minando desacuerdos <code>0% PII</code>.
+            </div>
+            <div style={{ color: colors.muted, marginTop: "4px" }}>
+              Micro-Proxy <code>read-qr</code>: <strong>Solo lectura · Bs 0,00 riesgo</strong>.
+            </div>
+          </div>
+        </aside>
+      )}
+      </div>
+
+      {/* PERSISTENT MULTIMODAL OMNIBAR (VOICE + RECEIPT PHOTO + TEXT -> EDITABLE A1 DRAFTS) */}
+      <section
+        aria-label="Omnibarra multimodal del Copiloto"
+        data-testid="bolivia-multimodal-omnibar"
+        style={{
+          marginTop: "16px",
+          backgroundColor: colors.panel,
+          border: `1px solid ${colors.border}`,
+          borderRadius: "14px",
+          padding: "10px 12px",
+          display: "flex",
+          flexWrap: "wrap",
+          gap: "8px",
+          alignItems: "center"
+        }}
+      >
+        <input
+          type="text"
+          aria-label="Dictar gasto, consultar o describir recibo en omnibarra"
+          data-testid="bolivia-omnibar-input"
+          placeholder="Preguntá, dictá un gasto ('85 Bs verduras casa y 240 mercadería negocio') o recibo..."
+          value={omnibarInput}
+          onChange={(e) => setOmnibarInput(e.target.value)}
+          style={{
+            flex: "1 1 220px",
+            minWidth: 0,
+            maxWidth: "100%",
+            boxSizing: "border-box",
+            padding: "9px 12px",
+            borderRadius: "10px",
+            border: `1px solid ${colors.border}`,
+            backgroundColor: colors.solidMoneyBg,
+            color: colors.text
+          }}
+        />
+        <button
+          type="button"
+          data-testid="bolivia-omnibar-submit-btn"
+          onClick={() => handleOmnibarSubmit()}
+          style={{
+            minHeight: "40px",
+            padding: "8px 14px",
+            borderRadius: "10px",
+            border: "none",
+            backgroundColor: colors.accent,
+            color: colors.accentText,
+            fontWeight: 800,
+            cursor: "pointer"
+          }}
+        >
+          Armar Borrador A1
+        </button>
+      </section>
 
       {/* DETERMINISTIC NATIVE CONFIRMATION MODAL (DYNAMIC LINKING ECDSA P-256) */}
       {challengeModal && challengeModal.item.decryptedCobro && (

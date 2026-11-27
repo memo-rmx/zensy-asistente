@@ -153,7 +153,14 @@ class BoliviaAiWorkspaceService(
         SovereignGemma4DistillationAndEvalFactory(),
     private val partnerCartPort: AssistedWebToQrPort? = null,
     val dynamicLinking: P256DynamicLinkingEngine = P256DynamicLinkingEngine(),
-    val triRouter: SovereignLlmRouterPort = ResilientTriRouter(mlopsFactory),
+    customTriRouter: SovereignLlmRouterPort? = null,
+    val readOnlyMicroProxy: ReadOnlyQrDecryptMicroProxy =
+        ReadOnlyQrDecryptMicroProxy(
+            upstreamReadOnlyPort = { _, hashQr ->
+              qrRail.readQr(hashQr, "SOVEREIGN_MICROPROXY_RO")
+            },
+            enabled = System.getenv("MICROPROXY_READ_QR_ENABLED")?.lowercase() != "false",
+        ),
     private val receiptOcr: ReceiptAndInvoiceOcrPort = SafeAbstainingReceiptOcrEngine(),
     private val voiceEngine: PrivateVoiceExpenseDraftEngine = PrivateVoiceExpenseDraftEngine(),
     private val diasporaEngine: DiasporaQuoteAndBillPort = DeterministicDiasporaBillEngine(),
@@ -1423,12 +1430,19 @@ class BoliviaAiWorkspaceService(
   private val nubefinOutboxByUser =
       ConcurrentHashMap<String, java.util.concurrent.CopyOnWriteArrayList<NubefinTokenizedTrace>>()
   private val trainingConsentByUser = ConcurrentHashMap<String, Boolean>()
+  val flywheelRouter: DualEngineShadowFlywheelRouter =
+      DualEngineShadowFlywheelRouter(
+          evalFactory = mlopsFactory,
+          userConsentLookup = { uid -> trainingConsentByUser.getOrDefault(uid.value, false) },
+      )
+  val triRouter: SovereignLlmRouterPort = customTriRouter ?: flywheelRouter
 
   fun updateTrainingConsent(userId: UserId, granted: Boolean) {
     ensurePersona(userId)
     trainingConsentByUser[userId.value] = granted
     sqlRepo.upsertGranularConsent(userId.value, "ai_anonymous_bolivia_training", granted)
     if (!granted) {
+      flywheelRouter.purgeUserTraces(userId)
       nubefinOutboxByUser[userId.value]?.removeIf {
         it.provenance == DistillationProvenance.CONSENTED_USER_ANONYMIZED
       }
@@ -2074,5 +2088,97 @@ class BoliviaAiWorkspaceService(
           verifiedMerchants = maskedMerchants,
       )
     }
+  }
+
+  // ==========================================================================
+  // Dual-Engine Flywheel, Omnibar A1 Composer & Zero-Debit Read-Only Micro-Proxy
+  // ==========================================================================
+
+  fun parseOmnibarMultimodalDrafts(userId: UserId, rawInputEsBo: String): OmnibarParseResultDto {
+    ensurePersona(userId)
+    return OmnibarMultimodalDraftComposer.parseIntoEditableA1Cards(rawInputEsBo)
+  }
+
+  fun confirmEditableA1Draft(
+      userId: UserId,
+      rawPrompt: String,
+      kind: EditableA1DraftKind,
+      titleEs: String,
+      amountMinor: Long,
+      nitOrRef: String = "",
+  ): WorkspaceSnapshot {
+    ensurePersona(userId)
+    require(amountMinor in 1L..5_000_000L) { "INVALID_A1_DRAFT_AMOUNT" }
+    val cleanTitle = UntrustedTextSanitizer.sanitizeForDisplay(titleEs).ifEmpty { "Borrador A1" }
+    when (kind) {
+      EditableA1DraftKind.HOME_EXPENSE ->
+          recordGremialAnalyticalEntry(
+              userId, LedgerEnvelopeScope.HOUSEHOLD_EXPENSE, amountMinor, cleanTitle)
+      EditableA1DraftKind.GREMIAL_BUSINESS ->
+          recordGremialAnalyticalEntry(
+              userId, LedgerEnvelopeScope.MERCHANT_SALE_QR, amountMinor, cleanTitle)
+      EditableA1DraftKind.SIAT_UTILITY_F110 -> {
+        val safeNit = nitOrRef.filter { it.isDigit() }.takeIf { it.length in 7..13 } ?: "1020079020"
+        val syntheticCuf =
+            Sha256Hex.of("${userId.value}:$cleanTitle:$amountMinor:${clock.millis()}")
+        val url =
+            "https://siat.impuestos.gob.bo/consulta/QR?nit=$safeNit&cuf=${syntheticCuf.take(44).uppercase()}&numero=4821&t=2"
+        importSiatDocument(userId, url, amountMinor, REFERENCE_DATE_ISO, null)
+      }
+    }
+    val hasConsent = trainingConsentByUser.getOrDefault(userId.value, false)
+    val trace =
+        flywheelRouter.recordUserConfirmedA1GroundTruth(
+            userId = userId,
+            userExplicitConsent = hasConsent,
+            rawPrompt = rawPrompt.ifBlank { "$cleanTitle ${formatBs(amountMinor)}" },
+            confirmedToolName =
+                when (kind) {
+                  EditableA1DraftKind.SIAT_UTILITY_F110 -> "draft_siat_flexible_link"
+                  else -> "draft_voice_expense_note"
+                },
+            confirmedEnvelopeOrKind = kind.name,
+            confirmedAmountBsFormatted = formatBs(amountMinor),
+        )
+    if (hasConsent && trace != null) {
+      nubefinOutboxByUser
+          .computeIfAbsent(userId.value) { java.util.concurrent.CopyOnWriteArrayList() }
+          .add(trace)
+      sqlRepo.insertNubefinOutboxTrace(trace)
+    }
+    return snapshot(userId)
+  }
+
+  fun registerMicroProxyDeviceKey(
+      userId: UserId,
+      deviceKeyId: String,
+      publicKeySpkiBase64: String,
+  ) {
+    ensurePersona(userId)
+    readOnlyMicroProxy.registerAllowlistedDeviceKey(userId, deviceKeyId, publicKeySpkiBase64)
+  }
+
+  fun resolveQrViaReadOnlyMicroProxy(
+      userId: UserId,
+      deviceKeyId: String,
+      rawQrPayload: String,
+      timestampEpochSec: Long,
+      nonce: String,
+      deviceSignatureDerBase64: String,
+  ): ReadOnlyMicroProxyResponseDto {
+    ensurePersona(userId)
+    return readOnlyMicroProxy.resolveReadOnly(
+        callerUserId = userId,
+        deviceKeyId = deviceKeyId,
+        rawQrPayload = rawQrPayload,
+        timestampEpochSec = timestampEpochSec,
+        nonce = nonce,
+        deviceSignatureDerBase64 = deviceSignatureDerBase64,
+    )
+  }
+
+  fun getFlywheelStatus(userId: UserId): FlywheelStatusSnapshotDto {
+    ensurePersona(userId)
+    return flywheelRouter.statusSnapshot()
   }
 }

@@ -245,4 +245,45 @@ describe("ShareQrBoliviaWorkspace (QWB-1 + QWB-2 + QWB-3)", () => {
     fireEvent.click(screen.getByTestId("bolivia-tab-mlops"));
     expect(screen.getByTestId("bolivia-regulatory-gate-card")).toHaveTextContent("REQ-B71..B74");
   });
+
+  it("renders inline Gemma 4 Copilot, parses compound Omnibar A1 drafts, switches Mi Hogar vs Mi Negocio, and ingests native Z Fold 7 share", async () => {
+    render(<ShareQrBoliviaWorkspace />);
+
+    expect(screen.getByTestId("bolivia-inline-ai-copilot-card")).toBeInTheDocument();
+
+    // Switch Mi Negocio <-> Mi Hogar
+    fireEvent.click(screen.getByTestId("bolivia-space-business-btn"));
+    expect(screen.getByTestId("bolivia-gremial-consolidated")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("bolivia-space-home-btn"));
+
+    // Omnibar parses 3 Bolivian clauses into editable A1 cards and confirms one
+    fireEvent.change(screen.getByTestId("bolivia-omnibar-input"), {
+      target: {
+        value:
+          "Anotá 85 bolivianos de verduras para la casa y 240 Bs de mercadería para mi negocio, y revisá esta factura de luz CRE Bs 105,00"
+      }
+    });
+    fireEvent.click(screen.getByTestId("bolivia-omnibar-submit-btn"));
+    const confirmBtns = screen.getAllByText("Confirmar Borrador");
+    expect(confirmBtns.length).toBe(3);
+    fireEvent.click(confirmBtns[0]!);
+    expect(screen.getByTestId("bolivia-status-banner")).toHaveTextContent("Borrador A1 confirmado");
+
+    // Native Android Z Fold 7 ACTION_SEND hook
+    const hook = (
+      globalThis as unknown as { __ZENSY_RECEIVE_NATIVE_SHARE__?: (s: string) => void }
+    ).__ZENSY_RECEIVE_NATIVE_SHARE__;
+    expect(hook).toBeDefined();
+    hook!(
+      JSON.stringify({
+        rawPayload: "BCB1:ENC:50700CIDRE99_CRE_TIMEOUT_TEST_21400",
+        sourceHint: "WhatsApp Z Fold 7"
+      })
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("bolivia-status-banner")).toHaveTextContent(
+        "COOP RURAL DE ELECTRIFICACION CRE"
+      );
+    });
+  });
 });

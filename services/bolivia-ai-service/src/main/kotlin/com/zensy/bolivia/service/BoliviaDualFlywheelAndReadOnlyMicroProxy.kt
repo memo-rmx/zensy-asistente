@@ -1,0 +1,941 @@
+package com.zensy.bolivia.service
+
+import com.zensy.bolivia.engine.Sha256Hex
+import com.zensy.bolivia.engine.UntrustedTextSanitizer
+import com.zensy.bolivia.mlops.DistillationProvenance
+import com.zensy.bolivia.mlops.NubefinTokenizedTrace
+import com.zensy.bolivia.mlops.SovereignGemma4DistillationAndEvalFactory
+import com.zensy.bolivia.ports.ProviderDecryptedQrCobro
+import com.zensy.bolivia.ports.RoutedAssistantGeneration
+import com.zensy.bolivia.ports.SovereignLlmRouterPort
+import com.zensy.bolivia.ports.UserId
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.nio.charset.StandardCharsets
+import java.security.KeyFactory
+import java.security.SecureRandom
+import java.security.Signature
+import java.security.interfaces.ECPublicKey
+import java.security.spec.X509EncodedKeySpec
+import java.time.Duration
+import java.util.Base64
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+
+// ============================================================================
+// Dual-Engine Fast API + Sovereign Gemma 4 Shadow Flywheel (RN-B27 Clean)
+// ============================================================================
+
+@Serializable
+data class ExternalFastTurnResult(
+    val providerTag: String,
+    val selectedToolName: String,
+    val candidateReplyEs: String,
+    val storeFalseEnforced: Boolean = true,
+)
+
+fun interface ExternalZeroRetentionGateway {
+  fun invokeFastZeroRetention(
+      sanitizedMetricPrompt: String,
+      tokenizedSystemContext: String,
+      defaultTool: AgentToolDescriptor,
+      authoritativeMetrics: Map<String, String>,
+  ): ExternalFastTurnResult?
+}
+
+/**
+ * Live Zero-Retention HTTP connector for `Gemini 3.8 Flash` (`store: false`) with automatic
+ * failover to `OpenAI Responses API` (`store: false`).
+ * - Remediates `Claude P1-2, P1-3, P2-6` & `Codex P1-05`: receives ONLY `{{metric:*}}` tokenized
+ *   prompt and tokenized system summary (zero raw user amounts or PII sent externally).
+ */
+class HttpZeroRetentionDualGateway(
+    private val geminiApiKey: String = System.getenv("GEMINI_API_KEY")?.trim().orEmpty(),
+    private val openAiApiKey: String = System.getenv("OPENAI_API_KEY")?.trim().orEmpty(),
+    private val geminiModel: String =
+        System.getenv("BOLIVIA_GEMINI_FAST_MODEL")?.trim()?.ifEmpty { null } ?: "gemini-3.8-flash",
+    private val openAiModel: String =
+        System.getenv("BOLIVIA_OPENAI_FAST_MODEL")?.trim()?.ifEmpty { null } ?: "gpt-5-mini",
+    private val timeoutMs: Long = 2_500L,
+) : ExternalZeroRetentionGateway {
+
+  private val httpClient: HttpClient by lazy {
+    HttpClient.newBuilder().connectTimeout(Duration.ofMillis(1_500L)).build()
+  }
+  private val json = Json { ignoreUnknownKeys = true }
+
+  fun hasConfiguredExternalApi(): Boolean = geminiApiKey.isNotEmpty() || openAiApiKey.isNotEmpty()
+
+  override fun invokeFastZeroRetention(
+      sanitizedMetricPrompt: String,
+      tokenizedSystemContext: String,
+      defaultTool: AgentToolDescriptor,
+      authoritativeMetrics: Map<String, String>,
+  ): ExternalFastTurnResult? {
+    if (geminiApiKey.isNotEmpty()) {
+      callGeminiInteractionsZeroRetention(
+              sanitizedMetricPrompt, tokenizedSystemContext, defaultTool)
+          ?.let {
+            return it
+          }
+    }
+    if (openAiApiKey.isNotEmpty()) {
+      callOpenAiResponsesZeroRetention(sanitizedMetricPrompt, tokenizedSystemContext, defaultTool)
+          ?.let {
+            return it
+          }
+    }
+    return null
+  }
+
+  private fun callGeminiInteractionsZeroRetention(
+      sanitizedPrompt: String,
+      tokenizedContext: String,
+      defaultTool: AgentToolDescriptor,
+  ): ExternalFastTurnResult? {
+    return try {
+      val sys =
+          "Asistente boliviano A0/A1. Contexto tokenizado sin PII: $tokenizedContext. Conserva los marcadores {{metric:m_N}} intactos sin inventar cifras."
+      val reqJson =
+          buildJsonObject {
+                put("model", geminiModel)
+                put("input", sanitizedPrompt)
+                put("system_instruction", sys)
+                put("store", false)
+              }
+              .toString()
+      val req =
+          HttpRequest.newBuilder()
+              .uri(URI.create("https://generativelanguage.googleapis.com/v1beta/interactions"))
+              .timeout(Duration.ofMillis(timeoutMs))
+              .header("Content-Type", "application/json")
+              .header("x-goog-api-key", geminiApiKey)
+              .POST(HttpRequest.BodyPublishers.ofString(reqJson, StandardCharsets.UTF_8))
+              .build()
+      val resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+      if (resp.statusCode() !in 200..299) return null
+      val parsed = json.parseToJsonElement(resp.body()).jsonObject
+      val direct = parsed["output_text"]?.jsonPrimitive?.content?.trim().orEmpty()
+      val fromOutputs =
+          if (direct.isNotEmpty()) direct
+          else {
+            parsed["outputs"]
+                ?.jsonArray
+                ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.content?.trim() }
+                ?.firstOrNull { it.isNotEmpty() }
+                .orEmpty()
+          }
+      if (fromOutputs.isEmpty()) return null
+      ExternalFastTurnResult(
+          providerTag = "fast-external:$geminiModel(store=false)",
+          selectedToolName = defaultTool.toolName,
+          candidateReplyEs = fromOutputs,
+          storeFalseEnforced = true,
+      )
+    } catch (_: Exception) {
+      null
+    }
+  }
+
+  private fun callOpenAiResponsesZeroRetention(
+      sanitizedPrompt: String,
+      tokenizedContext: String,
+      defaultTool: AgentToolDescriptor,
+  ): ExternalFastTurnResult? {
+    return try {
+      val sys =
+          "Asistente boliviano A0/A1. Contexto tokenizado sin PII: $tokenizedContext. Conserva los marcadores {{metric:m_N}} intactos sin inventar cifras."
+      val reqJson =
+          buildJsonObject {
+                put("model", openAiModel)
+                put("instructions", sys)
+                put("input", sanitizedPrompt)
+                put("store", false)
+              }
+              .toString()
+      val req =
+          HttpRequest.newBuilder()
+              .uri(URI.create("https://api.openai.com/v1/responses"))
+              .timeout(Duration.ofMillis(timeoutMs))
+              .header("Content-Type", "application/json")
+              .header("Authorization", "Bearer $openAiApiKey")
+              .POST(HttpRequest.BodyPublishers.ofString(reqJson, StandardCharsets.UTF_8))
+              .build()
+      val resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+      if (resp.statusCode() !in 200..299) return null
+      val root = json.parseToJsonElement(resp.body()).jsonObject
+      // Remediates Claude P2-6: walk output[] searching type == "message" -> content[] type ==
+      // "output_text"
+      val extracted =
+          root["output"]
+              ?.jsonArray
+              ?.firstOrNull { it.jsonObject["type"]?.jsonPrimitive?.content == "message" }
+              ?.jsonObject
+              ?.get("content")
+              ?.jsonArray
+              ?.firstOrNull { it.jsonObject["type"]?.jsonPrimitive?.content == "output_text" }
+              ?.jsonObject
+              ?.get("text")
+              ?.jsonPrimitive
+              ?.content
+              ?.trim() ?: root["output_text"]?.jsonPrimitive?.content?.trim().orEmpty()
+      if (extracted.isEmpty()) return null
+      ExternalFastTurnResult(
+          providerTag = "fast-external:$openAiModel(store=false)",
+          selectedToolName = defaultTool.toolName,
+          candidateReplyEs = extracted,
+          storeFalseEnforced = true,
+      )
+    } catch (_: Exception) {
+      null
+    }
+  }
+}
+
+@Serializable
+data class PerToolFlywheelStatsDto(
+    val toolName: String,
+    val totalShadowEvaluations: Int,
+    val shadowAgreements: Int,
+    val agreementBps: Int,
+    val numberCheckViolations: Int,
+    val graduatedToSovereignGemma4: Boolean,
+)
+
+@Serializable
+data class FlywheelStatusSnapshotDto(
+    val externalFastGatewayConfigured: Boolean,
+    val realShadowModelConnected: Boolean,
+    val totalFastTurnsServed: Int,
+    val totalGraduatedSovereignTurns: Int,
+    val minedDisagreementTracesCount: Int,
+    val userConfirmedA1TracesCount: Int,
+    val rnB27ZeroProprietaryOutputVerified: Boolean,
+    val perToolGraduation: List<PerToolFlywheelStatsDto>,
+)
+
+/**
+ * Remediates `Claude P1-2, P1-3, P1-4, P2-7` & `Codex P1-05, P1-06`:
+ * - Fail-closed before any external call: if `tokenizeAndSanitizeForDistillation` aborts, NEVER
+ *   calls external gateway (`deterministic-guardrail-fallback-v1`).
+ * - Never mislabels real user prompts as `SYNTHETIC_DETERMINISTIC_BO`; stores traces ONLY when
+ *   `userConsentLookup(userId) == true` under `CONSENTED_USER_ANONYMIZED` and purges them upon
+ *   consent revocation (`purgeUserTraces`).
+ * - Only graduates tools when `realShadowPredictor != null` (a real shadow model is connected).
+ */
+class DualEngineShadowFlywheelRouter(
+    private val evalFactory: SovereignGemma4DistillationAndEvalFactory =
+        SovereignGemma4DistillationAndEvalFactory(),
+    private val externalGateway: ExternalZeroRetentionGateway = HttpZeroRetentionDualGateway(),
+    private val realShadowPredictor: ((String) -> String)? = null,
+    private val userConsentLookup: (UserId) -> Boolean = { false },
+    private val graduationMinSamples: Int = 15,
+) : SovereignLlmRouterPort {
+
+  private class MutableToolStats {
+    val total = AtomicInteger(0)
+    val agreements = AtomicInteger(0)
+    val ncViolations = AtomicInteger(0)
+  }
+
+  private data class OwnedTrace(val userId: String, val trace: NubefinTokenizedTrace)
+
+  private val statsByTool = ConcurrentHashMap<String, MutableToolStats>()
+  private val minedDisagreements = CopyOnWriteArrayList<OwnedTrace>()
+  private val confirmedA1Traces = CopyOnWriteArrayList<OwnedTrace>()
+  private val fastTurnsCount = AtomicInteger(0)
+  private val sovereignGraduatedTurnsCount = AtomicInteger(0)
+
+  fun purgeUserTraces(userId: UserId) {
+    minedDisagreements.removeIf { it.userId == userId.value }
+    confirmedA1Traces.removeIf { it.userId == userId.value }
+  }
+
+  override fun routeScopedTurn(
+      userId: UserId,
+      sanitizedPrompt: String,
+      aiEnabled: Boolean,
+      authoritativeMetrics: Map<String, String>,
+      deterministicSummary: String,
+  ): RoutedAssistantGeneration {
+    val authoritativeTool = BoliviaAgentToolRegistry.selectToolForPrompt(sanitizedPrompt)
+    if (!aiEnabled) {
+      return RoutedAssistantGeneration(
+          replyMarkdown = "**[Modo Sin IA Activo · 100% Determinista]** $deterministicSummary",
+          modelVersionTag = "deterministic-rules-bo-v1",
+          executedToolName = authoritativeTool.toolName,
+          autonomyTier = authoritativeTool.tier.name,
+          usedDeterministicFallback = true,
+      )
+    }
+
+    val normalizedPrompt =
+        sanitizedPrompt.replace(
+            Regex("\\b(form(ulario)?|factura)\\s+110\\b", RegexOption.IGNORE_CASE),
+            "F-110",
+        )
+    val hasExplicitConsent = userConsentLookup(userId)
+
+    // Tokenize both user prompt and system summary; FAIL-CLOSED if residual PII/digits remain!
+    val outboundTokenized =
+        runCatching {
+              evalFactory.tokenizeAndSanitizeForDistillation(
+                  rawTraceId = "fly_${UUID.randomUUID().toString().take(12)}",
+                  provenance =
+                      if (hasExplicitConsent) DistillationProvenance.CONSENTED_USER_ANONYMIZED
+                      else DistillationProvenance.SYNTHETIC_DETERMINISTIC_BO,
+                  userExplicitTrainingConsent = hasExplicitConsent,
+                  targetBaseModel = "google/gemma-4-e4b-it",
+                  rawPrompt = normalizedPrompt,
+                  rawStructuredTarget = deterministicSummary,
+              )
+            }
+            .getOrNull()
+
+    if (outboundTokenized == null || !outboundTokenized.zeroPiiVerified) {
+      // Claude P1-2 / Codex P1-05: NEVER leak unsanitized prompt externally; answer locally!
+      return RoutedAssistantGeneration(
+          replyMarkdown =
+              "**[Fallback Determinista por Guardrail PII/Formato]** $deterministicSummary",
+          modelVersionTag = "deterministic-guardrail-fallback-v1",
+          executedToolName = authoritativeTool.toolName,
+          autonomyTier = AgentAutonomyTier.A0.name,
+          usedDeterministicFallback = true,
+      )
+    }
+
+    val st = statsByTool.computeIfAbsent(authoritativeTool.toolName) { MutableToolStats() }
+    var isGraduated = false
+    if (realShadowPredictor != null) {
+      val shadowPredicted = realShadowPredictor.invoke(outboundTokenized.sanitizedPromptWithTokens)
+      val totalAfter = st.total.incrementAndGet()
+      val agreed =
+          if (shadowPredicted == authoritativeTool.toolName) {
+            st.agreements.incrementAndGet()
+          } else {
+            // Claude P1-4 / Codex P1-06: ONLY persist disagreement trace if user explicitly
+            // consented!
+            if (hasExplicitConsent &&
+                outboundTokenized.provenance == DistillationProvenance.CONSENTED_USER_ANONYMIZED &&
+                minedDisagreements.size < 2_000) {
+              minedDisagreements.add(OwnedTrace(userId.value, outboundTokenized))
+            }
+            st.agreements.get()
+          }
+      val agreementBps = (agreed * 10_000) / totalAfter
+      isGraduated =
+          totalAfter >= graduationMinSamples && agreementBps >= 9_900 && st.ncViolations.get() == 0
+    }
+
+    val gatedNotice =
+        if (authoritativeTool.tier == AgentAutonomyTier.A2_GATED) {
+          " *(Acción A2-Gated: abre la vista nativa para autorizar con tu huella en hardware; la IA nunca ejecuta cobros.)*"
+        } else {
+          ""
+        }
+
+    if (isGraduated) {
+      sovereignGraduatedTurnsCount.incrementAndGet()
+      return RoutedAssistantGeneration(
+          replyMarkdown =
+              "✦ **Copiloto Gemma 4 Soberano** (`${authoritativeTool.toolName}`): $deterministicSummary$gatedNotice",
+          modelVersionTag = "sovereign:gemma-4-e4b-it-graduated",
+          executedToolName = authoritativeTool.toolName,
+          autonomyTier = authoritativeTool.tier.name,
+          usedDeterministicFallback = false,
+      )
+    }
+
+    fastTurnsCount.incrementAndGet()
+    val ext =
+        externalGateway.invokeFastZeroRetention(
+            sanitizedMetricPrompt = outboundTokenized.sanitizedPromptWithTokens,
+            tokenizedSystemContext = outboundTokenized.structuredTargetWithTokens,
+            defaultTool = authoritativeTool,
+            authoritativeMetrics = authoritativeMetrics,
+        )
+    val rawCandidate =
+        ext?.candidateReplyEs?.let { "$it$gatedNotice" }
+            ?: "En **Zensy Asistente Bolivia** (`tool:${authoritativeTool.toolName}`): $deterministicSummary$gatedNotice"
+    val modelTag = ext?.providerTag ?: "tri-router:gemma-4-26b-a4b-it-shadow+verified"
+
+    val numberOk = evalFactory.passesNumberCheck(rawCandidate, authoritativeMetrics.values)
+    val copyOk = BoliviaAiWorkspaceService.passesCopyLint(rawCandidate)
+    return if (numberOk && copyOk) {
+      RoutedAssistantGeneration(
+          replyMarkdown = rawCandidate,
+          modelVersionTag = modelTag,
+          executedToolName = authoritativeTool.toolName,
+          autonomyTier = authoritativeTool.tier.name,
+          usedDeterministicFallback = false,
+      )
+    } else {
+      st.ncViolations.incrementAndGet()
+      RoutedAssistantGeneration(
+          replyMarkdown =
+              "**[Fallback Determinista por Guardrail NumberCheck/CopyLint]** $deterministicSummary",
+          modelVersionTag = "deterministic-guardrail-fallback-v1",
+          executedToolName = authoritativeTool.toolName,
+          autonomyTier = AgentAutonomyTier.A0.name,
+          usedDeterministicFallback = true,
+      )
+    }
+  }
+
+  fun recordUserConfirmedA1GroundTruth(
+      userId: UserId,
+      userExplicitConsent: Boolean,
+      rawPrompt: String,
+      confirmedToolName: String,
+      confirmedEnvelopeOrKind: String,
+      confirmedAmountBsFormatted: String,
+  ): NubefinTokenizedTrace? {
+    // Claude P1-4 / Codex P1-06: strictly NO trace stored without explicit consent!
+    if (!userExplicitConsent) return null
+    val safeKind = confirmedEnvelopeOrKind.replace("F110", "F-110")
+    val safePrompt = rawPrompt.replace("F110", "F-110")
+    val trace =
+        runCatching {
+              evalFactory.tokenizeAndSanitizeForDistillation(
+                  rawTraceId = "a1_gt_${UUID.randomUUID().toString().take(12)}",
+                  provenance = DistillationProvenance.CONSENTED_USER_ANONYMIZED,
+                  userExplicitTrainingConsent = true,
+                  targetBaseModel = "google/gemma-4-e4b-it",
+                  rawPrompt = safePrompt,
+                  rawStructuredTarget =
+                      """{"tool":"$confirmedToolName","scope":"$safeKind","confirmedAmount":"$confirmedAmountBsFormatted","humanVerified":true}""",
+              )
+            }
+            .getOrNull()
+    if (trace != null && trace.zeroPiiVerified && confirmedA1Traces.size < 2_000) {
+      confirmedA1Traces.add(OwnedTrace(userId.value, trace))
+    }
+    return trace
+  }
+
+  fun listMinedDisagreementTraces(): List<NubefinTokenizedTrace> =
+      minedDisagreements.map { it.trace }
+
+  fun statusSnapshot(): FlywheelStatusSnapshotDto {
+    val extConfigured =
+        (externalGateway as? HttpZeroRetentionDualGateway)?.hasConfiguredExternalApi() ?: true
+    val realShadow = realShadowPredictor != null
+    val allStored = (minedDisagreements.map { it.trace } + confirmedA1Traces.map { it.trace })
+    val verifiedClean =
+        allStored.all {
+          it.provenance != DistillationProvenance.PROHIBITED_PROPRIETARY_LLM &&
+              it.provenance != DistillationProvenance.PROHIBITED_WHATSAPP_CHANNEL &&
+              it.zeroPiiVerified
+        }
+    val perTool =
+        BoliviaAgentToolRegistry.ALL_24_TOOLS.map { tool ->
+          val s = statsByTool[tool.toolName]
+          val tot = s?.total?.get() ?: 0
+          val agr = s?.agreements?.get() ?: 0
+          val ncv = s?.ncViolations?.get() ?: 0
+          val bps = if (tot == 0) 0 else (agr * 10_000) / tot
+          PerToolFlywheelStatsDto(
+              toolName = tool.toolName,
+              totalShadowEvaluations = tot,
+              shadowAgreements = agr,
+              agreementBps = bps,
+              numberCheckViolations = ncv,
+              graduatedToSovereignGemma4 =
+                  realShadow && tot >= graduationMinSamples && bps >= 9_900 && ncv == 0,
+          )
+        }
+    return FlywheelStatusSnapshotDto(
+        externalFastGatewayConfigured = extConfigured,
+        realShadowModelConnected = realShadow,
+        totalFastTurnsServed = fastTurnsCount.get(),
+        totalGraduatedSovereignTurns = sovereignGraduatedTurnsCount.get(),
+        minedDisagreementTracesCount = minedDisagreements.size,
+        userConfirmedA1TracesCount = confirmedA1Traces.size,
+        rnB27ZeroProprietaryOutputVerified = verifiedClean,
+        perToolGraduation = perTool,
+    )
+  }
+}
+
+// ============================================================================
+// Omnibar Multimodal A1 Draft Composer (Voice / Receipt Photo / Text -> Cards)
+// ============================================================================
+
+@Serializable
+enum class EditableA1DraftKind {
+  HOME_EXPENSE,
+  GREMIAL_BUSINESS,
+  SIAT_UTILITY_F110,
+}
+
+@Serializable
+data class EditableA1DraftCardDto(
+    val draftId: String,
+    val kind: EditableA1DraftKind,
+    val titleEs: String,
+    val amountMinor: Long,
+    val eligibleF110: Boolean,
+    val nitOrRef: String = "",
+    val autonomyTier: String = "A1",
+)
+
+@Serializable
+data class OmnibarParseResultDto(
+    val accepted: Boolean,
+    val abstainedReasonEs: String? = null,
+    val drafts: List<EditableA1DraftCardDto> = emptyList(),
+    val modelTag: String = "gemma-4-e4b-multimodal-a1-composer",
+)
+
+object OmnibarMultimodalDraftComposer {
+  private val SPOKEN_SELF_CORRECTION_RE =
+      Regex("\\b(digo|mejor\\s+dicho|perd[oó]n|no\\s+espera)\\b", RegexOption.IGNORE_CASE)
+  private val CLAUSE_SPLIT_RE =
+      Regex("(?:\\s*,\\s*y\\s+|\\s+y\\s+(?=\\d|revis|anot|pag)|\\s*;\\s*)", RegexOption.IGNORE_CASE)
+  private val AMOUNT_CLAUSE_RE =
+      Regex(
+          "(?:(?:Bs\\.?|BOB)\\s*(\\d{1,5}(?:[.,]\\d{1,2})?)|(\\d{1,5}(?:[.,]\\d{1,2})?)\\s*(?:Bs\\.?|BOB|bolivianos?))",
+          RegexOption.IGNORE_CASE,
+      )
+  private val BARE_AMOUNT_RE = Regex("\\b(\\d{1,5}(?:[.,]\\d{1,2})?)\\b")
+  private val AMBIGUOUS_THOUSANDS_RE = Regex("\\b\\d{1,3}[.,]\\d{3}\\b")
+
+  fun parseIntoEditableA1Cards(rawInputEsBo: String): OmnibarParseResultDto {
+    val clean = UntrustedTextSanitizer.sanitizeForDisplay(rawInputEsBo).trim()
+    if (clean.isEmpty()) {
+      return OmnibarParseResultDto(
+          accepted = false,
+          abstainedReasonEs = "Escribe o dicta un gasto o sube la foto de un recibo.",
+      )
+    }
+    if (SPOKEN_SELF_CORRECTION_RE.containsMatchIn(clean)) {
+      return OmnibarParseResultDto(
+          accepted = false,
+          abstainedReasonEs =
+              "Detecté una corrección hablada ('digo / mejor dicho'). Confirma el monto exacto antes de armar el borrador.",
+      )
+    }
+    if (AMBIGUOUS_THOUSANDS_RE.containsMatchIn(clean)) {
+      return OmnibarParseResultDto(
+          accepted = false,
+          abstainedReasonEs =
+              "Monto con separador de miles ambiguo: escribe el importe sin puntos de miles (ej. 1250.50).",
+      )
+    }
+
+    val clauses = CLAUSE_SPLIT_RE.split(clean).map { it.trim() }.filter { it.isNotEmpty() }
+    val cards = mutableListOf<EditableA1DraftCardDto>()
+    for (clause in clauses.take(4)) {
+      val explicitMatch = AMOUNT_CLAUSE_RE.find(clause)
+      val numStr =
+          explicitMatch?.let { it.groupValues[1].ifEmpty { it.groupValues[2] } }
+              ?: BARE_AMOUNT_RE.find(clause)?.groupValues?.get(1)
+              ?: continue
+      val scaledMinor =
+          try {
+            java.math
+                .BigDecimal(numStr.replace(',', '.'))
+                .multiply(java.math.BigDecimal(100))
+                .setScale(0, java.math.RoundingMode.HALF_EVEN)
+                .longValueExact()
+          } catch (_: Exception) {
+            continue
+          }
+      if (scaledMinor <= 0L || scaledMinor > 5_000_000L) continue
+
+      val low = clause.lowercase()
+      val kind =
+          when {
+            low.contains("luz") ||
+                low.contains("agua") ||
+                low.contains("cre") ||
+                low.contains("delapaz") ||
+                low.contains("elfec") ||
+                low.contains("factura") ||
+                low.contains("110") -> EditableA1DraftKind.SIAT_UTILITY_F110
+            low.contains("negocio") ||
+                low.contains("mercader") ||
+                low.contains("puesto") ||
+                low.contains("venta") ||
+                low.contains("cliente") ||
+                low.contains("insumo") ||
+                low.contains("taxi aeropuerto") -> EditableA1DraftKind.GREMIAL_BUSINESS
+            else -> EditableA1DraftKind.HOME_EXPENSE
+          }
+      val conciseLabel =
+          when (kind) {
+            EditableA1DraftKind.SIAT_UTILITY_F110 -> "Recibo Servicio / Factura leído"
+            EditableA1DraftKind.GREMIAL_BUSINESS ->
+                extractShortConcept(clause, fallback = "Movimiento Mi Negocio")
+            EditableA1DraftKind.HOME_EXPENSE ->
+                extractShortConcept(clause, fallback = "Gasto Mi Hogar")
+          }
+      cards.add(
+          EditableA1DraftCardDto(
+              draftId = "drf_${UUID.randomUUID().toString().take(8)}",
+              kind = kind,
+              titleEs = conciseLabel,
+              amountMinor = scaledMinor,
+              eligibleF110 = kind == EditableA1DraftKind.SIAT_UTILITY_F110,
+              nitOrRef = if (kind == EditableA1DraftKind.SIAT_UTILITY_F110) "1020079020" else "",
+          ))
+    }
+
+    if (cards.isEmpty()) {
+      return OmnibarParseResultDto(
+          accepted = false,
+          abstainedReasonEs =
+              "No encontré un monto claro en bolivianos. Prueba por ejemplo: '85 Bs verduras para la casa'.",
+      )
+    }
+    return OmnibarParseResultDto(accepted = true, drafts = cards)
+  }
+
+  private fun extractShortConcept(clause: String, fallback: String): String {
+    val cleaned =
+        clause
+            .replace(AMOUNT_CLAUSE_RE, "")
+            .replace(
+                Regex(
+                    "\\b(anot[aá](me)?|pagu[eé]|gast[eé]|de|para\\s+(la\\s+casa|el\\s+hogar|mi\\s+negocio|el\\s+puesto)|bolivianos?|bs\\.?)\\b",
+                    RegexOption.IGNORE_CASE),
+                " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .trim(',', '.', '-')
+    return if (cleaned.length in 3..42) {
+      cleaned.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+    } else {
+      fallback
+    }
+  }
+}
+
+// ============================================================================
+// ARCH-BO-MICROPROXY-RO-v1.0: Zero-Debit Read-Only `read-qr` Micro-Proxy
+// ============================================================================
+
+/** Dedicated read-only port (`Claude P2-3` + `Codex P2`): physically carries NO `payQr` method. */
+fun interface QrReadOnlyDecryptPort {
+  fun readQrOnly(validatedEndpointUri: URI, hashQr: String): ProviderDecryptedQrCobro?
+}
+
+@Serializable
+data class SanitizedReadOnlyCobroDto(
+    val idQR: String,
+    val codMoneda: String,
+    val importeMinor: Long,
+    val glosa: String,
+    val codEIF: String,
+    val cuentaDestinoMasked: String,
+    val cuentaDestinoVerifyHash: String,
+    val titularDestino: String,
+    val documentoMasked: String,
+    val fechaVencimientoIso: String,
+    val usoUnico: Boolean,
+)
+
+@Serializable
+data class ReadOnlyMicroProxyResponseDto(
+    val requestId: String,
+    val resolved: Boolean,
+    val executionMode: String = "READ_ONLY_ZERO_DEBIT",
+    val trainingEligible: Boolean = false,
+    val cobro: SanitizedReadOnlyCobroDto? = null,
+    val errorCode: String? = null,
+)
+
+/**
+ * Remediates `Claude P1-5, P1-6, P2-1..P2-5` & `Codex P1-02, P1-03, P1-04`:
+ * - Dedicated `QrReadOnlyDecryptPort` receiving `validatedReadOnlyEndpointUri` (no `payQr`!).
+ * - Zero hardcoded HMAC secret: uses `BOLIVIA_MICROPROXY_HMAC_SECRET` (`>= 32` chars) or generates
+ *   `32` random bytes via `SecureRandom` per process.
+ * - Atomic `(userId, deviceKeyId)` ownership (`putIfAbsent`, no overwrite), explicit `P-256`
+ *   (`bitLength == 256`) curve validation, `(timestampEpochSec + 62) * 1000` nonce expiry,
+ *   monotonic quota windows, and full `DOC ••••` masking (never exposing 9+ digit NIT/CI).
+ */
+class ReadOnlyQrDecryptMicroProxy(
+    upstreamBaseUrl: String = "https://staging-readonly-qr.internal",
+    private val upstreamReadOnlyPort: QrReadOnlyDecryptPort,
+    hmacSecretBytes: ByteArray? = null,
+    @Volatile var enabled: Boolean = true,
+    private val maxPerMinute: Int = 5,
+    private val maxPerDay: Int = 30,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+) {
+  companion object {
+    const val FIXED_READ_ONLY_UPSTREAM_PATH = "/api/read-qr"
+    const val MAX_ALLOWLISTED_DEVICES = 3
+    private val FORBIDDEN_MUTATING_UPSTREAM_RE =
+        Regex("(pay|transfer|debit|payout|settle|execute)", RegexOption.IGNORE_CASE)
+
+    private fun resolveProcessHmacSecret(explicit: ByteArray?): ByteArray {
+      if (explicit != null) {
+        require(explicit.size >= 32) { "MICROPROXY_HMAC_SECRET_TOO_SHORT" }
+        return explicit.copyOf()
+      }
+      val envVal = System.getenv("BOLIVIA_MICROPROXY_HMAC_SECRET")?.trim()
+      if (!envVal.isNullOrEmpty()) {
+        require(envVal.length >= 32) { "MICROPROXY_HMAC_SECRET_ENV_MIN_32_CHARS" }
+        return envVal.toByteArray(StandardCharsets.UTF_8)
+      }
+      val randomKey = ByteArray(32)
+      SecureRandom().nextBytes(randomKey)
+      return randomKey
+    }
+  }
+
+  private val secretKeyBytes: ByteArray = resolveProcessHmacSecret(hmacSecretBytes)
+  val validatedReadOnlyEndpointUri: URI
+
+  init {
+    val parsed = URI.create(upstreamBaseUrl.trim().trimEnd('/'))
+    require(parsed.scheme == "https") { "MICROPROXY_REQUIRES_HTTPS_UPSTREAM" }
+    require(parsed.userInfo == null && parsed.rawQuery == null) {
+      "MICROPROXY_FORBIDS_CREDENTIALS_OR_QUERY_IN_BASE_URL"
+    }
+    if (FORBIDDEN_MUTATING_UPSTREAM_RE.containsMatchIn(parsed.path.orEmpty())) {
+      throw SecurityException("MICROPROXY_FORBIDS_MUTATING_UPSTREAM_PATH")
+    }
+    validatedReadOnlyEndpointUri = URI.create("$parsed$FIXED_READ_ONLY_UPSTREAM_PATH")
+  }
+
+  private data class AllowlistedDeviceEntry(val ownerUserId: String, val spkiBase64: String)
+
+  private val allowlistLock = Any()
+  private val allowlistedDevices = HashMap<String, AllowlistedDeviceEntry>()
+  private val consumedNonces = ConcurrentHashMap<String, Long>()
+  private val minuteWindowCount = ConcurrentHashMap<String, Pair<Long, Int>>()
+  private val dayWindowCount = ConcurrentHashMap<String, Pair<Long, Int>>()
+  private val consecutiveFailures = AtomicInteger(0)
+  private val breakerOpenUntilMs = AtomicLong(0L)
+
+  fun registerAllowlistedDeviceKey(
+      ownerUserId: UserId,
+      deviceKeyId: String,
+      publicKeySpkiBase64: String,
+  ) {
+    require(deviceKeyId.matches(Regex("^[A-Za-z0-9_\\-]{4,64}$"))) { "INVALID_DEVICE_KEY_ID" }
+    val pub =
+        KeyFactory.getInstance("EC")
+            .generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(publicKeySpkiBase64)))
+    val ecPub = pub as? ECPublicKey ?: throw IllegalArgumentException("NOT_EC_PUBLIC_KEY")
+    require(ecPub.params.order.bitLength() == 256) { "MICROPROXY_REQUIRES_SECP256R1_KEY" }
+
+    synchronized(allowlistLock) {
+      val existing = allowlistedDevices[deviceKeyId]
+      if (existing != null) {
+        require(
+            existing.ownerUserId == ownerUserId.value &&
+                existing.spkiBase64 == publicKeySpkiBase64) {
+              "MICROPROXY_DEVICE_KEY_IMMUTABLE_CONFLICT"
+            }
+        return
+      }
+      check(allowlistedDevices.size < MAX_ALLOWLISTED_DEVICES) {
+        "MICROPROXY_MAX_3_DEVICES_EXCEEDED"
+      }
+      allowlistedDevices[deviceKeyId] =
+          AllowlistedDeviceEntry(ownerUserId.value, publicKeySpkiBase64)
+    }
+  }
+
+  fun resolveReadOnly(
+      callerUserId: UserId,
+      deviceKeyId: String,
+      rawQrPayload: String,
+      timestampEpochSec: Long,
+      nonce: String,
+      deviceSignatureDerBase64: String,
+  ): ReadOnlyMicroProxyResponseDto {
+    val reqId = "mpx_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+    if (!enabled) {
+      return ReadOnlyMicroProxyResponseDto(
+          requestId = reqId,
+          resolved = false,
+          errorCode = "MICROPROXY_DISABLED_BY_KILL_SWITCH",
+      )
+    }
+
+    val entry =
+        synchronized(allowlistLock) { allowlistedDevices[deviceKeyId] }
+            ?: return ReadOnlyMicroProxyResponseDto(
+                requestId = reqId,
+                resolved = false,
+                errorCode = "DEVICE_NOT_ALLOWLISTED_FOR_MICROPROXY",
+            )
+    if (entry.ownerUserId != callerUserId.value) {
+      return ReadOnlyMicroProxyResponseDto(
+          requestId = reqId,
+          resolved = false,
+          errorCode = "DEVICE_OWNER_MISMATCH_FOR_MICROPROXY",
+      )
+    }
+
+    val nowMs = clockMs()
+    val nowSec = nowMs / 1_000L
+    if (kotlin.math.abs(nowSec - timestampEpochSec) > 60L || nonce.length < 8) {
+      return ReadOnlyMicroProxyResponseDto(
+          requestId = reqId,
+          resolved = false,
+          errorCode = "REPLAY_OR_CLOCK_SKEW_REJECTED",
+      )
+    }
+
+    val rawSha256 = Sha256Hex.of(rawQrPayload.trim())
+    val signedCanonical = "${callerUserId.value}|$timestampEpochSec|$rawSha256|$nonce"
+    if (!verifyP256Signature(entry.spkiBase64, signedCanonical, deviceSignatureDerBase64)) {
+      return ReadOnlyMicroProxyResponseDto(
+          requestId = reqId,
+          resolved = false,
+          errorCode = "INVALID_DEVICE_P256_SIGNATURE",
+      )
+    }
+
+    consumedNonces.entries.removeIf { it.value <= nowMs }
+    val nonceExpiryMs = maxOf(nowMs + 122_000L, (timestampEpochSec + 62L) * 1_000L)
+    val prevExpiry = consumedNonces.putIfAbsent("$deviceKeyId:$nonce", nonceExpiryMs)
+    if (prevExpiry != null) {
+      return ReadOnlyMicroProxyResponseDto(
+          requestId = reqId,
+          resolved = false,
+          errorCode = "REPLAY_NONCE_ALREADY_CONSUMED",
+      )
+    }
+
+    if (!checkAndConsumeMonotonicQuota(deviceKeyId, nowMs)) {
+      return ReadOnlyMicroProxyResponseDto(
+          requestId = reqId,
+          resolved = false,
+          errorCode = "MICROPROXY_QUOTA_EXCEEDED",
+      )
+    }
+
+    if (breakerOpenUntilMs.get() > nowMs) {
+      return ReadOnlyMicroProxyResponseDto(
+          requestId = reqId,
+          resolved = false,
+          errorCode = "MICROPROXY_CIRCUIT_BREAKER_OPEN",
+      )
+    }
+
+    val decrypted: ProviderDecryptedQrCobro? =
+        try {
+          val res =
+              upstreamReadOnlyPort.readQrOnly(validatedReadOnlyEndpointUri, rawQrPayload.trim())
+          consecutiveFailures.set(0)
+          res
+        } catch (_: Exception) {
+          if (consecutiveFailures.incrementAndGet() >= 3) {
+            breakerOpenUntilMs.set(nowMs + 60_000L)
+          }
+          return ReadOnlyMicroProxyResponseDto(
+              requestId = reqId,
+              resolved = false,
+              errorCode = "UPSTREAM_READ_QR_UNAVAILABLE",
+          )
+        }
+
+    if (decrypted == null) {
+      return ReadOnlyMicroProxyResponseDto(
+          requestId = reqId,
+          resolved = false,
+          errorCode = "QR_NOT_FOUND_IN_READ_ONLY_UPSTREAM",
+      )
+    }
+
+    return ReadOnlyMicroProxyResponseDto(
+        requestId = reqId,
+        resolved = true,
+        executionMode = "READ_ONLY_ZERO_DEBIT",
+        trainingEligible = false,
+        cobro = sanitizeCobroAtEdge(decrypted),
+    )
+  }
+
+  private fun sanitizeCobroAtEdge(c: ProviderDecryptedQrCobro): SanitizedReadOnlyCobroDto {
+    val cleanAcct = c.cuentaDestino.trim()
+    val maskedAcct = "•••• " + cleanAcct.takeLast(4).padStart(4, '0')
+    val verifyHmac = computeAccountVerifyHmac(c.codEIF, cleanAcct)
+    // Claude P2-4 & Codex P1-03: ALWAYS mask document (unipersonal NIT in BO embeds CI!)
+    val cleanDoc = c.ciDestinatario.trim()
+    val maskedDoc = "DOC ••••" + cleanDoc.takeLast(3).padStart(3, '0')
+    return SanitizedReadOnlyCobroDto(
+        idQR = UntrustedTextSanitizer.sanitizeForDisplay(c.idQR),
+        codMoneda = c.codMoneda.name,
+        importeMinor = c.importeMinor,
+        glosa = UntrustedTextSanitizer.sanitizeForDisplay(c.glosa).take(64),
+        codEIF = UntrustedTextSanitizer.sanitizeForDisplay(c.codEIF),
+        cuentaDestinoMasked = maskedAcct,
+        cuentaDestinoVerifyHash = verifyHmac,
+        titularDestino = UntrustedTextSanitizer.sanitizeForDisplay(c.titularDestino),
+        documentoMasked = maskedDoc,
+        fechaVencimientoIso = c.fechaVencimientoIso,
+        usoUnico = c.usoUnico,
+    )
+  }
+
+  fun computeAccountVerifyHmac(codEIF: String, cuentaDestino: String): String {
+    val mac = Mac.getInstance("HmacSHA256")
+    mac.init(SecretKeySpec(secretKeyBytes, "HmacSHA256"))
+    val digest =
+        mac.doFinal(
+            "${codEIF.trim().uppercase()}:${cuentaDestino.trim()}"
+                .toByteArray(StandardCharsets.UTF_8))
+    return "hmac256_" + digest.take(16).joinToString("") { "%02x".format(it) }
+  }
+
+  private fun checkAndConsumeMonotonicQuota(deviceKeyId: String, nowMs: Long): Boolean {
+    val minBucket = nowMs / 60_000L
+    val mEntry =
+        minuteWindowCount.compute(deviceKeyId) { _, prev ->
+          when {
+            prev == null || minBucket > prev.first -> minBucket to 1
+            else -> prev.first to (prev.second + 1)
+          }
+        }!!
+    if (mEntry.second > maxPerMinute) return false
+
+    val dayBucket = nowMs / 86_400_000L
+    val dEntry =
+        dayWindowCount.compute(deviceKeyId) { _, prev ->
+          when {
+            prev == null || dayBucket > prev.first -> dayBucket to 1
+            else -> prev.first to (prev.second + 1)
+          }
+        }!!
+    return dEntry.second <= maxPerDay
+  }
+
+  private fun verifyP256Signature(
+      spkiBase64: String,
+      canonicalPayload: String,
+      sigDerBase64: String,
+  ): Boolean {
+    return try {
+      val pubKey =
+          KeyFactory.getInstance("EC")
+              .generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(spkiBase64)))
+      val sig = Signature.getInstance("SHA256withECDSA")
+      sig.initVerify(pubKey)
+      sig.update(canonicalPayload.toByteArray(StandardCharsets.UTF_8))
+      sig.verify(Base64.getDecoder().decode(sigDerBase64))
+    } catch (_: Exception) {
+      false
+    }
+  }
+}

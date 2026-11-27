@@ -9,6 +9,21 @@ test.describe("Zensy Asistente Bolivia — 100% PRD E2E, Degraded QR Decode & WC
     await page.goto("/");
     await expect(page.getByTestId("bolivia-product-title")).toHaveText("Zensy Asistente Bolivia");
 
+    // 0. Samsung Galaxy Z Fold 7 Unfolded (884x1008) Dual-Pane + Cover (412x915) WCAG 2.2 AA
+    await page.setViewportSize({ width: 884, height: 1008 });
+    await expect(page.getByTestId("bolivia-zfold7-live-copilot-pane")).toBeVisible();
+    await expect(page.getByTestId("bolivia-inline-ai-copilot-card")).toBeVisible();
+    await page.getByTestId("bolivia-ai-chip-dictate-expense").click();
+    await expect(page.getByText("Confirmar Borrador").first()).toBeVisible();
+    expect(
+      (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
+        .violations
+    ).toEqual([]);
+
+    await page.setViewportSize({ width: 412, height: 915 });
+    await expect(page.getByTestId("bolivia-zfold7-live-copilot-pane")).toHaveCount(0);
+    await page.setViewportSize({ width: 1280, height: 900 });
+
     // 1. Real Degraded JPEG QR Upload (`REQ-B03` / `REQ-B04` via BarcodeDetector / jsQR)
     const qr = qrcode(0, "M");
     qr.addData("BCB1:ENC:50700CIDRE99_CRE_TIMEOUT_TEST_21400");

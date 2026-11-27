@@ -337,6 +337,40 @@ export async function createBrowserP256Signer(): Promise<{
   publicKeySpkiBase64: string;
   signCanonical: (canonicalJson: string) => Promise<string>;
 }> {
+  const nativeBridge = (
+    globalThis as unknown as {
+      ZensyNativeBridge?: {
+        getOrCreateStrongBoxKeyJson?: () => string;
+        signCanonicalDerBase64?: (canonicalJson: string) => string;
+      };
+    }
+  ).ZensyNativeBridge;
+  if (
+    nativeBridge &&
+    typeof nativeBridge.getOrCreateStrongBoxKeyJson === "function" &&
+    typeof nativeBridge.signCanonicalDerBase64 === "function"
+  ) {
+    try {
+      const meta = JSON.parse(nativeBridge.getOrCreateStrongBoxKeyJson()) as {
+        keyId?: string;
+        publicKeySpkiBase64?: string;
+      };
+      if (meta.keyId && meta.publicKeySpkiBase64) {
+        return {
+          keyId: meta.keyId,
+          publicKeySpkiBase64: meta.publicKeySpkiBase64,
+          signCanonical: async (canonicalJson: string) => {
+            const sig = nativeBridge.signCanonicalDerBase64!(canonicalJson);
+            if (!sig) throw new Error("STRONGBOX_SIGN_FAILED");
+            return sig;
+          }
+        };
+      }
+    } catch {
+      // Fallback to WebCrypto P-256 if native keystore unavailable
+    }
+  }
+
   const kp = await globalThis.crypto.subtle.generateKey(
     { name: "ECDSA", namedCurve: "P-256" },
     false,
