@@ -15,6 +15,7 @@ import {
   computeRcIva13MinorHalfEven,
   computeSingleLedgerGremialClose,
   createBrowserP256Signer,
+  createReadOnlyMicroProxyP256Signer,
   cryptoRandomHex,
   formatMoneyMinor,
   formatPlainDecimalMinor,
@@ -165,6 +166,25 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
     typeof window !== "undefined" ? window.innerWidth >= 740 : false
   );
   const [offlineQueuedCount, setOfflineQueuedCount] = useState<number>(0);
+  const roSignerRef = useRef<Awaited<ReturnType<typeof createReadOnlyMicroProxyP256Signer>> | null>(
+    null
+  );
+  const [enrollCodeInput, setEnrollCodeInput] = useState<string>("");
+  const [flywheelLiveStatus, setFlywheelLiveStatus] = useState<{
+    externalFastGatewayConfigured: boolean;
+    geminiConfigured: boolean;
+    openAiConfigured: boolean;
+    microProxyEnabled: boolean;
+    microProxyUpstreamMode: string;
+    enrolledDeviceKeyIds: string[];
+  }>({
+    externalFastGatewayConfigured: false,
+    geminiConfigured: false,
+    openAiConfigured: false,
+    microProxyEnabled: true,
+    microProxyUpstreamMode: "LOCAL_SANDBOX",
+    enrolledDeviceKeyIds: []
+  });
   const [assistantLog, setAssistantLog] = useState<
     Array<{
       prompt: string;
@@ -228,8 +248,29 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
   }
 
   async function refreshLiveBackendState(): Promise<void> {
-    const data = await apiCallJson("/api/bolivia/v1/state", "GET");
+    const [data, fw] = await Promise.all([
+      apiCallJson("/api/bolivia/v1/state", "GET"),
+      apiCallJson<{
+        externalFastGatewayConfigured?: boolean;
+        geminiConfigured?: boolean;
+        openAiConfigured?: boolean;
+        microProxyEnabled?: boolean;
+        microProxyUpstreamMode?: string;
+        enrolledDeviceKeyIds?: string[];
+      }>("/api/bolivia/v1/flywheel-status", "GET")
+    ]);
     if (data) applyServerSnapshot(data);
+    if (fw) {
+      setFlywheelLiveStatus((prev) => ({
+        externalFastGatewayConfigured:
+          fw.externalFastGatewayConfigured ?? prev.externalFastGatewayConfigured,
+        geminiConfigured: fw.geminiConfigured ?? prev.geminiConfigured,
+        openAiConfigured: fw.openAiConfigured ?? prev.openAiConfigured,
+        microProxyEnabled: fw.microProxyEnabled ?? prev.microProxyEnabled,
+        microProxyUpstreamMode: fw.microProxyUpstreamMode ?? prev.microProxyUpstreamMode,
+        enrolledDeviceKeyIds: fw.enrolledDeviceKeyIds ?? prev.enrolledDeviceKeyIds
+      }));
+    }
   }
 
   useEffect(() => {
@@ -259,6 +300,24 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
       .then((data) => {
         if (!cancelled && data) {
           applyServerSnapshot(data);
+          return fetch(`${apiBaseUrl}/api/bolivia/v1/flywheel-status`, {
+            headers,
+            credentials: "same-origin"
+          }).then((fr) => (fr.ok ? fr.json() : null));
+        }
+        return null;
+      })
+      .then((fw) => {
+        if (!cancelled && fw) {
+          setFlywheelLiveStatus((prev) => ({
+            externalFastGatewayConfigured:
+              fw.externalFastGatewayConfigured ?? prev.externalFastGatewayConfigured,
+            geminiConfigured: fw.geminiConfigured ?? prev.geminiConfigured,
+            openAiConfigured: fw.openAiConfigured ?? prev.openAiConfigured,
+            microProxyEnabled: fw.microProxyEnabled ?? prev.microProxyEnabled,
+            microProxyUpstreamMode: fw.microProxyUpstreamMode ?? prev.microProxyUpstreamMode,
+            enrolledDeviceKeyIds: fw.enrolledDeviceKeyIds ?? prev.enrolledDeviceKeyIds
+          }));
         }
       })
       .catch(() => {
@@ -1617,6 +1676,20 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
         remainingSessionTurns?: number;
       }>("/api/bolivia/v1/assistant", "POST", { prompt: q, aiEnabled }).then((srv) => {
         if (srv) {
+          setAssistantLog((prev) => {
+            if (prev.length === 0) return prev;
+            const [head, ...rest] = prev;
+            if (!head || head.prompt !== q) return prev;
+            return [
+              {
+                ...head,
+                reply: srv.replyMarkdown || head.reply,
+                toolTag: srv.executedToolName ?? head.toolTag,
+                modelTag: srv.modelVersionTag ?? head.modelTag
+              },
+              ...rest
+            ];
+          });
           void refreshLiveBackendState();
         }
       });
@@ -1681,6 +1754,100 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
     setChallengeModal(null);
     setExportedCsvPreview("");
     setStatusBanner("Laboratorio restablecido al estado canónico QWB-1.");
+  }
+
+  async function handleEnrollZFold7StrongBox() {
+    const signer = roSignerRef.current ?? (await createReadOnlyMicroProxyP256Signer());
+    roSignerRef.current = signer;
+    if (apiBaseUrl === undefined) {
+      setFlywheelLiveStatus((prev) => ({
+        ...prev,
+        enrolledDeviceKeyIds: Array.from(new Set([...prev.enrolledDeviceKeyIds, signer.keyId]))
+      }));
+      setStatusBanner(
+        `Llave StrongBox ${signer.keyId} enrolada en modo local para Micro-Proxy read-qr (Bs 0,00 riesgo).`
+      );
+      return;
+    }
+    const tsSec = Math.floor(Date.now() / 1000);
+    const popPayload = `ENROLL|${snapshot.userId}|${signer.keyId}|${tsSec}`;
+    const popSig = await signer.signPipePayload(popPayload);
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (sandboxBearerToken) {
+      headers.Authorization = `Bearer ${sandboxBearerToken}`;
+    } else if (enrollCodeInput.trim()) {
+      headers["X-ZFold7-Enrollment-Code"] = enrollCodeInput.trim();
+    }
+    try {
+      const r = await fetch(`${apiBaseUrl}/api/bolivia/v1/microproxy/register-device`, {
+        method: "POST",
+        headers,
+        credentials: "same-origin",
+        body: JSON.stringify({
+          keyId: signer.keyId,
+          publicKeySpkiBase64: signer.publicKeySpkiBase64,
+          platform: signer.hardwareBacked ? "STRONGBOX_ZFOLD7" : "WEBAUTHN_RO",
+          popTimestampEpochSec: tsSec,
+          popSignatureDerBase64: popSig
+        })
+      });
+      if (!r.ok) {
+        setStatusBanner(
+          "Ingresa tu código de enrolamiento Z Fold 7 válido para registrar tu llave StrongBox en el Micro-Proxy."
+        );
+        return;
+      }
+      setEnrollCodeInput("");
+      await refreshLiveBackendState();
+      setStatusBanner(
+        `Z Fold 7 StrongBox (${signer.keyId}) enrolado con Proof-of-Possession ECDSA P-256 en el Micro-Proxy read-qr.`
+      );
+    } catch {
+      setStatusBanner("Sin conexión al enrolar llave StrongBox en el Micro-Proxy.");
+    }
+  }
+
+  async function handleResolveQrViaMicroProxy() {
+    const rawQr =
+      manualPayloadDraft.trim() || "BCB1:ENC:ZFOLD7_LIVE_FARMACORP_2027_08650";
+    const signer = roSignerRef.current ?? (await createReadOnlyMicroProxyP256Signer());
+    roSignerRef.current = signer;
+    if (apiBaseUrl === undefined) {
+      handleShareIntake({
+        rawPayload: SHARE_PRESETS.CIDRE_TIMEOUT.rawPayload,
+        sourceHint: `Micro-Proxy Solo-Lectura (${signer.keyId})`,
+        expectedMerchantHint: expectedMerchantDraft,
+        userNote: "Descifrado sin pay-qr (Bs 0,00 riesgo)"
+      });
+      return;
+    }
+    const tsSec = Math.floor(Date.now() / 1000);
+    const nonce = `mpx_${cryptoRandomHex(8)}`;
+    const rawSha = await sha256HexBrowser(rawQr);
+    const sig = await signer.signPipePayload(`${snapshot.userId}|${tsSec}|${rawSha}|${nonce}`);
+    const res = await apiCallJson<{
+      resolved: boolean;
+      errorCode?: string | null;
+      cobro?: { titularDestino: string; codEIF: string; cuentaDestinoMasked: string; importeMinor: number };
+    }>("/api/bolivia/v1/microproxy/read-qr-only", "POST", {
+      deviceKeyId: signer.keyId,
+      rawQrPayload: rawQr,
+      timestampEpochSec: tsSec,
+      nonce,
+      deviceSignatureDerBase64: sig,
+      saveToVault: true
+    });
+    if (!res || !res.resolved || !res.cobro) {
+      setStatusBanner(
+        `Micro-Proxy read-qr rechazó o no encontró el QR (${res?.errorCode ?? "ENROLAR_PRIMERO"}). Enrola tu llave Z Fold 7 primero.`
+      );
+      return;
+    }
+    await refreshLiveBackendState();
+    setManualPayloadDraft("");
+    setStatusBanner(
+      `Micro-Proxy Solo-Lectura (Bs 0,00 riesgo): ${res.cobro.titularDestino} (${res.cobro.codEIF} ${res.cobro.cuentaDestinoMasked} · ${formatMoneyMinor(res.cobro.importeMinor)}) guardado en Bóveda.`
+    );
   }
 
   return (
@@ -2307,6 +2474,81 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
                   ))}
                 </div>
               )}
+              <div
+                style={{
+                  marginTop: "10px",
+                  paddingTop: "10px",
+                  borderTop: `1px solid ${colors.border}`,
+                  display: "flex",
+                  flexWrap: "wrap",
+                  gap: "8px",
+                  alignItems: "center",
+                  fontSize: "12px"
+                }}
+              >
+                <span style={{ fontWeight: 700, color: colors.muted }}>
+                  StrongBox Z Fold 7 ({flywheelLiveStatus.enrolledDeviceKeyIds.length}/3 enrolados):
+                </span>
+                {flywheelLiveStatus.enrolledDeviceKeyIds.length === 0 ? (
+                  <>
+                    <input
+                      type="password"
+                      aria-label="Código de enrolamiento StrongBox Z Fold 7"
+                      data-testid="bolivia-zfold7-enroll-code-input"
+                      placeholder="Código operador Z Fold 7"
+                      value={enrollCodeInput}
+                      onChange={(e) => setEnrollCodeInput(e.target.value)}
+                      style={{
+                        padding: "6px 10px",
+                        borderRadius: "8px",
+                        border: `1px solid ${colors.border}`,
+                        backgroundColor: colors.solidMoneyBg,
+                        color: colors.text,
+                        fontSize: "12px",
+                        maxWidth: "170px"
+                      }}
+                    />
+                    <button
+                      type="button"
+                      data-testid="bolivia-zfold7-enroll-btn"
+                      onClick={() => void handleEnrollZFold7StrongBox()}
+                      style={{
+                        padding: "6px 12px",
+                        borderRadius: "8px",
+                        border: `1px solid ${colors.border}`,
+                        backgroundColor: colors.solidMoneyBg,
+                        color: colors.text,
+                        fontSize: "12px",
+                        fontWeight: 800,
+                        cursor: "pointer"
+                      }}
+                    >
+                      Enrolar StrongBox Z Fold 7
+                    </button>
+                  </>
+                ) : (
+                  <code style={{ fontWeight: 700 }}>
+                    {flywheelLiveStatus.enrolledDeviceKeyIds.join(", ")}
+                  </code>
+                )}
+                <button
+                  type="button"
+                  data-testid="bolivia-zfold7-readqr-btn"
+                  onClick={() => void handleResolveQrViaMicroProxy()}
+                  style={{
+                    padding: "6px 12px",
+                    borderRadius: "8px",
+                    border: `1px solid ${colors.border}`,
+                    backgroundColor: colors.solidMoneyBg,
+                    color: colors.text,
+                    fontSize: "12px",
+                    fontWeight: 800,
+                    cursor: "pointer"
+                  }}
+                >
+                  Leer QR en Micro-Proxy (Bs 0,00)
+                </button>
+              </div>
             </section>
           )}
 
@@ -4452,11 +4694,27 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
               Motor Dual Rápido + Fábrica Soberana (RN-B27)
             </div>
             <div style={{ color: colors.muted }}>
-              Carril caliente: <code>Gemini 3.8 Flash + OpenAI (store=false)</code> · Sombra:{" "}
-              <code>Gemma 4 E4B</code> minando desacuerdos <code>0% PII</code>.
+              Carril caliente:{" "}
+              <code>
+                {flywheelLiveStatus.externalFastGatewayConfigured
+                  ? `ACTIVO (${[
+                      flywheelLiveStatus.geminiConfigured ? "Gemini 3.8 Flash" : "",
+                      flywheelLiveStatus.openAiConfigured ? "OpenAI gpt-5-mini" : ""
+                    ]
+                      .filter(Boolean)
+                      .join(" + ")} · store=false)`
+                  : "Gemini 3.8 Flash + OpenAI (store=false)"}
+              </code>{" "}
+              · Sombra: <code>Gemma 4 E4B</code> minando desacuerdos <code>0% PII</code>.
             </div>
             <div style={{ color: colors.muted, marginTop: "4px" }}>
-              Micro-Proxy <code>read-qr</code>: <strong>Solo lectura · Bs 0,00 riesgo</strong>.
+              Micro-Proxy <code>read-qr</code>:{" "}
+              <strong>
+                {flywheelLiveStatus.microProxyUpstreamMode === "HTTP_ISOLATED_CLOUDRUN"
+                  ? "Cloud Run Aislado CONECTADO · Bs 0,00 riesgo"
+                  : "Solo lectura · Bs 0,00 riesgo"}
+              </strong>
+              .
             </div>
           </div>
         </aside>

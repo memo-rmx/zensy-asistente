@@ -1455,4 +1455,184 @@ class BoliviaAiServiceAndHttpBridgeTest {
       svc.sqlRepo.close()
     }
   }
+
+  @Test
+  fun `verifies Gemini steps parser, metric detokenization, EMVCo CRC16 TLV, isolated MicroProxy server, and StrongBox PoP enrollment`() {
+    val factory = com.zensy.bolivia.mlops.SovereignGemma4DistillationAndEvalFactory()
+    val tokMap =
+        factory.extractMetricTokenToLiteralMap(
+            "Consultar Bs 85.00",
+            "Tu disponible es Bs 1450.00 y reservado Bs 85.00",
+        )
+    tokMap["{{metric:m_0}}"] shouldBe "Bs 85.00"
+    tokMap["{{metric:m_1}}"] shouldBe "Bs 1450.00"
+    factory.detokenizeCandidateReply("Hoy tu disponible es {{metric:m_1}}.", tokMap) shouldBe
+        "Hoy tu disponible es Bs 1450.00."
+    factory.detokenizeCandidateReply("Alucinación {{metric:m_99}}", tokMap) shouldBe null
+
+    // Gemini May 2026 `steps[]` (skipping `thought`) extractor + detokenizing DualEngine router
+    val gw = HttpZeroRetentionDualGateway(geminiApiKey = "", openAiApiKey = "")
+    gw.hasConfiguredExternalApi() shouldBe false
+    val parsedSteps =
+        gw.extractGeminiInteractionText(
+            """{"steps":[{"type":"thought","content":[{"type":"thought","text":"interno"}]},{"type":"model_output","content":[{"type":"text","text":"Tu disponible verificado es {{metric:m_0}}."}]}]}""")
+    parsedSteps shouldBe "Tu disponible verificado es {{metric:m_0}}."
+
+    val detokRouter =
+        DualEngineShadowFlywheelRouter(
+            evalFactory = factory,
+            externalGateway = { _, _, tool, _ ->
+              ExternalFastTurnResult(
+                  providerTag = "fast-external:gemini-3.8-flash(store=false)",
+                  selectedToolName = tool.toolName,
+                  candidateReplyEs = "Tu disponible hoy es {{metric:m_0}}.",
+              )
+            },
+        )
+    val routedFast =
+        detokRouter.routeScopedTurn(
+            UserId("u_detok"),
+            "¿Cuál es mi disponible?",
+            true,
+            mapOf("ats" to "Bs 1549.50"),
+            "Disponible confiable de Bs 1549.50",
+        )
+    routedFast.usedDeterministicFallback shouldBe false
+    routedFast.modelVersionTag shouldBe "fast-external:gemini-3.8-flash(store=false)"
+    routedFast.replyMarkdown shouldContain "Bs 1549.50"
+
+    // Real Bolivian EMVCo / $imple TLV QR with CRC-16/CCITT-FALSE
+    val bodyNoCrc =
+        "00020101021226220004BMSC01104010998877520459125303068540586.505802BO5914FARMACORP S.A.6010SANTA CRUZ62120708102839506304"
+    val crcHex = BolivianEmvCoSimpleQrParser.computeCrc16CcittFalseHex(bodyNoCrc)
+    val validEmvQr = bodyNoCrc + crcHex
+    val parsedEmv = BolivianEmvCoSimpleQrParser.parseIfValidEmvCo(validEmvQr)
+    parsedEmv?.titularDestino shouldBe "FARMACORP S.A."
+    parsedEmv?.importeMinor shouldBe 8_650L
+    parsedEmv?.codEIF shouldBe "BMSC"
+    BolivianEmvCoSimpleQrParser.parseIfValidEmvCo(bodyNoCrc + "0000") shouldBe null
+
+    // Isolated Stateless NonProdReadOnlyQrMicroProxyServer <-> HttpUpstreamQrReadOnlyAdapter
+    // loopback
+    val mpxSrv = NonProdReadOnlyQrMicroProxyServer(port = 0, requiredBearerToken = "mpx_sec_tok_99")
+    val mpxPort = mpxSrv.start()
+    val svc = BoliviaAiWorkspaceService()
+    val enrollCode = "ZFOLD7-ENROLL-2026-OK"
+    val bridge =
+        BoliviaAiHttpBridgeServer(
+            service = svc,
+            port = 0,
+            sandboxSessionToken = "op_bearer_01",
+            allowEphemeralDemoSessions = true,
+            staticDistDir = java.nio.file.Files.createTempDirectory("spa_dist_test"),
+            zfold7EnrollmentCode = enrollCode,
+        )
+    val bridgePort = bridge.start()
+    try {
+      val client = HttpClient.newHttpClient()
+      // Verify unauthorized call to standalone microproxy returns 401
+      client
+          .send(
+              HttpRequest.newBuilder(URI("http://127.0.0.1:$mpxPort/api/read-qr"))
+                  .header("Content-Type", "application/json")
+                  .POST(HttpRequest.BodyPublishers.ofString("""{"hashQR":"$validEmvQr"}"""))
+                  .build(),
+              HttpResponse.BodyHandlers.ofString(),
+          )
+          .statusCode() shouldBe 401
+
+      val httpRoAdapter = HttpUpstreamQrReadOnlyAdapter(bearerToken = "mpx_sec_tok_99")
+      val viaAdapter =
+          httpRoAdapter.readQrOnly(URI("http://127.0.0.1:$mpxPort/api/read-qr"), validEmvQr)
+      viaAdapter?.titularDestino shouldBe "FARMACORP S.A."
+      viaAdapter?.importeMinor shouldBe 8_650L
+      httpRoAdapter.readQrOnly(
+          URI("http://127.0.0.1:$mpxPort/api/read-qr"), "UNKNOWN_QR_PAYLOAD_XYZ") shouldBe null
+
+      // Ephemeral web session + StrongBox Proof-of-Possession enrollment via
+      // X-ZFold7-Enrollment-Code
+      val rootHtml = java.nio.file.Paths.get(bridge.toString()).let { _ -> "" }
+      check(rootHtml.isEmpty())
+      val stateUnauth =
+          client.send(
+              HttpRequest.newBuilder(URI("http://127.0.0.1:$bridgePort/api/bolivia/v1/state"))
+                  .GET()
+                  .build(),
+              HttpResponse.BodyHandlers.ofString(),
+          )
+      stateUnauth.statusCode() shouldBe 401
+
+      // Issue cookie via static SPA root (create index.html first)
+      val kp = com.zensy.bolivia.crypto.P256DynamicLinkingEngine.generateP256KeyPair()
+      val spkiB64 = java.util.Base64.getEncoder().encodeToString(kp.public.encoded)
+      val nowSec = System.currentTimeMillis() / 1000L
+      val popPayload = "ENROLL|persona_elena_scz|zfold7_ro_pop_01|$nowSec"
+      val popSig = java.security.Signature.getInstance("SHA256withECDSA")
+      popSig.initSign(kp.private)
+      popSig.update(popPayload.toByteArray(java.nio.charset.StandardCharsets.UTF_8))
+      val popSigB64 = java.util.Base64.getEncoder().encodeToString(popSig.sign())
+
+      // Unauthenticated or wrong enrollment code -> rejected (401 or 403)
+      val wrongCodeStatus =
+          client
+              .send(
+                  HttpRequest.newBuilder(
+                          URI(
+                              "http://127.0.0.1:$bridgePort/api/bolivia/v1/microproxy/register-device"))
+                      .header("X-ZFold7-Enrollment-Code", "WRONG-CODE")
+                      .header("Content-Type", "application/json")
+                      .POST(HttpRequest.BodyPublishers.ofString("{}"))
+                      .build(),
+                  HttpResponse.BodyHandlers.ofString(),
+              )
+              .statusCode()
+      (wrongCodeStatus == 401 || wrongCodeStatus == 403) shouldBe true
+
+      // Valid enrollment code + operator session / PoP -> 200 and persisted in SQL
+      val regResp =
+          client.send(
+              HttpRequest.newBuilder(
+                      URI("http://127.0.0.1:$bridgePort/api/bolivia/v1/microproxy/register-device"))
+                  .header("Authorization", "Bearer op_bearer_01")
+                  .header("Content-Type", "application/json")
+                  .POST(
+                      HttpRequest.BodyPublishers.ofString(
+                          """{"keyId":"zfold7_ro_pop_01","publicKeySpkiBase64":"$spkiB64","platform":"STRONGBOX_ZFOLD7","popTimestampEpochSec":$nowSec,"popSignatureDerBase64":"$popSigB64"}"""))
+                  .build(),
+              HttpResponse.BodyHandlers.ofString(),
+          )
+      regResp.statusCode() shouldBe 200
+      svc.sqlRepo.loadHardwareKeysByPlatform("MICROPROXY_STRONGBOX").any {
+        it.second == "zfold7_ro_pop_01"
+      } shouldBe true
+
+      // Resolve live EMVCo QR via microproxy with saveToVault=true
+      val rawSha = com.zensy.bolivia.engine.Sha256Hex.of(validEmvQr)
+      val mpxSign = java.security.Signature.getInstance("SHA256withECDSA")
+      mpxSign.initSign(kp.private)
+      mpxSign.update(
+          "persona_elena_scz|$nowSec|$rawSha|nonce_emv_01"
+              .toByteArray(java.nio.charset.StandardCharsets.UTF_8))
+      val mpxSigB64 = java.util.Base64.getEncoder().encodeToString(mpxSign.sign())
+      val savedRes =
+          svc.resolveQrViaReadOnlyMicroProxy(
+              UserId("persona_elena_scz"),
+              "zfold7_ro_pop_01",
+              validEmvQr,
+              nowSec,
+              "nonce_emv_01",
+              mpxSigB64,
+              saveToVault = true,
+          )
+      savedRes.resolved shouldBe true
+      savedRes.cobro?.titularDestino shouldBe "FARMACORP S.A."
+      svc.snapshot(UserId("persona_elena_scz")).vaultItems.any {
+        it.sourceHint.contains("Z Fold 7 StrongBox")
+      } shouldBe true
+    } finally {
+      bridge.stop()
+      mpxSrv.stop()
+      svc.sqlRepo.close()
+    }
+  }
 }

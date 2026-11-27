@@ -241,6 +241,15 @@ data class ConfirmA1DraftHttpReq(
 )
 
 @Serializable
+data class MicroProxyEnrollDeviceHttpReq(
+    val keyId: String,
+    val publicKeySpkiBase64: String,
+    val platform: String = "STRONGBOX_ZFOLD7",
+    val popTimestampEpochSec: Long = 0L,
+    val popSignatureDerBase64: String = "",
+)
+
+@Serializable
 data class MicroProxyRegisterDeviceResp(
     val registered: Boolean,
     val deviceKeyId: String,
@@ -253,6 +262,7 @@ data class MicroProxyReadQrHttpReq(
     val timestampEpochSec: Long,
     val nonce: String,
     val deviceSignatureDerBase64: String,
+    val saveToVault: Boolean = false,
 )
 
 class BoliviaAiHttpBridgeServer(
@@ -287,6 +297,8 @@ class BoliviaAiHttpBridgeServer(
     private val allowCloudRunHostPattern: Boolean = !System.getenv("K_SERVICE").isNullOrBlank(),
     private val allowEphemeralDemoSessions: Boolean =
         System.getenv("BOLIVIA_EPHEMERAL_DEMO_SESSIONS")?.equals("true", ignoreCase = true) == true,
+    private val zfold7EnrollmentCode: String =
+        System.getenv("BOLIVIA_ZFOLD7_ENROLLMENT_CODE")?.trim().orEmpty(),
 ) {
   private data class EphemeralWebSession(val userId: UserId, val expiresAtMs: Long)
 
@@ -298,6 +310,8 @@ class BoliviaAiHttpBridgeServer(
   private var executor: java.util.concurrent.ExecutorService? = null
   private val secureRandom = java.security.SecureRandom()
   private val webSessions = java.util.concurrent.ConcurrentHashMap<String, EphemeralWebSession>()
+  private val enrollmentFailsByUser =
+      java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Int>>()
 
   companion object {
     private const val MAX_REQUEST_BYTES = 32 * 1024
@@ -679,15 +693,52 @@ class BoliviaAiHttpBridgeServer(
       }
     }
     srv.createContext("/api/bolivia/v1/microproxy/register-device") { ex ->
-      // Claude P1-5: device enrollment requires operator Bearer token (blocks anonymous visitors)
       val authHdr = ex.requestHeaders.getFirst("Authorization")?.trim().orEmpty()
-      if (!authHdr.startsWith("Bearer ")) {
+      val enrollHdr = ex.requestHeaders.getFirst("X-ZFold7-Enrollment-Code")?.trim().orEmpty()
+      val hasBearer = authHdr.startsWith("Bearer ")
+      if (!hasBearer && enrollHdr.isEmpty()) {
         respondJson(ex, 403, """{"error":"OPERATOR_BEARER_REQUIRED_FOR_MICROPROXY_ENROLLMENT"}""")
         return@createContext
       }
       handlePost(ex) { uid, body ->
-        val req = json.decodeFromString<RegisterKeyHttpReq>(body)
-        service.registerMicroProxyDeviceKey(uid, req.keyId, req.publicKeySpkiBase64)
+        if (!hasBearer) {
+          val nowHour = System.currentTimeMillis() / 3_600_000L
+          val currentFails =
+              enrollmentFailsByUser.compute(uid.value) { _, prev ->
+                if (prev == null || prev.first != nowHour) nowHour to 0 else prev
+              }!!
+          if (currentFails.second >= 8) {
+            throw SecurityException("MICROPROXY_ENROLLMENT_LOCKED_TRY_NEXT_HOUR")
+          }
+          val codeOk =
+              zfold7EnrollmentCode.length >= 8 &&
+                  MessageDigest.isEqual(
+                      enrollHdr.toByteArray(StandardCharsets.UTF_8),
+                      zfold7EnrollmentCode.toByteArray(StandardCharsets.UTF_8),
+                  )
+          if (!codeOk) {
+            enrollmentFailsByUser.compute(uid.value) { _, prev ->
+              val base = if (prev == null || prev.first != nowHour) 0 else prev.second
+              nowHour to (base + 1)
+            }
+            throw SecurityException("OPERATOR_BEARER_REQUIRED_FOR_MICROPROXY_ENROLLMENT")
+          }
+        }
+        val req = json.decodeFromString<MicroProxyEnrollDeviceHttpReq>(body)
+        if (!hasBearer) {
+          val nowSec = System.currentTimeMillis() / 1_000L
+          require(kotlin.math.abs(nowSec - req.popTimestampEpochSec) <= 60L) {
+            "ENROLLMENT_POP_TIMESTAMP_EXPIRED"
+          }
+          val popCanonical = "ENROLL|${uid.value}|${req.keyId}|${req.popTimestampEpochSec}"
+          require(
+              verifyEcdsaP256Spki(
+                  req.publicKeySpkiBase64, popCanonical, req.popSignatureDerBase64)) {
+                "INVALID_STRONGBOX_PROOF_OF_POSSESSION"
+              }
+        }
+        service.registerMicroProxyDeviceKey(
+            uid, req.keyId, req.publicKeySpkiBase64, allowVerifiedOwnerRebind = true)
         json.encodeToString(
             MicroProxyRegisterDeviceResp(registered = true, deviceKeyId = req.keyId))
       }
@@ -703,6 +754,7 @@ class BoliviaAiHttpBridgeServer(
                 req.timestampEpochSec,
                 req.nonce,
                 req.deviceSignatureDerBase64,
+                req.saveToVault,
             ))
       }
     }
@@ -952,6 +1004,8 @@ class BoliviaAiHttpBridgeServer(
       respondJson(ex, 200, block(uid))
     } catch (_: NoSuchElementException) {
       respondJson(ex, 404, """{"error":"NOT_FOUND"}""")
+    } catch (se: SecurityException) {
+      respondJson(ex, 403, """{"error":${json.encodeToString(sanitizeErrorCode(se))}}""")
     } catch (e: Exception) {
       respondJson(ex, 400, """{"error":${json.encodeToString(sanitizeErrorCode(e))}}""")
     }
@@ -985,6 +1039,8 @@ class BoliviaAiHttpBridgeServer(
       respondJson(ex, 200, block(uid, body))
     } catch (_: NoSuchElementException) {
       respondJson(ex, 404, """{"error":"NOT_FOUND"}""")
+    } catch (se: SecurityException) {
+      respondJson(ex, 403, """{"error":${json.encodeToString(sanitizeErrorCode(se))}}""")
     } catch (e: Exception) {
       respondJson(ex, 400, """{"error":${json.encodeToString(sanitizeErrorCode(e))}}""")
     }
@@ -1009,7 +1065,10 @@ class BoliviaAiHttpBridgeServer(
       ex.responseHeaders.set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
     }
     ex.responseHeaders.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-    ex.responseHeaders.set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+    ex.responseHeaders.set(
+        "Access-Control-Allow-Headers",
+        "Content-Type, Authorization, X-ZFold7-Enrollment-Code",
+    )
     ex.responseHeaders.set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
     ex.responseHeaders.set("X-Robots-Tag", "noindex, nofollow")
     ex.responseHeaders.set("X-Content-Type-Options", "nosniff")
@@ -1028,6 +1087,14 @@ class BoliviaAiHttpBridgeServer(
 
 fun main() {
   val port = System.getenv("PORT")?.toIntOrNull() ?: 8091
+  val role = System.getenv("BOLIVIA_SERVER_ROLE")?.trim()?.uppercase().orEmpty()
+  if (role == "READ_ONLY_MICROPROXY") {
+    val mpx = NonProdReadOnlyQrMicroProxyServer(port = port)
+    val boundMpx = mpx.start()
+    println("Zensy Read-Only QR Micro-Proxy (pay-qr disabled) listening on port $boundMpx")
+    Thread.currentThread().join()
+    return
+  }
   val srv = BoliviaAiHttpBridgeServer(port = port)
   val bound = srv.start()
   println("Zensy Asistente Bolivia HTTP bridge listening on port $bound")

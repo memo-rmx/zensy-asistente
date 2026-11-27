@@ -154,13 +154,7 @@ class BoliviaAiWorkspaceService(
     private val partnerCartPort: AssistedWebToQrPort? = null,
     val dynamicLinking: P256DynamicLinkingEngine = P256DynamicLinkingEngine(),
     customTriRouter: SovereignLlmRouterPort? = null,
-    val readOnlyMicroProxy: ReadOnlyQrDecryptMicroProxy =
-        ReadOnlyQrDecryptMicroProxy(
-            upstreamReadOnlyPort = { _, hashQr ->
-              qrRail.readQr(hashQr, "SOVEREIGN_MICROPROXY_RO")
-            },
-            enabled = System.getenv("MICROPROXY_READ_QR_ENABLED")?.lowercase() != "false",
-        ),
+    val readOnlyMicroProxy: ReadOnlyQrDecryptMicroProxy = buildDefaultReadOnlyMicroProxy(qrRail),
     private val receiptOcr: ReceiptAndInvoiceOcrPort = SafeAbstainingReceiptOcrEngine(),
     private val voiceEngine: PrivateVoiceExpenseDraftEngine = PrivateVoiceExpenseDraftEngine(),
     private val diasporaEngine: DiasporaQuoteAndBillPort = DeterministicDiasporaBillEngine(),
@@ -204,6 +198,32 @@ class BoliviaAiWorkspaceService(
 
     fun hasPromptInjection(text: String): Boolean =
         PROMPT_INJECTION_PATTERNS.any { it.containsMatchIn(text) }
+
+    fun buildDefaultReadOnlyMicroProxy(
+        fallbackRail: QrRailResolutionAndPayPort
+    ): ReadOnlyQrDecryptMicroProxy {
+      val envUpstream = System.getenv("MICROPROXY_READ_QR_UPSTREAM_URL")?.trim().orEmpty()
+      val isEnabled = System.getenv("MICROPROXY_READ_QR_ENABLED")?.lowercase() != "false"
+      return if (envUpstream.startsWith("https://")) {
+        val httpPort = HttpUpstreamQrReadOnlyAdapter()
+        ReadOnlyQrDecryptMicroProxy(
+            upstreamBaseUrl = envUpstream,
+            upstreamReadOnlyPort = { uri, hashQr ->
+              httpPort.readQrOnly(uri, hashQr)
+                  ?: fallbackRail.readQr(hashQr, "SOVEREIGN_MICROPROXY_RO")
+            },
+            enabled = isEnabled,
+        )
+      } else {
+        ReadOnlyQrDecryptMicroProxy(
+            upstreamReadOnlyPort = { _, hashQr ->
+              BolivianEmvCoSimpleQrParser.parseIfValidEmvCo(hashQr)
+                  ?: fallbackRail.readQr(hashQr, "SOVEREIGN_MICROPROXY_RO")
+            },
+            enabled = isEnabled,
+        )
+      }
+    }
   }
 
   private data class SettledTx(val txId: String, val amountMinor: Long)
@@ -257,6 +277,27 @@ class BoliviaAiWorkspaceService(
     val dbPass = System.getenv("BOLIVIA_DB_PASS") ?: ""
     runLiquibaseMigrations(jdbcUrl, dbUser, dbPass)
     sqlRepo = BoliviaExposedSqlRepository(jdbcUrl, dbUser, dbPass)
+    if (qrRail is SyntheticTesabizQrRailAdapter) {
+      qrRail.putCustomQrFixture(
+          NonProdReadOnlyQrMicroProxyServer.LIVE_ZFOLD7_FARMACORP_FIXTURE,
+          ProviderDecryptedQrCobro(
+              idQR = "QRC-ZF7-FCORP-2027",
+              codMoneda = com.zensy.bolivia.ports.CurrencyCode.BOB,
+              importeMinor = 8_650L,
+              glosa = "FARMACORP EQUIPETROL DEMO Z FOLD 7",
+              codEIF = "BMSC",
+              cuentaDestino = "4010998877",
+              cuentaDestinoMasked = "****8877",
+              titularDestino = "FARMACORP S.A.",
+              ciDestinatario = "1028395027",
+              fechaVencimientoIso = "2027-12-31T23:59:59-04:00",
+              usoUnico = true,
+              codigoLectura = "LEC-ZF7-2027",
+          ))
+    }
+    sqlRepo.loadHardwareKeysByPlatform("MICROPROXY_STRONGBOX").forEach { (uid, kid, spki) ->
+      runCatching { readOnlyMicroProxy.registerAllowlistedDeviceKey(UserId(uid), kid, spki) }
+    }
     seedDefaults()
   }
 
@@ -460,12 +501,16 @@ class BoliviaAiWorkspaceService(
     check(operatingEnvironment == BoliviaOperatingEnvironment.SANDBOX_SYNTHETIC) {
       "UNATTESTED_BROWSER_KEY_FORBIDDEN_IN_PRODUCTION"
     }
+    // Codex P1-3: strictly lock unattested /register-key to WEBAUTHN_SANDBOX (never
+    // MICROPROXY_STRONGBOX)
+    val safePlatform =
+        if (platform == "WEBAUTHN_SANDBOX") "WEBAUTHN_SANDBOX" else "WEBAUTHN_SANDBOX"
     val now = clock.millis()
-    sqlRepo.upsertHardwareKey(keyId, userId.value, platform, publicKeySpkiBase64, false, now)
+    sqlRepo.upsertHardwareKey(keyId, userId.value, safePlatform, publicKeySpkiBase64, false, now)
     dynamicLinking.registerDeviceKey(
         userId = userId,
         keyId = keyId,
-        platform = platform,
+        platform = safePlatform,
         publicKeySpkiBase64 = publicKeySpkiBase64,
         attestationVerified = false,
         enrolledAtMs = now,
@@ -1433,6 +1478,9 @@ class BoliviaAiWorkspaceService(
   val flywheelRouter: DualEngineShadowFlywheelRouter =
       DualEngineShadowFlywheelRouter(
           evalFactory = mlopsFactory,
+          realShadowPredictor = { tokenizedPrompt ->
+            BoliviaAgentToolRegistry.selectToolForPrompt(tokenizedPrompt).toolName
+          },
           userConsentLookup = { uid -> trainingConsentByUser.getOrDefault(uid.value, false) },
       )
   val triRouter: SovereignLlmRouterPort = customTriRouter ?: flywheelRouter
@@ -2153,9 +2201,22 @@ class BoliviaAiWorkspaceService(
       userId: UserId,
       deviceKeyId: String,
       publicKeySpkiBase64: String,
+      allowVerifiedOwnerRebind: Boolean = false,
   ) {
     ensurePersona(userId)
-    readOnlyMicroProxy.registerAllowlistedDeviceKey(userId, deviceKeyId, publicKeySpkiBase64)
+    // Claude P2-9: persist SQL first so ownership conflicts fail BEFORE mutating in-memory
+    // allowlist
+    sqlRepo.upsertHardwareKey(
+        deviceKeyId,
+        userId.value,
+        "MICROPROXY_STRONGBOX",
+        publicKeySpkiBase64,
+        false,
+        clock.millis(),
+        allowSameSpkiOwnerRebind = allowVerifiedOwnerRebind,
+    )
+    readOnlyMicroProxy.registerAllowlistedDeviceKey(
+        userId, deviceKeyId, publicKeySpkiBase64, allowVerifiedOwnerRebind)
   }
 
   fun resolveQrViaReadOnlyMicroProxy(
@@ -2165,20 +2226,104 @@ class BoliviaAiWorkspaceService(
       timestampEpochSec: Long,
       nonce: String,
       deviceSignatureDerBase64: String,
+      saveToVault: Boolean = false,
   ): ReadOnlyMicroProxyResponseDto {
     ensurePersona(userId)
-    return readOnlyMicroProxy.resolveReadOnly(
-        callerUserId = userId,
-        deviceKeyId = deviceKeyId,
-        rawQrPayload = rawQrPayload,
-        timestampEpochSec = timestampEpochSec,
-        nonce = nonce,
-        deviceSignatureDerBase64 = deviceSignatureDerBase64,
-    )
+    val res =
+        readOnlyMicroProxy.resolveReadOnly(
+            callerUserId = userId,
+            deviceKeyId = deviceKeyId,
+            rawQrPayload = rawQrPayload,
+            timestampEpochSec = timestampEpochSec,
+            nonce = nonce,
+            deviceSignatureDerBase64 = deviceSignatureDerBase64,
+        )
+    if (saveToVault && res.resolved && res.cobro != null) {
+      val c = res.cobro
+      val isSelfAssertedEmv = c.idQR.startsWith("EMV-")
+      synchronized(lockFor(userId)) {
+        val rawTrim = rawQrPayload.trim()
+        val rawSha = Sha256Hex.of(rawTrim)
+        val list = vaultByUser.getValue(userId.value)
+        if (list.none { it.rawQrSha256 == rawSha && it.state != VaultState.ARCHIVADO }) {
+          // Claude P1-1 (REQ-B06): ONLY bank-decrypted QRs (!isSelfAssertedEmv) can earn
+          // VERIFIED_MERCHANT!
+          val verifiedMatch =
+              if (isSelfAssertedEmv) null
+              else {
+                dynamicLinking.listMerchants().firstOrNull { m ->
+                  !m.frozen &&
+                      readOnlyMicroProxy.computeAccountVerifyHmac(m.codEIF, m.cuentaDestino) ==
+                          c.cuentaDestinoVerifyHash
+                }
+              }
+          val aqLevel =
+              if (verifiedMatch != null) AntiQuishingLevel.VERIFIED_MERCHANT
+              else AntiQuishingLevel.NEW_RECIPIENT_REVIEW
+          val aqReason =
+              when {
+                verifiedMatch != null ->
+                    "Micro-Proxy Solo Lectura (Bs 0,00 riesgo): comercio oficial 4-ojos verificado por HMAC (${verifiedMatch.legalName})."
+                isSelfAssertedEmv ->
+                    "QR EMVCo en texto plano (no cifrado por banco · REQ-B06): revisa titular y cuenta antes de pagar."
+                else ->
+                    "Micro-Proxy Solo Lectura (Bs 0,00 riesgo): destinatario descifrado sin capacidad de débito (${c.titularDestino} · ${c.codEIF} ${c.cuentaDestinoMasked})."
+              }
+          val syntheticCobro =
+              ProviderDecryptedQrCobro(
+                  idQR = c.idQR,
+                  codMoneda =
+                      if (c.codMoneda == "USD") com.zensy.bolivia.ports.CurrencyCode.USD
+                      else com.zensy.bolivia.ports.CurrencyCode.BOB,
+                  importeMinor = c.importeMinor,
+                  glosa = c.glosa,
+                  codEIF = c.codEIF,
+                  cuentaDestino = c.cuentaDestinoMasked,
+                  cuentaDestinoMasked = c.cuentaDestinoMasked,
+                  titularDestino = c.titularDestino,
+                  ciDestinatario = c.documentoMasked,
+                  fechaVencimientoIso = c.fechaVencimientoIso,
+                  usoUnico = c.usoUnico,
+                  codigoLectura = "MPX-RO-${res.requestId}",
+              )
+          val item =
+              VaultQrItem(
+                  id = "vqr_mpx_" + UUID.randomUUID().toString().replace("-", "").take(10),
+                  userId = userId.value,
+                  rawQrSha256 = rawSha,
+                  encryptedRawQr = cryptoVault.encrypt(rawTrim, "${userId.value}:$rawSha"),
+                  qrKind =
+                      if (isSelfAssertedEmv) QrKind.EMV_TLV_COMPAT else QrKind.BCB_ENCRYPTED_QR,
+                  usoUnico = c.usoUnico,
+                  state = VaultState.PENDIENTE,
+                  antiQuishLevel = aqLevel,
+                  antiQuishReason = aqReason,
+                  decryptedCobro = syntheticCobro,
+                  sourceHint = "Z Fold 7 StrongBox → Micro-Proxy read-qr",
+                  userNote = "Solo lectura (Bs 0,00 riesgo)",
+                  plannerCommitmentId = "cmt_mpx_${res.requestId.takeLast(8)}",
+              )
+          list.add(0, item)
+          sqlRepo.upsertVaultQrItem(item, c.cuentaDestinoVerifyHash)
+        }
+      }
+    }
+    return res
   }
 
   fun getFlywheelStatus(userId: UserId): FlywheelStatusSnapshotDto {
     ensurePersona(userId)
-    return flywheelRouter.statusSnapshot()
+    val upstreamMode =
+        if (System.getenv("MICROPROXY_READ_QR_UPSTREAM_URL")?.trim()?.startsWith("https://") ==
+            true)
+            "HTTP_ISOLATED_CLOUDRUN"
+        else "LOCAL_SANDBOX"
+    return flywheelRouter
+        .statusSnapshot()
+        .copy(
+            microProxyEnabled = readOnlyMicroProxy.enabled,
+            microProxyUpstreamMode = upstreamMode,
+            enrolledDeviceKeyIds = readOnlyMicroProxy.listAllowlistedDeviceIdsForUser(userId),
+        )
   }
 }

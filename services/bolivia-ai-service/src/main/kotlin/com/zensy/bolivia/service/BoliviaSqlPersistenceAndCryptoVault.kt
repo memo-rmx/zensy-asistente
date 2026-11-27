@@ -363,16 +363,20 @@ class BoliviaExposedSqlRepository(
       spki: String,
       attested: Boolean,
       enrolledEpochMs: Long,
+      allowSameSpkiOwnerRebind: Boolean = false,
   ) {
     require(keyId.length in 1..96 && spki.length in 1..1024) { "INVALID_KEY_METADATA_LENGTH" }
     transaction(db) {
-      val existingOwner =
+      val existingRow =
           HardwareSigningKeyTable.selectAll()
               .where { HardwareSigningKeyTable.keyId eq keyId }
               .firstOrNull()
-              ?.get(HardwareSigningKeyTable.userId)
+      val existingOwner = existingRow?.get(HardwareSigningKeyTable.userId)
+      val existingSpki = existingRow?.get(HardwareSigningKeyTable.publicKeySpki)
       if (existingOwner != null && existingOwner != userId) {
-        throw IllegalArgumentException("KEY_ID_OWNERSHIP_CONFLICT")
+        if (!allowSameSpkiOwnerRebind || existingSpki != spki) {
+          throw IllegalArgumentException("KEY_ID_OWNERSHIP_CONFLICT")
+        }
       }
       HardwareSigningKeyTable.upsert {
         it[HardwareSigningKeyTable.keyId] = keyId
@@ -385,6 +389,19 @@ class BoliviaExposedSqlRepository(
       }
     }
   }
+
+  fun loadHardwareKeysByPlatform(platformFilter: String): List<Triple<String, String, String>> =
+      transaction(db) {
+        HardwareSigningKeyTable.selectAll()
+            .where { HardwareSigningKeyTable.platform eq platformFilter.take(32) }
+            .map {
+              Triple(
+                  it[HardwareSigningKeyTable.userId],
+                  it[HardwareSigningKeyTable.keyId],
+                  it[HardwareSigningKeyTable.publicKeySpki],
+              )
+            }
+      }
 
   fun upsertVerifiedMerchant(m: com.zensy.bolivia.ports.VerifiedMerchantEntry) {
     transaction(db) {

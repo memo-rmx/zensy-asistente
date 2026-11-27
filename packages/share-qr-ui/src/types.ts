@@ -392,6 +392,104 @@ export async function createBrowserP256Signer(): Promise<{
   };
 }
 
+export async function createReadOnlyMicroProxyP256Signer(): Promise<{
+  keyId: string;
+  publicKeySpkiBase64: string;
+  hardwareBacked: boolean;
+  signPipePayload: (pipePayload: string) => Promise<string>;
+}> {
+  const nativeBridge = (
+    globalThis as unknown as {
+      ZensyNativeBridge?: {
+        getOrCreateReadOnlyStrongBoxKeyJson?: () => string;
+        signReadOnlyMicroProxyDerBase64?: (pipePayload: string) => string;
+      };
+    }
+  ).ZensyNativeBridge;
+  if (
+    nativeBridge &&
+    typeof nativeBridge.getOrCreateReadOnlyStrongBoxKeyJson === "function" &&
+    typeof nativeBridge.signReadOnlyMicroProxyDerBase64 === "function"
+  ) {
+    try {
+      const meta = JSON.parse(nativeBridge.getOrCreateReadOnlyStrongBoxKeyJson()) as {
+        keyId?: string;
+        publicKeySpkiBase64?: string;
+        hardwareBacked?: boolean;
+      };
+      if (meta.keyId && meta.publicKeySpkiBase64) {
+        return {
+          keyId: meta.keyId,
+          publicKeySpkiBase64: meta.publicKeySpkiBase64,
+          hardwareBacked: meta.hardwareBacked ?? true,
+          signPipePayload: async (pipePayload: string) => {
+            const sig = nativeBridge.signReadOnlyMicroProxyDerBase64!(pipePayload);
+            if (!sig) throw new Error("STRONGBOX_RO_SIGN_FAILED");
+            return sig;
+          }
+        };
+      }
+    } catch {
+      // Fallback to WebCrypto P-256 on desktop browser
+    }
+  }
+
+  const kp = await globalThis.crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["sign", "verify"]
+  );
+  const spkiBuf = await globalThis.crypto.subtle.exportKey("spki", kp.publicKey);
+  const keyId = `zfold7_web_ro_${cryptoRandomHex(4)}`;
+  return {
+    keyId,
+    publicKeySpkiBase64: bytesToBase64(new Uint8Array(spkiBuf)),
+    hardwareBacked: false,
+    signPipePayload: async (pipePayload: string) => {
+      // Convert WebCrypto IEEE P1363 (r||s 64 bytes) to ASN.1 DER expected by Java SHA256withECDSA
+      const rawSig = new Uint8Array(
+        await globalThis.crypto.subtle.sign(
+          { name: "ECDSA", hash: "SHA-256" },
+          kp.privateKey,
+          new TextEncoder().encode(pipePayload)
+        )
+      );
+      return bytesToBase64(p1363ToDerEcdsa(rawSig));
+    }
+  };
+}
+
+function p1363ToDerEcdsa(sig64: Uint8Array): Uint8Array {
+  if (sig64.length !== 64) return sig64;
+  const encodeInt = (slice: Uint8Array): Uint8Array => {
+    let start = 0;
+    while (start < slice.length - 1 && slice[start] === 0) start += 1;
+    const trimmed = slice.slice(start);
+    if ((trimmed[0] ?? 0) >= 0x80) {
+      const padded = new Uint8Array(trimmed.length + 1);
+      padded[0] = 0;
+      padded.set(trimmed, 1);
+      return padded;
+    }
+    return trimmed;
+  };
+  const r = encodeInt(sig64.slice(0, 32));
+  const s = encodeInt(sig64.slice(32, 64));
+  const seqLen = 2 + r.length + 2 + s.length;
+  const der = new Uint8Array(2 + seqLen);
+  let o = 0;
+  der[o++] = 0x30;
+  der[o++] = seqLen;
+  der[o++] = 0x02;
+  der[o++] = r.length;
+  der.set(r, o);
+  o += r.length;
+  der[o++] = 0x02;
+  der[o++] = s.length;
+  der.set(s, o);
+  return der;
+}
+
 export function isAllowedSiatUrl(raw: string): URL | null {
   try {
     const u = new URL(raw.trim());

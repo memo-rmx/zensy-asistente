@@ -12,6 +12,9 @@ public final class BoliviaShareQrAppiumPageObjects {
   public static final String SPACE_BUSINESS_BTN = "bolivia-space-business-btn";
   public static final String INLINE_AI_COPILOT_CARD = "bolivia-inline-ai-copilot-card";
   public static final String ZFOLD7_LIVE_COPILOT_PANE = "bolivia-zfold7-live-copilot-pane";
+  public static final String ZFOLD7_ENROLL_CODE_INPUT = "bolivia-zfold7-enroll-code-input";
+  public static final String ZFOLD7_ENROLL_BTN = "bolivia-zfold7-enroll-btn";
+  public static final String ZFOLD7_READQR_BTN = "bolivia-zfold7-readqr-btn";
   public static final String OMNIBAR_INPUT = "bolivia-omnibar-input";
   public static final String OMNIBAR_SUBMIT_BTN = "bolivia-omnibar-submit-btn";
   public static final String TOGGLE_AI_MODE_BTN = "bolivia-toggle-ai-mode";

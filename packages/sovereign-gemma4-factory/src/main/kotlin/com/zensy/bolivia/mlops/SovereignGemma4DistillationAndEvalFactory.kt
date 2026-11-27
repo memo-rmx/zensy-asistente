@@ -125,11 +125,11 @@ class SovereignGemma4DistillationAndEvalFactory {
         Regex("^(SCZ|LPZ|CBB|EAL|ORU|PTS|TJA|SRE|TDD|CIJ)-[A-Z]{3,12}-MACRO$")
     private val PERIOD_MONTH_REGEX = Regex("^20\\d{2}-(0[1-9]|1[0-2])$")
 
-    // Matches prefix ("Bs -90,00", "US$ 250", "Bs 12 345,00") AND suffix ("100 Bs", "1.663,50
-    // bolivianos")
+    // Matches prefix ("Bs -90,00", "US$ 250", "Bs 12 345,00"), suffix ("100 Bs", "1.663,50
+    // bolivianos"), AND bare decimal amounts ("12,34", "85.50") not inside ISO dates
     private val MONEY_LITERAL_REGEX =
         Regex(
-            "(?:(?:Bs\\.?|BOB|USD|US\\u0024|\\u0024US)\\s*-?\\s*(?:\\d{1,3}(?:[., ]\\d{3})+|\\d+)(?:[.,]\\d{1,2})?)|(?:-?\\s*(?:\\d{1,3}(?:[., ]\\d{3})+|\\d+)(?:[.,]\\d{1,2})?\\s*(?:Bs\\.?|BOB|USD|bolivianos?|d[oó]lares?))",
+            "(?:(?:Bs\\.?|BOB|USD|US\\u0024|\\u0024US|\\u0024)\\s*-?\\s*(?:\\d{1,3}(?:[., ]\\d{3})+|\\d+)(?:[.,]\\d{1,2})?)|(?:-?\\s*(?:\\d{1,3}(?:[., ]\\d{3})+|\\d+)(?:[.,]\\d{1,2})?\\s*(?:Bs\\.?|BOB|USD|bolivianos?|d[oó]lares?|pesos?))|(?<![\\d\\-/])\\b\\d{1,5}[.,]\\d{2}\\b(?![\\d\\-/])",
             RegexOption.IGNORE_CASE,
         )
     private val EMAIL_PII_REGEX = Regex("[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}")
@@ -380,7 +380,8 @@ class SovereignGemma4DistillationAndEvalFactory {
     var tokenIndex = 0
     val tokenMap = linkedMapOf<String, String>()
     fun scrub(input: String): String {
-      var text = UntrustedTextSanitizer.sanitizeForDisplay(input)
+      val nfkc = java.text.Normalizer.normalize(input, java.text.Normalizer.Form.NFKC)
+      var text = UntrustedTextSanitizer.sanitizeForDisplay(nfkc)
       // 1. Redact structured JSON name/glosa fields first
       text =
           STRUCTURED_NAME_JSON_FIELD_REGEX.replace(text) { m ->
@@ -433,6 +434,52 @@ class SovereignGemma4DistillationAndEvalFactory {
         metricTokenCount = tokenMap.size,
         zeroPiiVerified = true,
     )
+  }
+
+  /**
+   * Ephemeral in-memory map `{{metric:m_k}} -> verified literal` matching the exact traversal order
+   * of [tokenizeAndSanitizeForDistillation]. Never persisted into [NubefinTokenizedTrace].
+   */
+  fun extractMetricTokenToLiteralMap(
+      rawPrompt: String,
+      rawStructuredTarget: String,
+  ): Map<String, String> {
+    var tokenIndex = 0
+    val literalToToken = linkedMapOf<String, String>()
+    fun scan(input: String) {
+      val nfkc = java.text.Normalizer.normalize(input, java.text.Normalizer.Form.NFKC)
+      val text =
+          STRUCTURED_NAME_JSON_FIELD_REGEX.replace(
+              UntrustedTextSanitizer.sanitizeForDisplay(nfkc)) { m ->
+                "\"${m.groupValues[1]}\":\"[REDACTED_NAME]\""
+              }
+      MONEY_LITERAL_REGEX.findAll(text).forEach { m ->
+        val key = m.value.trim()
+        literalToToken.getOrPut(key) { "{{metric:m_${tokenIndex++}}}" }
+      }
+    }
+    scan(rawPrompt)
+    scan(rawStructuredTarget)
+    return literalToToken.entries.associate { (lit, tok) -> tok to lit }
+  }
+
+  /**
+   * Replaces known `{{metric:m_k}}` placeholders with their authoritative money strings; returns
+   * `null` (fail-closed) if the model hallucinated any unknown or malformed `{...}` placeholder.
+   */
+  fun detokenizeCandidateReply(
+      candidateWithTokens: String,
+      tokenToLiteral: Map<String, String>,
+  ): String? {
+    for (m in TOKEN_PLACEHOLDER_REGEX.findAll(candidateWithTokens)) {
+      if (m.value !in tokenToLiteral) return null
+    }
+    val replaced =
+        TOKEN_PLACEHOLDER_REGEX.replace(candidateWithTokens) { m ->
+          tokenToLiteral.getValue(m.value)
+        }
+    if (replaced.contains('{') || replaced.contains('}')) return null
+    return replaced
   }
 
   /** Currency, sign, and integer-aware `NumberCheck` (`Claude P0-3` + `Codex QWB6-NC-04..05`). */

@@ -37,7 +37,7 @@ class SyntheticTesabizQrRailAdapter : QrRailResolutionAndPayPort {
             cuentaDestinoMasked = "****8821",
             titularDestino = "PAGO TARJETA CREDITO TITULAR",
             ciDestinatario = "4829104",
-            fechaVencimientoIso = "2026-11-28T23:59:59-04:00",
+            fechaVencimientoIso = "2027-12-31T23:59:59-04:00",
             usoUnico = true,
             codigoLectura = "LEC-BNB-992014-OK",
         )
@@ -53,7 +53,7 @@ class SyntheticTesabizQrRailAdapter : QrRailResolutionAndPayPort {
             cuentaDestinoMasked = "****8877",
             titularDestino = "FARMACORP S.A.",
             ciDestinatario = "1028395027",
-            fechaVencimientoIso = "2026-11-26T23:30:00-04:00",
+            fechaVencimientoIso = "2027-12-31T23:59:59-04:00",
             usoUnico = true,
             codigoLectura = "LEC-FCORP-774120-OK",
         )
@@ -69,7 +69,7 @@ class SyntheticTesabizQrRailAdapter : QrRailResolutionAndPayPort {
             cuentaDestinoMasked = "****2345",
             titularDestino = "JUAN CARLOS MAMANI QUISPE",
             ciDestinatario = "8392011",
-            fechaVencimientoIso = "2026-11-27T12:00:00-04:00",
+            fechaVencimientoIso = "2027-12-31T23:59:59-04:00",
             usoUnico = true,
             codigoLectura = "LEC-FRAUD-661902",
         )
@@ -85,7 +85,7 @@ class SyntheticTesabizQrRailAdapter : QrRailResolutionAndPayPort {
             cuentaDestinoMasked = "****2233",
             titularDestino = "CONDOMINIO TORRE EQUIPETROL",
             ciDestinatario = "309944021",
-            fechaVencimientoIso = "2026-11-30T23:59:59-04:00",
+            fechaVencimientoIso = "2027-12-31T23:59:59-04:00",
             usoUnico = true,
             codigoLectura = "LEC-OPENBCB-33019",
         )
@@ -101,7 +101,7 @@ class SyntheticTesabizQrRailAdapter : QrRailResolutionAndPayPort {
             cuentaDestinoMasked = "****6778",
             titularDestino = "COOP RURAL DE ELECTRIFICACION CRE R.L.",
             ciDestinatario = "1028113024",
-            fechaVencimientoIso = "2026-11-29T23:59:59-04:00",
+            fechaVencimientoIso = "2027-12-31T23:59:59-04:00",
             usoUnico = true,
             codigoLectura = "LEC-CIDRE-50700",
         )
@@ -338,7 +338,7 @@ class SyntheticFarmacorpPartnerCartAdapter(
     val suffix = java.util.UUID.randomUUID().toString().replace("-", "").take(8).uppercase()
     val orderRef = "FC-$city-$suffix"
     val rawQr = "BCB1:ENC:FARMACORP_CART_${orderRef}_$expectedTotalMinor"
-    val expIso = "2026-11-28T23:59:59-04:00"
+    val expIso = "2027-12-31T23:59:59-04:00"
     qrRail.putCustomQrFixture(
         rawQr,
         ProviderDecryptedQrCobro(

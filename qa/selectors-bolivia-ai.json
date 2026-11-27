@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "1.5.0",
+  "schemaVersion": "1.6.0",
   "module": "zensy-asistente-bolivia-zfold7-ai-first",
   "selectors": {
     "workspaceRoot": "bolivia-workspace-root",
@@ -11,6 +11,9 @@
     "aiChipReadReceipt": "bolivia-ai-chip-read-receipt",
     "aiChipDictateExpense": "bolivia-ai-chip-dictate-expense",
     "zfold7LiveCopilotPane": "bolivia-zfold7-live-copilot-pane",
+    "zfold7EnrollCodeInput": "bolivia-zfold7-enroll-code-input",
+    "zfold7EnrollBtn": "bolivia-zfold7-enroll-btn",
+    "zfold7ReadQrBtn": "bolivia-zfold7-readqr-btn",
     "multimodalOmnibar": "bolivia-multimodal-omnibar",
     "omnibarInput": "bolivia-omnibar-input",
     "omnibarSubmitBtn": "bolivia-omnibar-submit-btn",

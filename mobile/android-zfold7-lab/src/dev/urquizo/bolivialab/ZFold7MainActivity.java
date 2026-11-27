@@ -62,6 +62,11 @@ public final class ZFold7MainActivity extends Activity {
   private static final String CLOUD_ENTRY_URL = "https://" + CLOUD_HOST + "/";
   private static final String OFFLINE_ENTRY_URL = "https://" + OFFLINE_HTTPS_HOST + "/index.html";
   private static final String PAY_KEYSTORE_ALIAS = "sovereign_zfold7_pay_biometric_p256_v1";
+  private static final String READ_ONLY_KEYSTORE_ALIAS = "sovereign_zfold7_readqr_ro_p256_v1";
+  private static final java.util.regex.Pattern READ_ONLY_SIGN_ALLOWLIST =
+      java.util.regex.Pattern.compile(
+          "^(?:ENROLL\\|[A-Za-z0-9_.\\-]{3,64}\\|[A-Za-z0-9_\\-]{4,64}\\|[0-9]{10}"
+              + "|[A-Za-z0-9_.\\-]{3,64}\\|[0-9]{10}\\|[a-f0-9]{64}\\|[A-Za-z0-9_\\-]{8,64})$");
   private static final String OFFLINE_CSP =
       "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
           + "img-src 'self' data:; connect-src 'self'; frame-src 'none'; child-src 'none'; "
@@ -458,6 +463,81 @@ public final class ZFold7MainActivity extends Activity {
       } catch (Exception e) {
         return "";
       }
+    }
+
+    @JavascriptInterface
+    public String getOrCreateReadOnlyStrongBoxKeyJson() {
+      if (!isCallerTrustedMainFrame()) {
+        return "{}";
+      }
+      try {
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        if (!ks.containsAlias(READ_ONLY_KEYSTORE_ALIAS)) {
+          boolean hasStrongBox =
+              getPackageManager().hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE);
+          try {
+            generateReadOnlyKey(hasStrongBox);
+          } catch (Exception fallbackEx) {
+            generateReadOnlyKey(false);
+          }
+        }
+        PrivateKey priv = (PrivateKey) ks.getKey(READ_ONLY_KEYSTORE_ALIAS, null);
+        KeyFactory kf = KeyFactory.getInstance(priv.getAlgorithm(), "AndroidKeyStore");
+        KeyInfo keyInfo = kf.getKeySpec(priv, KeyInfo.class);
+        boolean isStrongBox = keyInfo.getSecurityLevel() == KeyProperties.SECURITY_LEVEL_STRONGBOX;
+        String levelPrefix = isStrongBox ? "zfold7_ro_strongbox_" : "zfold7_ro_tee_";
+
+        byte[] spki = ks.getCertificate(READ_ONLY_KEYSTORE_ALIAS).getPublicKey().getEncoded();
+        String spkiB64 = Base64.encodeToString(spki, Base64.NO_WRAP);
+        byte[] kidHash = MessageDigest.getInstance("SHA-256").digest(spki);
+        String kidHex =
+            String.format("%02x%02x%02x%02x", kidHash[0], kidHash[1], kidHash[2], kidHash[3]);
+        return "{\"keyId\":\""
+            + levelPrefix
+            + kidHex
+            + "\",\"publicKeySpkiBase64\":\""
+            + spkiB64
+            + "\",\"hardwareBacked\":"
+            + isStrongBox
+            + "}";
+      } catch (Exception e) {
+        return "{}";
+      }
+    }
+
+    @JavascriptInterface
+    public String signReadOnlyMicroProxyDerBase64(String pipePayload) {
+      if (!isCallerTrustedMainFrame()
+          || pipePayload == null
+          || pipePayload.length() > 256
+          || !READ_ONLY_SIGN_ALLOWLIST.matcher(pipePayload).matches()) {
+        return "";
+      }
+      try {
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        PrivateKey priv = (PrivateKey) ks.getKey(READ_ONLY_KEYSTORE_ALIAS, null);
+        if (priv == null) return "";
+        Signature sig = Signature.getInstance("SHA256withECDSA");
+        sig.initSign(priv);
+        sig.update(pipePayload.getBytes(StandardCharsets.UTF_8));
+        return Base64.encodeToString(sig.sign(), Base64.NO_WRAP);
+      } catch (Exception e) {
+        return "";
+      }
+    }
+
+    private void generateReadOnlyKey(boolean useStrongBox) throws Exception {
+      KeyPairGenerator kpg =
+          KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore");
+      KeyGenParameterSpec.Builder b =
+          new KeyGenParameterSpec.Builder(READ_ONLY_KEYSTORE_ALIAS, KeyProperties.PURPOSE_SIGN)
+              .setAlgorithmParameterSpec(new ECGenParameterSpec("secp256r1"))
+              .setDigests(KeyProperties.DIGEST_SHA256)
+              .setIsStrongBoxBacked(useStrongBox);
+      kpg.initialize(b.build());
+      kpg.generateKeyPair();
     }
 
     private void generateBiometricPayKey(boolean useStrongBox) throws Exception {

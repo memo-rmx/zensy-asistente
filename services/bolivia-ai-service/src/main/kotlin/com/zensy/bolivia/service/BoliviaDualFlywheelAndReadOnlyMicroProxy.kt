@@ -1,20 +1,28 @@
 package com.zensy.bolivia.service
 
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import com.zensy.bolivia.adapters.SyntheticTesabizQrRailAdapter
 import com.zensy.bolivia.engine.Sha256Hex
 import com.zensy.bolivia.engine.UntrustedTextSanitizer
 import com.zensy.bolivia.mlops.DistillationProvenance
 import com.zensy.bolivia.mlops.NubefinTokenizedTrace
 import com.zensy.bolivia.mlops.SovereignGemma4DistillationAndEvalFactory
+import com.zensy.bolivia.ports.CurrencyCode
 import com.zensy.bolivia.ports.ProviderDecryptedQrCobro
 import com.zensy.bolivia.ports.RoutedAssistantGeneration
 import com.zensy.bolivia.ports.SovereignLlmRouterPort
 import com.zensy.bolivia.ports.UserId
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.net.InetSocketAddress
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.charset.StandardCharsets
 import java.security.KeyFactory
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.Signature
 import java.security.interfaces.ECPublicKey
@@ -24,13 +32,18 @@ import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -70,15 +83,25 @@ class HttpZeroRetentionDualGateway(
         System.getenv("BOLIVIA_GEMINI_FAST_MODEL")?.trim()?.ifEmpty { null } ?: "gemini-3.8-flash",
     private val openAiModel: String =
         System.getenv("BOLIVIA_OPENAI_FAST_MODEL")?.trim()?.ifEmpty { null } ?: "gpt-5-mini",
-    private val timeoutMs: Long = 2_500L,
+    private val timeoutMs: Long =
+        System.getenv("BOLIVIA_LLM_TIMEOUT_MS")?.trim()?.toLongOrNull()?.coerceIn(1_000L, 12_000L)
+            ?: 8_000L,
 ) : ExternalZeroRetentionGateway {
 
   private val httpClient: HttpClient by lazy {
-    HttpClient.newBuilder().connectTimeout(Duration.ofMillis(1_500L)).build()
+    HttpClient.newBuilder().connectTimeout(Duration.ofMillis(3_000L)).build()
   }
   private val json = Json { ignoreUnknownKeys = true }
+  private val geminiFailures = AtomicInteger(0)
+  private val geminiOpenUntilMs = AtomicLong(0L)
+  private val openAiFailures = AtomicInteger(0)
+  private val openAiOpenUntilMs = AtomicLong(0L)
 
   fun hasConfiguredExternalApi(): Boolean = geminiApiKey.isNotEmpty() || openAiApiKey.isNotEmpty()
+
+  fun isGeminiConfigured(): Boolean = geminiApiKey.isNotEmpty()
+
+  fun isOpenAiConfigured(): Boolean = openAiApiKey.isNotEmpty()
 
   override fun invokeFastZeroRetention(
       sanitizedMetricPrompt: String,
@@ -86,21 +109,36 @@ class HttpZeroRetentionDualGateway(
       defaultTool: AgentToolDescriptor,
       authoritativeMetrics: Map<String, String>,
   ): ExternalFastTurnResult? {
-    if (geminiApiKey.isNotEmpty()) {
-      callGeminiInteractionsZeroRetention(
+    val nowMs = System.currentTimeMillis()
+    if (geminiApiKey.isNotEmpty() && nowMs >= geminiOpenUntilMs.get()) {
+      val gRes =
+          callGeminiInteractionsZeroRetention(
               sanitizedMetricPrompt, tokenizedSystemContext, defaultTool)
-          ?.let {
-            return it
-          }
+      if (gRes != null) {
+        geminiFailures.set(0)
+        return gRes
+      }
+      if (geminiFailures.incrementAndGet() >= 3) {
+        geminiOpenUntilMs.set(nowMs + 30_000L)
+      }
     }
-    if (openAiApiKey.isNotEmpty()) {
-      callOpenAiResponsesZeroRetention(sanitizedMetricPrompt, tokenizedSystemContext, defaultTool)
-          ?.let {
-            return it
-          }
+    if (openAiApiKey.isNotEmpty() && nowMs >= openAiOpenUntilMs.get()) {
+      val oRes =
+          callOpenAiResponsesZeroRetention(
+              sanitizedMetricPrompt, tokenizedSystemContext, defaultTool)
+      if (oRes != null) {
+        openAiFailures.set(0)
+        return oRes
+      }
+      if (openAiFailures.incrementAndGet() >= 3) {
+        openAiOpenUntilMs.set(nowMs + 30_000L)
+      }
     }
     return null
   }
+
+  private fun buildFastSystemInstruction(tokenizedContext: String): String =
+      "Eres Zensy Asistente Bolivia (modo lectura A0 / borrador A1). Responde en español boliviano claro, directo y breve (máximo dos oraciones en prosa, sin listas numeradas, sin porcentajes nuevos ni fechas). Usa únicamente los marcadores exactos {{metric:m_N}} presentes en este contexto tokenizado sin PII: $tokenizedContext. Jamás inventes cifras ni escribas otros dígitos."
 
   private fun callGeminiInteractionsZeroRetention(
       sanitizedPrompt: String,
@@ -108,42 +146,40 @@ class HttpZeroRetentionDualGateway(
       defaultTool: AgentToolDescriptor,
   ): ExternalFastTurnResult? {
     return try {
-      val sys =
-          "Asistente boliviano A0/A1. Contexto tokenizado sin PII: $tokenizedContext. Conserva los marcadores {{metric:m_N}} intactos sin inventar cifras."
+      val sys = buildFastSystemInstruction(tokenizedContext)
       val reqJson =
           buildJsonObject {
                 put("model", geminiModel)
                 put("input", sanitizedPrompt)
                 put("system_instruction", sys)
                 put("store", false)
+                put(
+                    "generation_config",
+                    buildJsonObject {
+                      put("temperature", 0.0)
+                      if (geminiModel.startsWith("gemini-3")) {
+                        put("thinking_level", "low")
+                      }
+                    })
               }
               .toString()
       val req =
           HttpRequest.newBuilder()
               .uri(URI.create("https://generativelanguage.googleapis.com/v1beta/interactions"))
               .timeout(Duration.ofMillis(timeoutMs))
-              .header("Content-Type", "application/json")
+              .header("Content-Type", "application/json; charset=utf-8")
               .header("x-goog-api-key", geminiApiKey)
+              .header("x-zensy-zero-retention", "true")
               .POST(HttpRequest.BodyPublishers.ofString(reqJson, StandardCharsets.UTF_8))
               .build()
       val resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
       if (resp.statusCode() !in 200..299) return null
-      val parsed = json.parseToJsonElement(resp.body()).jsonObject
-      val direct = parsed["output_text"]?.jsonPrimitive?.content?.trim().orEmpty()
-      val fromOutputs =
-          if (direct.isNotEmpty()) direct
-          else {
-            parsed["outputs"]
-                ?.jsonArray
-                ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.content?.trim() }
-                ?.firstOrNull { it.isNotEmpty() }
-                .orEmpty()
-          }
-      if (fromOutputs.isEmpty()) return null
+      val extracted = extractGeminiInteractionText(resp.body()).orEmpty()
+      if (extracted.isEmpty()) return null
       ExternalFastTurnResult(
           providerTag = "fast-external:$geminiModel(store=false)",
           selectedToolName = defaultTool.toolName,
-          candidateReplyEs = fromOutputs,
+          candidateReplyEs = extracted,
           storeFalseEnforced = true,
       )
     } catch (_: Exception) {
@@ -151,14 +187,67 @@ class HttpZeroRetentionDualGateway(
     }
   }
 
+  internal fun extractGeminiInteractionText(rawBody: String): String? =
+      runCatching {
+            val root = json.parseToJsonElement(rawBody).jsonObject
+            root["outputs"]?.let { elem ->
+              if (elem is JsonArray) {
+                for (item in elem) {
+                  val obj = item as? JsonObject ?: continue
+                  obj["text"]
+                      ?.jsonPrimitive
+                      ?.contentOrNull
+                      ?.trim()
+                      ?.takeIf { it.isNotEmpty() }
+                      ?.let {
+                        return@runCatching it
+                      }
+                  (obj["content"] as? JsonArray)?.forEach { part ->
+                    (part as? JsonObject)
+                        ?.get("text")
+                        ?.jsonPrimitive
+                        ?.contentOrNull
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let {
+                          return@runCatching it
+                        }
+                  }
+                }
+              }
+            }
+            root["steps"]?.let { elem ->
+              if (elem is JsonArray) {
+                val collected = mutableListOf<String>()
+                for (step in elem) {
+                  val stepObj = step as? JsonObject ?: continue
+                  if (stepObj["type"]?.jsonPrimitive?.contentOrNull == "thought") continue
+                  (stepObj["content"] as? JsonArray)?.forEach { part ->
+                    val pObj = part as? JsonObject ?: return@forEach
+                    if (pObj["type"]?.jsonPrimitive?.contentOrNull != "thought") {
+                      pObj["text"]
+                          ?.jsonPrimitive
+                          ?.contentOrNull
+                          ?.trim()
+                          ?.takeIf { it.isNotEmpty() }
+                          ?.let { collected += it }
+                    }
+                  }
+                }
+                if (collected.isNotEmpty()) return@runCatching collected.joinToString(" ").trim()
+              }
+            }
+            root["output_text"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+          }
+          .getOrNull()
+
   private fun callOpenAiResponsesZeroRetention(
       sanitizedPrompt: String,
       tokenizedContext: String,
       defaultTool: AgentToolDescriptor,
   ): ExternalFastTurnResult? {
     return try {
-      val sys =
-          "Asistente boliviano A0/A1. Contexto tokenizado sin PII: $tokenizedContext. Conserva los marcadores {{metric:m_N}} intactos sin inventar cifras."
+      val sys = buildFastSystemInstruction(tokenizedContext)
       val reqJson =
           buildJsonObject {
                 put("model", openAiModel)
@@ -219,7 +308,12 @@ data class PerToolFlywheelStatsDto(
 @Serializable
 data class FlywheelStatusSnapshotDto(
     val externalFastGatewayConfigured: Boolean,
+    val geminiConfigured: Boolean = false,
+    val openAiConfigured: Boolean = false,
     val realShadowModelConnected: Boolean,
+    val microProxyEnabled: Boolean = true,
+    val microProxyUpstreamMode: String = "LOCAL_SANDBOX",
+    val enrolledDeviceKeyIds: List<String> = emptyList(),
     val totalFastTurnsServed: Int,
     val totalGraduatedSovereignTurns: Int,
     val minedDisagreementTracesCount: Int,
@@ -361,6 +455,8 @@ class DualEngineShadowFlywheelRouter(
     }
 
     fastTurnsCount.incrementAndGet()
+    val tokenToLiteral =
+        evalFactory.extractMetricTokenToLiteralMap(normalizedPrompt, deterministicSummary)
     val ext =
         externalGateway.invokeFastZeroRetention(
             sanitizedMetricPrompt = outboundTokenized.sanitizedPromptWithTokens,
@@ -368,12 +464,18 @@ class DualEngineShadowFlywheelRouter(
             defaultTool = authoritativeTool,
             authoritativeMetrics = authoritativeMetrics,
         )
+    val detokenizedExt =
+        ext?.candidateReplyEs?.let { evalFactory.detokenizeCandidateReply(it, tokenToLiteral) }
     val rawCandidate =
-        ext?.candidateReplyEs?.let { "$it$gatedNotice" }
+        detokenizedExt?.let { "$it$gatedNotice" }
             ?: "En **Zensy Asistente Bolivia** (`tool:${authoritativeTool.toolName}`): $deterministicSummary$gatedNotice"
-    val modelTag = ext?.providerTag ?: "tri-router:gemma-4-26b-a4b-it-shadow+verified"
+    val modelTag =
+        if (detokenizedExt != null && ext != null) ext.providerTag
+        else "tri-router:gemma-4-26b-a4b-it-shadow+verified"
 
-    val numberOk = evalFactory.passesNumberCheck(rawCandidate, authoritativeMetrics.values)
+    val numberOk =
+        (ext == null || detokenizedExt != null) &&
+            evalFactory.passesNumberCheck(rawCandidate, authoritativeMetrics.values)
     val copyOk = BoliviaAiWorkspaceService.passesCopyLint(rawCandidate)
     return if (numberOk && copyOk) {
       RoutedAssistantGeneration(
@@ -431,8 +533,8 @@ class DualEngineShadowFlywheelRouter(
       minedDisagreements.map { it.trace }
 
   fun statusSnapshot(): FlywheelStatusSnapshotDto {
-    val extConfigured =
-        (externalGateway as? HttpZeroRetentionDualGateway)?.hasConfiguredExternalApi() ?: true
+    val httpGw = externalGateway as? HttpZeroRetentionDualGateway
+    val extConfigured = httpGw?.hasConfiguredExternalApi() ?: true
     val realShadow = realShadowPredictor != null
     val allStored = (minedDisagreements.map { it.trace } + confirmedA1Traces.map { it.trace })
     val verifiedClean =
@@ -460,6 +562,8 @@ class DualEngineShadowFlywheelRouter(
         }
     return FlywheelStatusSnapshotDto(
         externalFastGatewayConfigured = extConfigured,
+        geminiConfigured = httpGw?.isGeminiConfigured() ?: false,
+        openAiConfigured = httpGw?.isOpenAiConfigured() ?: false,
         realShadowModelConnected = realShadow,
         totalFastTurnsServed = fastTurnsCount.get(),
         totalGraduatedSovereignTurns = sovereignGraduatedTurnsCount.get(),
@@ -728,6 +832,7 @@ class ReadOnlyQrDecryptMicroProxy(
       ownerUserId: UserId,
       deviceKeyId: String,
       publicKeySpkiBase64: String,
+      allowVerifiedOwnerRebind: Boolean = false,
   ) {
     require(deviceKeyId.matches(Regex("^[A-Za-z0-9_\\-]{4,64}$"))) { "INVALID_DEVICE_KEY_ID" }
     val pub =
@@ -739,15 +844,21 @@ class ReadOnlyQrDecryptMicroProxy(
     synchronized(allowlistLock) {
       val existing = allowlistedDevices[deviceKeyId]
       if (existing != null) {
-        require(
-            existing.ownerUserId == ownerUserId.value &&
-                existing.spkiBase64 == publicKeySpkiBase64) {
-              "MICROPROXY_DEVICE_KEY_IMMUTABLE_CONFLICT"
-            }
+        require(existing.spkiBase64 == publicKeySpkiBase64) {
+          "MICROPROXY_DEVICE_KEY_IMMUTABLE_CONFLICT"
+        }
+        if (existing.ownerUserId != ownerUserId.value) {
+          require(allowVerifiedOwnerRebind) { "MICROPROXY_DEVICE_KEY_IMMUTABLE_CONFLICT" }
+          allowlistedDevices[deviceKeyId] =
+              AllowlistedDeviceEntry(ownerUserId.value, publicKeySpkiBase64)
+        }
         return
       }
-      check(allowlistedDevices.size < MAX_ALLOWLISTED_DEVICES) {
-        "MICROPROXY_MAX_3_DEVICES_EXCEEDED"
+      val userDeviceCount = allowlistedDevices.values.count { it.ownerUserId == ownerUserId.value }
+      if (userDeviceCount >= MAX_ALLOWLISTED_DEVICES) {
+        val oldestForUser =
+            allowlistedDevices.entries.first { it.value.ownerUserId == ownerUserId.value }.key
+        allowlistedDevices.remove(oldestForUser)
       }
       allowlistedDevices[deviceKeyId] =
           AllowlistedDeviceEntry(ownerUserId.value, publicKeySpkiBase64)
@@ -921,21 +1032,384 @@ class ReadOnlyQrDecryptMicroProxy(
     return dEntry.second <= maxPerDay
   }
 
+  fun listAllowlistedDeviceIdsForUser(ownerUserId: UserId): List<String> =
+      synchronized(allowlistLock) {
+        allowlistedDevices.entries
+            .filter { it.value.ownerUserId == ownerUserId.value }
+            .map { it.key }
+            .sorted()
+      }
+
   private fun verifyP256Signature(
       spkiBase64: String,
       canonicalPayload: String,
       sigDerBase64: String,
-  ): Boolean {
-    return try {
-      val pubKey =
-          KeyFactory.getInstance("EC")
-              .generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(spkiBase64)))
-      val sig = Signature.getInstance("SHA256withECDSA")
-      sig.initVerify(pubKey)
-      sig.update(canonicalPayload.toByteArray(StandardCharsets.UTF_8))
-      sig.verify(Base64.getDecoder().decode(sigDerBase64))
-    } catch (_: Exception) {
-      false
+  ): Boolean = verifyEcdsaP256Spki(spkiBase64, canonicalPayload, sigDerBase64)
+}
+
+fun verifyEcdsaP256Spki(
+    spkiBase64: String,
+    canonicalPayload: String,
+    sigDerBase64: String,
+): Boolean {
+  return try {
+    val pubKey =
+        KeyFactory.getInstance("EC")
+            .generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(spkiBase64)))
+    val ecPub = pubKey as? ECPublicKey ?: return false
+    if (ecPub.params.order.bitLength() != 256) return false
+    val sig = Signature.getInstance("SHA256withECDSA")
+    sig.initVerify(pubKey)
+    sig.update(canonicalPayload.toByteArray(StandardCharsets.UTF_8))
+    sig.verify(Base64.getDecoder().decode(sigDerBase64))
+  } catch (_: Exception) {
+    false
+  }
+}
+
+/**
+ * Outbound read-only HTTP client implementing `Tesabiz` `ReadQrPlano` (`POST /api/read-qr`)
+ * contract (`infoTx` + `infoQR.hashQR` -> `header.codReturn == "0"` + `qrCobro`). Physically has NO
+ * `pay-qr` endpoint, DTO, or method (`Bs 0,00` debit risk).
+ */
+class HttpUpstreamQrReadOnlyAdapter(
+    private val bearerToken: String =
+        System.getenv("BOLIVIA_MICROPROXY_UPSTREAM_TOKEN")?.trim().orEmpty(),
+    private val connectTimeoutMs: Long = 1_500L,
+    private val readTimeoutMs: Long = 3_500L,
+) : QrReadOnlyDecryptPort {
+
+  private val client: HttpClient by lazy {
+    HttpClient.newBuilder().connectTimeout(Duration.ofMillis(connectTimeoutMs)).build()
+  }
+  private val json = Json { ignoreUnknownKeys = true }
+
+  override fun readQrOnly(validatedEndpointUri: URI, hashQr: String): ProviderDecryptedQrCobro? {
+    val reqBody =
+        buildJsonObject {
+              put(
+                  "infoTx",
+                  buildJsonObject {
+                    put("sisOrigen", "ZENSY_BOLIVIA_LAB_RO")
+                    put("codCuenta", "0000000000")
+                  })
+              put(
+                  "infoQR",
+                  buildJsonObject {
+                    put("hashQR", hashQr.trim())
+                    put("info", buildJsonArray {})
+                  })
+            }
+            .toString()
+
+    val builder =
+        HttpRequest.newBuilder(validatedEndpointUri)
+            .timeout(Duration.ofMillis(readTimeoutMs))
+            .header("Content-Type", "application/json; charset=utf-8")
+            .POST(HttpRequest.BodyPublishers.ofString(reqBody, StandardCharsets.UTF_8))
+    if (bearerToken.isNotEmpty()) {
+      builder.header("Authorization", "Bearer $bearerToken")
     }
+    val resp =
+        client.send(builder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+    if (resp.statusCode() == 404) return null
+    check(resp.statusCode() in 200..299) { "UPSTREAM_READ_QR_HTTP_${resp.statusCode()}" }
+
+    val root = json.parseToJsonElement(resp.body()).jsonObject
+    val codReturn =
+        root["header"]?.jsonObject?.get("codReturn")?.jsonPrimitive?.contentOrNull ?: "1"
+    if (codReturn != "0") return null
+    val qc = root["qrCobro"]?.jsonObject ?: return null
+    val importeMinor =
+        qc["importe"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()?.takeIf { it >= 0L }
+            ?: return null
+    val rawAcct = qc["cuentaDestino"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+    val currency =
+        if (qc["codMoneda"]?.jsonPrimitive?.contentOrNull?.uppercase() == "USD") CurrencyCode.USD
+        else CurrencyCode.BOB
+    return ProviderDecryptedQrCobro(
+        idQR = qc["idQR"]?.jsonPrimitive?.contentOrNull.orEmpty().ifEmpty { "QRC-RO-01" },
+        codMoneda = currency,
+        importeMinor = importeMinor,
+        glosa = qc["glosa"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+        codEIF = qc["codEIF"]?.jsonPrimitive?.contentOrNull.orEmpty().ifEmpty { "SIMPLE_BO" },
+        cuentaDestino = rawAcct.ifEmpty { "0000" },
+        cuentaDestinoMasked = "****" + rawAcct.takeLast(4).padStart(4, '0'),
+        titularDestino =
+            qc["titularDestino"]?.jsonPrimitive?.contentOrNull.orEmpty().ifEmpty { "TITULAR QR" },
+        ciDestinatario =
+            qc["ciDestinatario"]?.jsonPrimitive?.contentOrNull.orEmpty().ifEmpty { "000" },
+        fechaVencimientoIso =
+            qc["fechaVencimiento"]?.jsonPrimitive?.contentOrNull ?: "2027-12-31T23:59:59-04:00",
+        usoUnico = qc["usoUnico"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: true,
+        codigoLectura =
+            root["codigoLectura"]?.jsonPrimitive?.contentOrNull.orEmpty().ifEmpty { "LEC-RO" },
+    )
+  }
+}
+
+/**
+ * Deterministic read-only parser for real Bolivian EMVCo / `$imple` QR TLV payloads (`000201...`
+ * with `CRC-16/CCITT-FALSE` `0x1021` integrity check). Zero network mutations, `Bs 0,00` risk.
+ */
+object BolivianEmvCoSimpleQrParser {
+  fun parseIfValidEmvCo(raw: String): ProviderDecryptedQrCobro? {
+    val trimmed = raw.trim()
+    if (!trimmed.startsWith("000201") || trimmed.length !in 24..2048) return null
+    val crcTagIdx = trimmed.length - 8
+    if (trimmed.substring(crcTagIdx, crcTagIdx + 4) != "6304") return null
+    val expectedCrc = trimmed.substring(crcTagIdx + 4).uppercase()
+    val computedCrc = computeCrc16CcittFalseHex(trimmed.substring(0, crcTagIdx + 4))
+    if (expectedCrc != computedCrc) return null
+
+    val tags = parseTopLevelTlv(trimmed.substring(0, crcTagIdx)) ?: return null
+    val merchantName = tags["59"]?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val currency =
+        when (tags["53"]?.trim()) {
+          "840" -> CurrencyCode.USD
+          else -> CurrencyCode.BOB
+        }
+    val amountMinor =
+        tags["54"]
+            ?.trim()
+            ?.takeIf { it.matches(Regex("^\\d{1,8}(?:\\.\\d{1,2})?$")) }
+            ?.let {
+              runCatching {
+                    BigDecimal(it)
+                        .multiply(BigDecimal(100))
+                        .setScale(0, RoundingMode.HALF_EVEN)
+                        .longValueExact()
+                  }
+                  .getOrNull()
+            }
+            ?.coerceAtLeast(0L) ?: 0L
+
+    var eif = "SIMPLE_BCB"
+    var acct = "0000"
+    for ((k, v) in tags) {
+      val tagNum = k.toIntOrNull() ?: continue
+      if (tagNum in 26..51) {
+        val sub = parseTopLevelTlv(v)
+        if (sub != null) {
+          eif = sub["00"]?.take(16)?.uppercase()?.ifEmpty { eif } ?: eif
+          acct = sub["01"]?.takeLast(12)?.ifEmpty { acct } ?: acct
+        }
+        break
+      }
+    }
+    val addData = tags["62"]?.let { parseTopLevelTlv(it) }
+    val glosa = addData?.get("08") ?: addData?.get("05") ?: tags["60"] ?: "QR EMVCo Bolivia"
+    val idQr = "EMV-" + Sha256Hex.of(trimmed).take(10).uppercase()
+    return ProviderDecryptedQrCobro(
+        idQR = idQr,
+        codMoneda = currency,
+        importeMinor = amountMinor,
+        glosa = glosa,
+        codEIF = eif,
+        cuentaDestino = acct,
+        cuentaDestinoMasked = "****" + acct.takeLast(4).padStart(4, '0'),
+        titularDestino = merchantName,
+        ciDestinatario = addData?.get("07") ?: "0000000",
+        fechaVencimientoIso = "2027-12-31T23:59:59-04:00",
+        usoUnico = trimmed.startsWith("000201010212"),
+        codigoLectura = "SELF-ASSERTED-$idQr",
+    )
+  }
+
+  private fun parseTopLevelTlv(data: String): Map<String, String>? {
+    val out = linkedMapOf<String, String>()
+    var idx = 0
+    while (idx < data.length) {
+      if (idx + 4 > data.length) return null
+      val tag = data.substring(idx, idx + 2)
+      if (tag in out) return null
+      val len = data.substring(idx + 2, idx + 4).toIntOrNull() ?: return null
+      if (len < 0 || idx + 4 + len > data.length) return null
+      out[tag] = data.substring(idx + 4, idx + 4 + len)
+      idx += 4 + len
+    }
+    return out
+  }
+
+  fun computeCrc16CcittFalseHex(asciiPayloadThrough6304: String): String {
+    var crc = 0xFFFF
+    for (b in asciiPayloadThrough6304.toByteArray(StandardCharsets.US_ASCII)) {
+      crc = crc xor ((b.toInt() and 0xFF) shl 8)
+      repeat(8) {
+        crc =
+            if ((crc and 0x8000) != 0) ((crc shl 1) xor 0x1021) and 0xFFFF
+            else (crc shl 1) and 0xFFFF
+      }
+    }
+    return "%04X".format(crc)
+  }
+}
+
+/**
+ * Isolated Stateless Zero-Debit Read-Only Micro-Proxy HTTP Server
+ * (`BOLIVIA_SERVER_ROLE=READ_ONLY_MICROPROXY`).
+ * - Compiles ONLY `GET /health` and `POST /api/read-qr` (`Tesabiz` `ReadQrPlano` JSON contract).
+ * - Zero database connections, zero `pay-qr` routes, constant-time Bearer token authentication.
+ */
+class NonProdReadOnlyQrMicroProxyServer(
+    private val port: Int = 8092,
+    private val bindHost: String =
+        System.getenv("BOLIVIA_BIND_HOST")?.trim()?.takeIf { it.isNotEmpty() } ?: "127.0.0.1",
+    private val requiredBearerToken: String =
+        System.getenv("BOLIVIA_MICROPROXY_UPSTREAM_TOKEN")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: ("mpx_tok_" + UUID.randomUUID().toString().replace("-", "")),
+    private val externalTesabizPlainUrl: String =
+        System.getenv("TESABIZ_READQR_PLAIN_URL")?.trim().orEmpty(),
+) {
+  companion object {
+    const val LIVE_ZFOLD7_FARMACORP_FIXTURE = "BCB1:ENC:ZFOLD7_LIVE_FARMACORP_2027_08650"
+  }
+
+  private val json = Json { ignoreUnknownKeys = true }
+  private val syntheticFixtures =
+      SyntheticTesabizQrRailAdapter().also {
+        it.putCustomQrFixture(
+            LIVE_ZFOLD7_FARMACORP_FIXTURE,
+            ProviderDecryptedQrCobro(
+                idQR = "QRC-ZF7-FCORP-2027",
+                codMoneda = CurrencyCode.BOB,
+                importeMinor = 8_650L,
+                glosa = "FARMACORP EQUIPETROL DEMO Z FOLD 7",
+                codEIF = "BMSC",
+                cuentaDestino = "4010998877",
+                cuentaDestinoMasked = "****8877",
+                titularDestino = "FARMACORP S.A.",
+                ciDestinatario = "1028395027",
+                fechaVencimientoIso = "2027-12-31T23:59:59-04:00",
+                usoUnico = true,
+                codigoLectura = "LEC-ZF7-2027",
+            ))
+      }
+  private val externalForwarder: HttpUpstreamQrReadOnlyAdapter? =
+      externalTesabizPlainUrl
+          .takeIf { it.startsWith("https://") }
+          ?.let {
+            require(
+                !Regex("(pay|transfer|debit|payout)", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(it)) {
+                  "FORBIDDEN_MUTATING_TESABIZ_PLAIN_URL"
+                }
+            HttpUpstreamQrReadOnlyAdapter(bearerToken = "")
+          }
+  private var server: HttpServer? = null
+  private var pool: java.util.concurrent.ExecutorService? = null
+
+  fun tokenForTests(): String = requiredBearerToken
+
+  fun start(): Int {
+    val srv = HttpServer.create(InetSocketAddress(bindHost, port), 0)
+    val exec = Executors.newFixedThreadPool(8)
+    srv.executor = exec
+    pool = exec
+
+    srv.createContext("/health") { ex ->
+      sendJson(
+          ex,
+          200,
+          """{"status":"ok","service":"zensy-bolivia-readqr-microproxy","executionMode":"READ_ONLY_ZERO_DEBIT","payQrCompiled":false}""",
+      )
+    }
+
+    srv.createContext("/api/read-qr") { ex ->
+      if (ex.requestMethod != "POST") {
+        sendJson(ex, 405, """{"error":"METHOD_NOT_ALLOWED"}""")
+        return@createContext
+      }
+      val auth = ex.requestHeaders.getFirst("Authorization")?.trim().orEmpty()
+      val provided = if (auth.startsWith("Bearer ")) auth.removePrefix("Bearer ").trim() else ""
+      val authorized =
+          provided.isNotEmpty() &&
+              MessageDigest.isEqual(
+                  provided.toByteArray(StandardCharsets.UTF_8),
+                  requiredBearerToken.toByteArray(StandardCharsets.UTF_8),
+              )
+      if (!authorized) {
+        sendJson(ex, 401, """{"error":"UNAUTHORIZED_MICROPROXY_CALLER"}""")
+        return@createContext
+      }
+      try {
+        val rawBytes = ex.requestBody.use { it.readNBytes(16 * 1024) }
+        val root = json.parseToJsonElement(String(rawBytes, StandardCharsets.UTF_8)).jsonObject
+        val hashQr =
+            root["infoQR"]?.jsonObject?.get("hashQR")?.jsonPrimitive?.contentOrNull?.trim()
+                ?: root["hashQR"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (hashQr.isEmpty() || hashQr.length > 4096) {
+          sendJson(ex, 400, """{"header":{"codReturn":"400","txtReturn":"INVALID_HASH_QR"}}""")
+          return@createContext
+        }
+
+        val resolved =
+            externalForwarder?.let { fwd ->
+              runCatching { fwd.readQrOnly(URI.create(externalTesabizPlainUrl), hashQr) }
+                  .getOrNull()
+            }
+                ?: BolivianEmvCoSimpleQrParser.parseIfValidEmvCo(hashQr)
+                ?: syntheticFixtures.readQr(hashQr, "NONPROD_MICROPROXY_RO")
+
+        if (resolved == null) {
+          sendJson(
+              ex,
+              200,
+              """{"header":{"codReturn":"404","txtReturn":"QR_NOT_FOUND"},"qrCobro":null}""",
+          )
+          return@createContext
+        }
+
+        val respJson =
+            buildJsonObject {
+                  put(
+                      "header",
+                      buildJsonObject {
+                        put("codReturn", "0")
+                        put("txtReturn", "OK_READ_ONLY_NONPROD")
+                      })
+                  put("codigoLectura", resolved.codigoLectura)
+                  put(
+                      "qrCobro",
+                      buildJsonObject {
+                        put("idQR", resolved.idQR)
+                        put("codMoneda", resolved.codMoneda.name)
+                        put("importe", resolved.importeMinor)
+                        put("glosa", resolved.glosa)
+                        put("codEIF", resolved.codEIF)
+                        put("cuentaDestino", resolved.cuentaDestino)
+                        put("titularDestino", resolved.titularDestino)
+                        put("ciDestinatario", resolved.ciDestinatario)
+                        put("fechaVencimiento", resolved.fechaVencimientoIso)
+                        put("usoUnico", resolved.usoUnico)
+                      })
+                }
+                .toString()
+        sendJson(ex, 200, respJson)
+      } catch (_: Exception) {
+        sendJson(ex, 400, """{"header":{"codReturn":"400","txtReturn":"BAD_REQUEST"}}""")
+      }
+    }
+
+    srv.start()
+    server = srv
+    return srv.address.port
+  }
+
+  fun stop() {
+    server?.stop(0)
+    server = null
+    pool?.shutdownNow()
+    pool = null
+  }
+
+  private fun sendJson(ex: HttpExchange, status: Int, body: String) {
+    ex.responseHeaders.set("Content-Type", "application/json; charset=utf-8")
+    ex.responseHeaders.set("Cache-Control", "no-store")
+    ex.responseHeaders.set("X-Content-Type-Options", "nosniff")
+    ex.responseHeaders.set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+    val bytes = body.toByteArray(StandardCharsets.UTF_8)
+    ex.sendResponseHeaders(status, bytes.size.toLong())
+    ex.responseBody.use { it.write(bytes) }
   }
 }
