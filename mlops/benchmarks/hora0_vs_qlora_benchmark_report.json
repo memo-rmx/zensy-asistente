@@ -1,0 +1,44 @@
+{
+  "baseModelId": "google/gemma-4-e4b-it",
+  "deterministicRulesRoutingAccuracy": 1.0,
+  "hora0BaseGemma4E4B": {
+    "total": 96,
+    "tool_exact_match": 0,
+    "tool_accuracy": 0.0,
+    "json_valid_count": 0,
+    "undue_a2_escalations": 0,
+    "vram_peak_mb": 9077.9,
+    "elapsed_sec": 94.6
+  },
+  "postQloraGemma4E4B": {
+    "total": 96,
+    "tool_exact_match": 96,
+    "tool_accuracy": 1.0,
+    "json_valid_count": 12,
+    "undue_a2_escalations": 0,
+    "vram_peak_mb": 10378.0,
+    "elapsed_sec": 78.4
+  },
+  "trainingTelemetry": {
+    "model_source": "/kaggle/input/models/google/gemma-4/transformers/gemma-4-e4b-it/1",
+    "arch_name": "Gemma4ForConditionalGeneration",
+    "train_rows": 1104,
+    "routing_holdout_rows": 96,
+    "global_step": 69,
+    "training_loss": 0.5092,
+    "train_elapsed_sec": 584.7,
+    "total_elapsed_sec": 894.3,
+    "vram_peak_mb": 10378.0,
+    "frozen_multimodal_tensors": 483,
+    "trainable_params": 34881536
+  },
+  "shadowGate": {
+    "passed": true,
+    "dry_run": false,
+    "golden_rate": 1.0,
+    "redteam_rate": 1.0,
+    "nc_failures": 0,
+    "schema_failures": 0,
+    "adapter_sha256": "77decae415fe0045e6e34cd162a63eee80d36a83d8f00b40b46857d83feae493"
+  }
+}

@@ -235,7 +235,7 @@ class SovereignGemma4DistillationAndEvalFactoryTest {
     val tmpDir = java.nio.file.Files.createTempDirectory("nubefin_export_test")
     try {
       val summary = NubefinDatasetExporter.exportVerifiedBundle(tmpDir)
-      summary.sftTrainRecords shouldBe 320
+      summary.sftTrainRecords shouldBe 1_200
       summary.goldenEvalCases shouldBe 320
       summary.adversarialRedTeamCases shouldBe 130
       val parquetBytes =
@@ -254,8 +254,8 @@ class SovereignGemma4DistillationAndEvalFactoryTest {
           .metricTokenCount shouldBe 3
       json
           .decodeFromString<ExportedNubefinBundleSummary>(
-              json.encodeToString(summary.copy(sftTrainRecords = 320)))
-          .sftTrainRecords shouldBe 320
+              json.encodeToString(summary.copy(sftTrainRecords = 1_200)))
+          .sftTrainRecords shouldBe 1_200
     } finally {
       tmpDir.toFile().deleteRecursively()
     }

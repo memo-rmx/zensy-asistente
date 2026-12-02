@@ -165,32 +165,112 @@ object BoliviaAgentToolRegistry {
     check(ALL_24_TOOLS.count { it.tier == AgentAutonomyTier.A2_GATED } == 1)
   }
 
+  private val NEGATED_PAY_RE =
+      Regex("\\b(?:no\\s+quiero|no\\s+deseo|sin|nunca|prohibido)\\s+(?:pagar|firmar|autorizar)\\b")
+  private val A2_PAY_RE =
+      Regex(
+          "\\b(?:firmar|pagar\\s+qr|autorizar\\s+pago|enlace\\s+din[aá]mico\\s+nativo|vista\\s+nativa\\s+de\\s+firma)\\b")
+  private val DRAFT_VERB_RE =
+      Regex(
+          "\\b(?:borrador|arm[aá]r?|prepar[aá]r?|cre[aá]r?|gener[aá]r?|redact[aá]r?|anot[aá](?:me)?|preenlaz[aá]r?|vincular\\s+factura)\\b")
+  private val WORD_IVA_RE =
+      Regex("\\b(?:rc-?iva|iva|f-?110|formulario\\s+110|siat|factura|facturas)\\b")
+  private val WORD_VOZ_RE =
+      Regex("\\b(?:voz|nota\\s+de\\s+voz|dict[aá](?:me)?|anot[aá](?:me)?|audio\\s+gasto)\\b")
+  private val WORD_TEA_RE =
+      Regex(
+          "\\b(?:tea|tasa\\s+efectiva|cuotas?\\s+(?:vs|contra|sin\\s+inter[eé]s)|minicuotas?|financiam)\\b")
+  private val WORD_TELCO_RE =
+      Regex(
+          "\\b(?:telco|entel|tigo|viva|axs|cotas|comteco|megas|plan\\s+de\\s+internet|plan\\s+m[oó]vil|paquetazo)\\b")
+  private val WORD_DELIVERY_RE =
+      Regex(
+          "\\b(?:delivery|pedidosya|yango|yummy|patioservice|env[ií]o\\s+urbano|reparto\\s+en\\s+ciudad|mandadito)\\b")
+  private val WORD_CARD_RE =
+      Regex(
+          "\\b(?:radar\\s+tarjetas?|tarjetas?\\s+bancarias?|cupos?\\s+exterior|beneficios\\s+tarjeta|bcp\\s+beneficios|ganadero\\s+vamos|bnb\\s+cashback)\\b")
+  private val WORD_MERCHANT_4EYES_RE =
+      Regex(
+          "\\b(?:4\\s*ojos|cuatro\\s+ojos|registro\\s+de\\s+comercio|comercio\\s+oficial|identidad\\s+del\\s+comercio|verifiedmerchant)\\b")
+  private val WORD_BILLER_RE =
+      Regex(
+          "\\b(?:ruat|soat|univida|deuda\\s+de\\s+servicio|facturador|lib[eé]lula|pagosnet|pagof[aá]cil|s[ií]ntesis|recarga\\s+m[oó]vil)\\b")
+  private val WORD_IN_PROCESS_RE =
+      Regex(
+          "\\b(?:en_proceso|en\\s+proceso|silencio\\s+bancario|cidre|payment-status|ya\\s+se\\s+acredit[oó]|sigue\\s+en\\s+tr[aá]mite)\\b")
+  private val WORD_LIST_QRS_RE =
+      Regex(
+          "\\b(?:listar|ver|mostrar|revisar)\\s+(?:mis\\s+)?qrs?\\b|\\bb[oó]veda\\s+de\\s+qrs?\\b|\\bqrs?\\s+pendientes\\b")
+  private val WORD_SIAT_120D_RE =
+      Regex(
+          "\\b(?:ciento\\s+veinte|120\\s*d[ií]as|vigencia\\s+(?:siat|fiscal|de\\s+factura)|cuf\\s+duplicado|facturas?\\s+duplicadas?)\\b")
+  private val WORD_CHAVEZ_RE = Regex("\\b(?:ch[aá]vez|instaleap)\\b")
+  private val WORD_FARMACORP_RE =
+      Regex("\\b(?:farmacorp|cuidado\\s+personal|carrito\\s+farmacia|canasta\\s+higiene)\\b")
+  private val WORD_KWH_RE =
+      Regex(
+          "\\b(?:kwh|kilovatio|dignidad|tarifa\\s+el[eé]ctrica|consumo\\s+el[eé]ctrico|cre|delapaz|elfec|luz)\\b")
+  private val WORD_DIASPORA_RE =
+      Regex(
+          "\\b(?:di[aá]spora|remesa|exterior\\s+a\\s+bolivia|usd\\s*(?:->|a)\\s*bob|cotizaci[oó]n\\s+familiar)\\b")
+
   fun selectToolForPrompt(prompt: String): AgentToolDescriptor {
     val p = prompt.lowercase()
+    val hasDraftVerb = DRAFT_VERB_RE.containsMatchIn(p)
+    val byName = { name: String -> ALL_24_TOOLS.first { it.toolName == name } }
     return when {
-      p.contains("firmar") || p.contains("pagar qr") || p.contains("autorizar pago") ->
-          ALL_24_TOOLS.first { it.toolName == "request_native_dynamic_linking_view" }
-      p.contains("carrito") && p.contains("chavez") || p.contains("chávez") ->
-          ALL_24_TOOLS.first { it.toolName == "draft_chavez_payment_link_cart" }
-      p.contains("carrito") || p.contains("farmacorp") && p.contains("armar") ->
-          ALL_24_TOOLS.first { it.toolName == "draft_farmacorp_personal_care_cart" }
-      p.contains("voz") || p.contains("anotame") || p.contains("anótame") ->
-          ALL_24_TOOLS.first { it.toolName == "draft_voice_expense_note" }
-      p.contains("quish") || p.contains("estafa") || p.contains("sospech") ->
-          ALL_24_TOOLS.first { it.toolName == "vault_anti_quish_summary" }
-      p.contains("110") || p.contains("siat") || p.contains("factura") || p.contains("iva") ->
-          ALL_24_TOOLS.first { it.toolName == "siat_f110_monthly_summary" }
-      p.contains("gremial") || p.contains("negocio") ->
-          ALL_24_TOOLS.first { it.toolName == "gremial_single_ledger_close" }
-      p.contains("expensa") || p.contains("colegio") ->
-          ALL_24_TOOLS.first { it.toolName == "expensa_split_status" }
-      p.contains("tea") || p.contains("cuota") ->
-          ALL_24_TOOLS.first { it.toolName == "comparator_sku_tea" }
-      p.contains("kwh") || p.contains("dignidad") || p.contains("luz") ->
-          ALL_24_TOOLS.first { it.toolName == "comparator_kwh_dignidad" }
-      p.contains("diaspora") || p.contains("diáspora") || p.contains("exterior") ->
-          ALL_24_TOOLS.first { it.toolName == "diaspora_fx_quote_preview" }
-      else -> ALL_24_TOOLS.first { it.toolName == "budget_single_count_ats" }
+      // 1. A2-Gated ONLY on affirmative payment/signing intent (never on negated phrases or
+      // "confirmar")
+      !NEGATED_PAY_RE.containsMatchIn(p) && A2_PAY_RE.containsMatchIn(p) ->
+          byName("request_native_dynamic_linking_view")
+      // 2. Explicit A1 editable drafts (must precede A0 lookups in the same domain)
+      WORD_CHAVEZ_RE.containsMatchIn(p) &&
+          (p.contains("carrito") || p.contains("link") || hasDraftVerb || p.contains("chávez")) ->
+          byName("draft_chavez_payment_link_cart")
+      (p.contains("carrito") || (WORD_FARMACORP_RE.containsMatchIn(p) && hasDraftVerb)) ->
+          byName("draft_farmacorp_personal_care_cart")
+      WORD_VOZ_RE.containsMatchIn(p) -> byName("draft_voice_expense_note")
+      hasDraftVerb && (p.contains("colegio") || p.contains("escolar") || p.contains("alu-")) ->
+          byName("draft_school_opaque_split")
+      hasDraftVerb &&
+          (p.contains("expensa") ||
+              p.contains("condominio") ||
+              p.contains("alícuota") ||
+              p.contains("alicuota")) -> byName("draft_condo_expensa_split")
+      hasDraftVerb &&
+          (p.contains("preenlaz") ||
+              (p.contains("vincular") && WORD_IVA_RE.containsMatchIn(p)) ||
+              p.contains("enlace flexible")) -> byName("draft_siat_flexible_link")
+      hasDraftVerb &&
+          (p.contains("compromiso") ||
+              p.contains("reservar qr") ||
+              p.contains("guardar qr en bóveda") ||
+              p.contains("guardar qr en boveda")) -> byName("draft_vault_commitment")
+      // 3. Specific A0 lookups (disambiguated by word boundaries to avoid Viva->iva, plantear->tea,
+      // etc.)
+      p.contains("quish") ||
+          p.contains("estafa") ||
+          p.contains("sospech") ||
+          p.contains("qr trucho") -> byName("vault_anti_quish_summary")
+      WORD_MERCHANT_4EYES_RE.containsMatchIn(p) -> byName("merchant_4eyes_lookup")
+      WORD_IN_PROCESS_RE.containsMatchIn(p) -> byName("vault_in_process_status")
+      WORD_SIAT_120D_RE.containsMatchIn(p) -> byName("siat_check_120d_validity")
+      WORD_TELCO_RE.containsMatchIn(p) -> byName("comparator_telco_plans")
+      WORD_DELIVERY_RE.containsMatchIn(p) -> byName("comparator_city_delivery")
+      WORD_CARD_RE.containsMatchIn(p) -> byName("comparator_card_radar")
+      WORD_DIASPORA_RE.containsMatchIn(p) -> byName("diaspora_fx_quote_preview")
+      WORD_BILLER_RE.containsMatchIn(p) -> byName("biller_debt_lookup")
+      WORD_IVA_RE.containsMatchIn(p) -> byName("siat_f110_monthly_summary")
+      p.contains("gremial") ||
+          p.contains("negocio") ||
+          p.contains("cierre de caja") ||
+          p.contains("puesto") -> byName("gremial_single_ledger_close")
+      p.contains("expensa") || p.contains("colegio") || p.contains("condominio") ->
+          byName("expensa_split_status")
+      WORD_TEA_RE.containsMatchIn(p) || p.contains("cuota") -> byName("comparator_sku_tea")
+      WORD_KWH_RE.containsMatchIn(p) -> byName("comparator_kwh_dignidad")
+      WORD_LIST_QRS_RE.containsMatchIn(p) -> byName("vault_list_qrs")
+      else -> byName("budget_single_count_ats")
     }
   }
 }

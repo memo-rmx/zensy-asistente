@@ -7,6 +7,7 @@ export interface DecodedQrImageOutcome {
 }
 
 const MAX_UPLOAD_IMAGE_BYTES = 15 * 1024 * 1024;
+const MAX_IMAGE_PIXELS = 24_000_000;
 const ALLOWED_IMAGE_MIMES = new Set([
   "image/png",
   "image/jpeg",
@@ -102,6 +103,15 @@ export async function decodeQrFromImageFile(file: File): Promise<DecodedQrImageO
     try {
       const bmp = await createImageBitmap(file);
       try {
+        // Codex P2-4: enforce 24 MP ceiling BEFORE passing bitmap to native BarcodeDetector
+        if (bmp.width <= 0 || bmp.height <= 0 || bmp.width * bmp.height > MAX_IMAGE_PIXELS) {
+          return {
+            accepted: false,
+            detectedCount: 0,
+            rejectionCode: "IMAGE_DIMENSION_LIMIT_EXCEEDED",
+            elapsedMs: Math.round(performance.now() - start)
+          };
+        }
         const detector = new DetectorCtor({ formats: ["qr_code"] });
         const hits = await detector.detect(bmp);
         const values = hits
@@ -234,8 +244,46 @@ async function rasterizeImageToBoundedRgba(
     if (!ctx) return null;
     ctx.drawImage(img, 0, 0, width, height);
     const imgData = ctx.getImageData(0, 0, width, height);
-    return { data: imgData.data, width, height };
+  return {
+    data: imgData.data,
+    width,
+    height
+  };
   } finally {
     URL.revokeObjectURL(blobUrl);
+  }
+}
+
+/**
+ * Decodes a safe data-URL image (`data:image/jpeg;base64,...` or `data:image/png;base64,...`)
+ * pushed from the Z Fold 7 native Android Share bridge (`ZFold7MainActivity`), reusing the exact
+ * same `<200ms` multi-QR-safe offline decoder pipeline (`REQ-B03` / `REQ-B04`).
+ */
+export async function decodeQrFromImageDataUrl(dataUrl: string): Promise<DecodedQrImageOutcome> {
+  const start = performance.now();
+  const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl.trim());
+  if (!match) {
+    return {
+      accepted: false,
+      detectedCount: 0,
+      rejectionCode: "UNSUPPORTED_IMAGE_MIME",
+      elapsedMs: Math.round(performance.now() - start)
+    };
+  }
+  try {
+    const mime = match[1]!;
+    const bin = atob(match[2]!);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const ext = mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : "jpg";
+    const file = new File([bytes], `native_share_qr.${ext}`, { type: mime });
+    return await decodeQrFromImageFile(file);
+  } catch {
+    return {
+      accepted: false,
+      detectedCount: 0,
+      rejectionCode: "QR_DECODE_FAILED",
+      elapsedMs: Math.round(performance.now() - start)
+    };
   }
 }

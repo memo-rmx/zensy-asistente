@@ -4,13 +4,22 @@ import android.app.ActionBar;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.pdf.PdfRenderer;
 import android.hardware.biometrics.BiometricPrompt;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.CancellationSignal;
+import android.os.ParcelFileDescriptor;
+import android.os.Process;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyInfo;
 import android.security.keystore.KeyProperties;
+import android.system.Os;
+import android.system.StructStat;
 import android.util.Base64;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
@@ -20,6 +29,8 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import java.io.ByteArrayOutputStream;
+import java.io.FileInputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyFactory;
@@ -94,6 +105,8 @@ public final class ZFold7MainActivity extends Activity {
   private WebView webView;
   private volatile boolean pageReady = false;
   private final AtomicReference<String> pendingShareJson = new AtomicReference<>(null);
+  private final java.util.concurrent.ExecutorService shareExecutor =
+      java.util.concurrent.Executors.newSingleThreadExecutor();
 
   @Override
   protected void onCreate(Bundle savedInstanceState) {
@@ -117,6 +130,12 @@ public final class ZFold7MainActivity extends Activity {
     setIntent(intent);
     captureIncomingShareIntent(intent);
     notifyPendingShareReady();
+  }
+
+  @Override
+  protected void onDestroy() {
+    shareExecutor.shutdownNow();
+    super.onDestroy();
   }
 
   @Override
@@ -148,12 +167,26 @@ public final class ZFold7MainActivity extends Activity {
         new WebViewClient() {
           @Override
           public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            // Codex P1-1: never allow subframe navigations inside the privileged WebView!
+            if (!request.isForMainFrame()) {
+              return true;
+            }
             Uri u = request.getUrl();
             if (u == null || !"https".equalsIgnoreCase(u.getScheme())) {
               return true;
             }
-            String host = u.getHost() == null ? "" : u.getHost().toLowerCase();
-            return !(CLOUD_HOST.equals(host) || OFFLINE_HTTPS_HOST.equals(host));
+            String host = u.getHost() == null ? "" : u.getHost().toLowerCase(java.util.Locale.US);
+            if (CLOUD_HOST.equals(host) || OFFLINE_HTTPS_HOST.equals(host)) {
+              return false;
+            }
+            // Codex P1-3: open external HTTPS IdP/OIDC flows safely in system browser
+            try {
+              Intent ext = new Intent(Intent.ACTION_VIEW, u);
+              ext.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+              startActivity(ext);
+            } catch (Exception ignored) {
+            }
+            return true;
           }
 
           @Override
@@ -164,6 +197,19 @@ public final class ZFold7MainActivity extends Activity {
                 && "https".equalsIgnoreCase(u.getScheme())
                 && OFFLINE_HTTPS_HOST.equalsIgnoreCase(u.getHost())) {
               return serveBundledOfflineAsset(u.getPath());
+            }
+            // Codex P1-1: block all foreign subframe loads so no untrusted iframe can ever run JS
+            if (!request.isForMainFrame()
+                && (u == null
+                    || (!CLOUD_HOST.equalsIgnoreCase(u.getHost())
+                        && !OFFLINE_HTTPS_HOST.equalsIgnoreCase(u.getHost())))) {
+              return new WebResourceResponse(
+                  "text/plain",
+                  "utf-8",
+                  403,
+                  "Forbidden",
+                  java.util.Collections.emptyMap(),
+                  new java.io.ByteArrayInputStream(new byte[0]));
             }
             return super.shouldInterceptRequest(view, request);
           }
@@ -224,16 +270,25 @@ public final class ZFold7MainActivity extends Activity {
     return "application/octet-stream";
   }
 
+  private static final long MAX_SHARED_STREAM_BYTES = 8L * 1024L * 1024L;
+  private static final long MAX_SHARED_IMAGE_PIXELS = 24_000_000L;
+  private static final int MAX_SHARED_DIM_PX = 960;
+  private static final int MAX_SHARED_PDF_PAGES = 3;
+
   private void captureIncomingShareIntent(Intent intent) {
     if (intent == null || intent.getAction() == null) return;
     try {
       String action = intent.getAction();
+      Uri singleFromMultiple = null;
       if (Intent.ACTION_SEND_MULTIPLE.equals(action)) {
         ArrayList<Uri> list = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri.class);
         if (list != null && list.size() > 1) {
           pendingShareJson.set(
               "{\"abstained\":true,\"reason\":\"REQ-B04: múltiples imágenes compartidas; envía solo 1 QR a la vez.\"}");
           return;
+        }
+        if (list != null && list.size() == 1) {
+          singleFromMultiple = list.get(0);
         }
       }
       if (!Intent.ACTION_SEND.equals(action) && !Intent.ACTION_SEND_MULTIPLE.equals(action)) {
@@ -252,15 +307,227 @@ public final class ZFold7MainActivity extends Activity {
         return;
       }
 
-      Uri streamUri = intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class);
-      if (streamUri != null && "content".equalsIgnoreCase(streamUri.getScheme())) {
-        // Claude P2-12: abstain cleanly and prompt user to select image in offline <200ms decoder
-        pendingShareJson.set(
-            "{\"abstained\":true,\"reason\":\"Imagen/PDF recibido por Android Share: usa 'Subir Imagen QR (<200ms)' para decodificación óptica local verificada.\"}");
+      final Uri streamUri =
+          singleFromMultiple != null
+              ? singleFromMultiple
+              : intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class);
+      final String mimeHint = intent.getType();
+      final boolean hasReadGrant =
+          (intent.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0;
+      if (streamUri != null) {
+        // Codex P1-2: execute ContentResolver + PdfRenderer ingestion off the UI main thread!
+        shareExecutor.execute(
+            () -> {
+              ingestSharedContentStream(streamUri, mimeHint, hasReadGrant);
+              runOnUiThread(this::notifyPendingShareReady);
+            });
       }
     } catch (Exception ignored) {
       // Safe catch against malformed parcelable extras (Claude P2-10)
     }
+  }
+
+  private void ingestSharedContentStream(
+      Uri streamUri, String intentMimeHint, boolean hasReadGrant) {
+    if (!"content".equalsIgnoreCase(streamUri.getScheme())) {
+      pendingShareJson.set(
+          "{\"abstained\":true,\"reason\":\"REQ-B01: solo se aceptan contenidos compartidos seguros (content://).\"}");
+      return;
+    }
+    String auth = streamUri.getAuthority();
+    String pkg = getPackageName();
+    if (auth == null
+        || auth.trim().isEmpty()
+        || (pkg != null && auth.toLowerCase(java.util.Locale.US).contains(pkg.toLowerCase(java.util.Locale.US)))) {
+      pendingShareJson.set(
+          "{\"abstained\":true,\"reason\":\"REQ-B01: origen interno bloqueado por seguridad.\"}");
+      return;
+    }
+    // Codex P2-1: verify explicit read URI grant before opening external provider descriptor
+    int granted =
+        checkUriPermission(
+            streamUri, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION);
+    if (!hasReadGrant && granted != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+      pendingShareJson.set(
+          "{\"abstained\":true,\"reason\":\"REQ-B01: el archivo compartido no incluye permiso temporal de lectura.\"}");
+      return;
+    }
+    try (ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(streamUri, "r")) {
+      if (pfd == null) {
+        pendingShareJson.set(
+            "{\"abstained\":true,\"reason\":\"No se pudo abrir el archivo compartido; usa 'Subir Imagen QR (<200ms)'.\"}");
+        return;
+      }
+      StructStat st = Os.fstat(pfd.getFileDescriptor());
+      // Kernel-level anti-Confused-Deputy guard (Claude P2-12): never read files owned by our own UID!
+      if (st != null && st.st_uid == Process.myUid()) {
+        pendingShareJson.set(
+            "{\"abstained\":true,\"reason\":\"REQ-B01: archivo del propio sandbox rechazado por seguridad.\"}");
+        return;
+      }
+      if (st != null && st.st_size > MAX_SHARED_STREAM_BYTES) {
+        pendingShareJson.set(
+            "{\"abstained\":true,\"reason\":\"Archivo compartido excede 8 MB; comparte la captura directa del QR.\"}");
+        return;
+      }
+
+      String resolvedMime = getContentResolver().getType(streamUri);
+      String mime =
+          (resolvedMime != null && !resolvedMime.trim().isEmpty())
+              ? resolvedMime.trim().toLowerCase(java.util.Locale.US)
+              : (intentMimeHint == null ? "" : intentMimeHint.trim().toLowerCase(java.util.Locale.US));
+
+      if ("application/pdf".equals(mime)) {
+        ingestSharedPdf(pfd);
+        return;
+      }
+      if ("image/png".equals(mime)
+          || "image/jpeg".equals(mime)
+          || "image/jpg".equals(mime)
+          || "image/webp".equals(mime)
+          || mime.startsWith("image/")) {
+        ingestSharedImage(pfd);
+        return;
+      }
+      pendingShareJson.set(
+          "{\"abstained\":true,\"reason\":\"Formato no soportado ("
+              + escapeJson(mime.isEmpty() ? "desconocido" : mime)
+              + "); comparte una imagen PNG/JPG/WEBP o PDF de hasta 3 páginas.\"}");
+    } catch (Exception e) {
+      pendingShareJson.set(
+          "{\"abstained\":true,\"reason\":\"No se pudo leer el archivo compartido; usa 'Subir Imagen QR (<200ms)'.\"}");
+    }
+  }
+
+  private void ingestSharedImage(ParcelFileDescriptor pfd) throws Exception {
+    byte[] raw = readBoundedBytes(pfd, (int) MAX_SHARED_STREAM_BYTES);
+    if (raw == null || raw.length == 0) {
+      pendingShareJson.set(
+          "{\"abstained\":true,\"reason\":\"Imagen vacía o mayor a 8 MB rechazada por seguridad.\"}");
+      return;
+    }
+    BitmapFactory.Options bounds = new BitmapFactory.Options();
+    bounds.inJustDecodeBounds = true;
+    BitmapFactory.decodeByteArray(raw, 0, raw.length, bounds);
+    if (bounds.outWidth <= 0
+        || bounds.outHeight <= 0
+        || (long) bounds.outWidth * (long) bounds.outHeight > MAX_SHARED_IMAGE_PIXELS) {
+      pendingShareJson.set(
+          "{\"abstained\":true,\"reason\":\"Imagen QR excede el límite seguro de 24 MP o está dañada.\"}");
+      return;
+    }
+
+    int sample = 1;
+    int maxSide = Math.max(bounds.outWidth, bounds.outHeight);
+    while (maxSide / (sample * 2) >= MAX_SHARED_DIM_PX) {
+      sample *= 2;
+    }
+    BitmapFactory.Options decOpts = new BitmapFactory.Options();
+    decOpts.inSampleSize = sample;
+    decOpts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+    Bitmap decoded = BitmapFactory.decodeByteArray(raw, 0, raw.length, decOpts);
+    if (decoded == null) {
+      pendingShareJson.set(
+          "{\"abstained\":true,\"reason\":\"No se pudo decodificar la imagen compartida.\"}");
+      return;
+    }
+    try {
+      String dataUrl = flattenBitmapToSafeJpegDataUrl(decoded);
+      pendingShareJson.set(
+          "{\"sharedImageDataUrl\":\""
+              + escapeJson(dataUrl)
+              + "\",\"sourceHint\":\"WhatsApp / Android Share Imagen\"}");
+    } finally {
+      decoded.recycle();
+    }
+  }
+
+  private void ingestSharedPdf(ParcelFileDescriptor pfd) throws Exception {
+    try (PdfRenderer renderer = new PdfRenderer(pfd)) {
+      int pageCount = renderer.getPageCount();
+      if (pageCount <= 0 || pageCount > MAX_SHARED_PDF_PAGES) {
+        pendingShareJson.set(
+            "{\"abstained\":true,\"reason\":\"REQ-B01: PDF con "
+                + pageCount
+                + " páginas (máximo 3 páginas para extracción segura de QR).\"}");
+        return;
+      }
+      StringBuilder arr = new StringBuilder("[");
+      for (int i = 0; i < pageCount; i++) {
+        try (PdfRenderer.Page page = renderer.openPage(i)) {
+          int pw = Math.max(1, page.getWidth());
+          int ph = Math.max(1, page.getHeight());
+          float scale = Math.min(2.0f, (float) MAX_SHARED_DIM_PX / (float) Math.max(pw, ph));
+          int bw = Math.max(1, Math.round(pw * scale));
+          int bh = Math.max(1, Math.round(ph * scale));
+          Bitmap bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+          try {
+            Canvas canvas = new Canvas(bmp);
+            canvas.drawColor(Color.WHITE);
+            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+            String dataUrl = encodeBitmapJpegDataUrl(bmp);
+            if (i > 0) arr.append(',');
+            arr.append('"').append(escapeJson(dataUrl)).append('"');
+          } finally {
+            bmp.recycle();
+          }
+        }
+      }
+      arr.append(']');
+      pendingShareJson.set(
+          "{\"sharedPdfPageDataUrls\":"
+              + arr
+              + ",\"sourceHint\":\"WhatsApp / Android Share PDF\"}");
+    }
+  }
+
+  private static byte[] readBoundedBytes(ParcelFileDescriptor pfd, int maxBytes) throws Exception {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    byte[] buf = new byte[16 * 1024];
+    int total = 0;
+    try (FileInputStream fis = new FileInputStream(pfd.getFileDescriptor())) {
+      int n;
+      while ((n = fis.read(buf)) >= 0) {
+        total += n;
+        if (total > maxBytes) {
+          return null;
+        }
+        out.write(buf, 0, n);
+      }
+    }
+    return out.toByteArray();
+  }
+
+  private static String flattenBitmapToSafeJpegDataUrl(Bitmap src) {
+    int w = src.getWidth();
+    int h = src.getHeight();
+    float scale = Math.min(1.0f, (float) MAX_SHARED_DIM_PX / (float) Math.max(1, Math.max(w, h)));
+    int tw = Math.max(1, Math.round(w * scale));
+    int th = Math.max(1, Math.round(h * scale));
+    Bitmap flat = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888);
+    try {
+      Canvas canvas = new Canvas(flat);
+      canvas.drawColor(Color.WHITE);
+      if (tw != w || th != h) {
+        Bitmap scaled = Bitmap.createScaledBitmap(src, tw, th, true);
+        try {
+          canvas.drawBitmap(scaled, 0f, 0f, null);
+        } finally {
+          if (scaled != src) scaled.recycle();
+        }
+      } else {
+        canvas.drawBitmap(src, 0f, 0f, null);
+      }
+      return encodeBitmapJpegDataUrl(flat);
+    } finally {
+      flat.recycle();
+    }
+  }
+
+  private static String encodeBitmapJpegDataUrl(Bitmap bmp) {
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    bmp.compress(Bitmap.CompressFormat.JPEG, 85, baos);
+    return "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
   }
 
   private void notifyPendingShareReady() {
@@ -269,6 +536,13 @@ public final class ZFold7MainActivity extends Activity {
         () -> {
           String payload = pendingShareJson.get();
           if (payload == null) return;
+          if (payload.length() > 4096) {
+            String pullJs =
+                "(function(){ if (typeof window.__ZENSY_PULL_NATIVE_SHARE__ === 'function') { "
+                    + "window.__ZENSY_PULL_NATIVE_SHARE__(); return 'PULLED'; } return 'WAITING'; })();";
+            webView.evaluateJavascript(pullJs, null);
+            return;
+          }
           String js =
               "(function(){ if (typeof window.__ZENSY_RECEIVE_NATIVE_SHARE__ === 'function') { "
                   + "window.__ZENSY_RECEIVE_NATIVE_SHARE__("

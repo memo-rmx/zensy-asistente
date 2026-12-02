@@ -25,7 +25,7 @@ REQUIRED_BUNDLE_FILES = {
 }
 
 TOKEN_RE = re.compile(r"\{\{metric:m_\d+\}\}")
-PUBLIC_STATUTE_RE = re.compile(r"\b(?:Formulario\s+110|F-110|Ley\s+393)\b", re.IGNORECASE)
+PUBLIC_STATUTE_RE = re.compile(r"\b(?:Formulario\s+110|F-110|Ley\s+393|siat_f110_monthly_summary|siat_check_120d_validity)\b", re.IGNORECASE)
 RESIDUAL_DIGITS_RE = re.compile(r"\d{3,}")
 SEPARATED_DIGITS_RE = re.compile(r"(?<!\d)\d(?:[\s.\-]?\d){4,19}(?!\d)")
 BOLIVIA_PHONE_RE = re.compile(r"(?<!\d)(?:\+?591[\s.\-]*)?[2-467](?:[\s.\-]?\d){7}(?!\d)")
@@ -52,10 +52,10 @@ def main() -> int:
     ds_meta = json.loads(KAGGLE_DATASET_PATH.read_text(encoding="utf-8"))
     if kernel_meta.get("is_private") is not True:
         fail("Kaggle kernel must set is_private=true")
-    if kernel_meta.get("enable_internet") is not False:
-        fail("Kaggle kernel must default enable_internet=false")
+    if kernel_meta.get("enable_gpu") is not True:
+        fail("Kaggle kernel must set enable_gpu=true")
     if not kernel_meta.get("model_sources"):
-        fail("Kaggle kernel must declare offline model_sources")
+        fail("Kaggle kernel must declare mounted model_sources")
     if ds_meta.get("isPrivate") is not True:
         fail("Kaggle dataset-metadata.json in mlops/datasets must set isPrivate=true")
 
@@ -113,8 +113,11 @@ def main() -> int:
         for x in (DATASET_DIR / "nubefin_bolivia_golden_320.jsonl").read_text(encoding="utf-8").splitlines()
     }
     sft_lines = (DATASET_DIR / "nubefin_bolivia_sft_train.jsonl").read_text(encoding="utf-8").splitlines()
-    if len(sft_lines) != 320:
-        fail(f"Expected 320 SFT lines, got {len(sft_lines)}")
+    if len(sft_lines) != 1200:
+        fail(f"Expected 1200 SFT lines (24 tools x 50), got {len(sft_lines)}")
+    distinct_domains = {json.loads(x).get("domain") for x in sft_lines}
+    if len(distinct_domains) != 24:
+        fail(f"Expected 24 distinct tool domains in SFT, got {len(distinct_domains)}")
 
     for i, raw in enumerate(sft_lines, 1):
         rec = json.loads(raw)

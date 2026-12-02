@@ -2290,6 +2290,609 @@ class BoliviaAiServiceAndHttpBridgeTest {
         svc.contributeCleanDataForQuota(
                 extSession.userId, DataContributionKind.QUISHING_PATTERN_REPORT, "muy corto")
             .accepted shouldBe false
+
+        // 8. Phase 3: Real 2-step EMVCo $imple QR Billing Orders, HMAC Webhook Reconciliation,
+        //    Fail-Closed Spoof Blocking, Multi-Channel OTP Adapter & 24-Tool Routing Precision
+        val webhookSecret = "zbw_test_hmac_secret_phase3_bolivia_2026"
+        val strictEngine =
+            OperationalAuthBillingAndLegalEngine(
+                db = svc.sqlRepo.db,
+                evalFactory = com.zensy.bolivia.mlops.SovereignGemma4DistillationAndEvalFactory(),
+                allowSandboxOtpPreview = false,
+                allowSandboxBillingSimulator = false,
+                billingWebhookSecret = webhookSecret,
+            )
+        // Strict mode blocks client-crafted QR_CONCILIATED:* spoofing!
+        shouldThrow<IllegalStateException> {
+          strictEngine.selectSubscriptionPlan(
+              extSession.userId,
+              SubscriptionPlanCode.PERSONAL_F110,
+              settlementReference = "QR_CONCILIATED:FAKE_CLIENT_SPOOF",
+              acceptBillingTerms = true,
+          )
+        }
+        val qrOrder =
+            strictEngine.createBillingQrOrder(
+                extSession.userId, BillingSkuCode.PLAN_PERSONAL_F110, acceptBillingTerms = true)
+        qrOrder.status shouldBe "PENDING_PAYMENT"
+        qrOrder.amountBsMinor shouldBe 990L
+        // Generated EMVCo $imple QR must parse validly with exact CRC-16 and amount!
+        val parsedBillingQr =
+            requireNotNull(BolivianEmvCoSimpleQrParser.parseIfValidEmvCo(qrOrder.emvcoQrPayload))
+        parsedBillingQr.importeMinor shouldBe 990L
+        parsedBillingQr.usoUnico shouldBe true
+
+        val whNowSec = java.time.Instant.now().epochSecond
+        val webhookBody =
+            """{"orderId":"${qrOrder.orderId}","providerTxRef":"PTX-SIMPLE-2026-0001","providerQrId":"${qrOrder.providerQrId}","paidAmountBsMinor":990,"currency":"BOB","timestampEpochSec":$whNowSec}"""
+        // Invalid HMAC rejected fail-closed!
+        shouldThrow<SecurityException> {
+          strictEngine.processSignedBillingWebhook(webhookBody, "sha256=" + "0".repeat(64))
+        }
+        // Stale timestamp (>300s) rejected fail-closed (Claude P1-1 anti-replay)!
+        val staleBody = webhookBody.replace("$whNowSec", "${whNowSec - 600L}")
+        val staleSig =
+            "sha256=" +
+                BolivianEmvCoSimpleQrIssuer.computeWebhookHmacSha256Hex(webhookSecret, staleBody)
+        shouldThrow<SecurityException> {
+          strictEngine.processSignedBillingWebhook(staleBody, staleSig)
+        }
+        // Mismatched providerQrId rejected fail-closed (OpenAI P1-3)!
+        val badQrBody = webhookBody.replace(qrOrder.providerQrId, "QRC-FORGED-999999")
+        val badQrSig =
+            "sha256=" +
+                BolivianEmvCoSimpleQrIssuer.computeWebhookHmacSha256Hex(webhookSecret, badQrBody)
+        shouldThrow<SecurityException> {
+          strictEngine.processSignedBillingWebhook(badQrBody, badQrSig)
+        }
+        // Centavo amount mismatch rejected fail-closed!
+        val badAmtBody = webhookBody.replace("990", "989")
+        val badAmtSig =
+            "sha256=" +
+                BolivianEmvCoSimpleQrIssuer.computeWebhookHmacSha256Hex(webhookSecret, badAmtBody)
+        shouldThrow<IllegalArgumentException> {
+          strictEngine.processSignedBillingWebhook(badAmtBody, badAmtSig)
+        }
+        // Valid HMAC settles order idempotently & activates Founder Plan!
+        val validSig =
+            "sha256=" +
+                BolivianEmvCoSimpleQrIssuer.computeWebhookHmacSha256Hex(webhookSecret, webhookBody)
+        val settledOut = strictEngine.processSignedBillingWebhook(webhookBody, validSig)
+        settledOut.accepted shouldBe true
+        settledOut.status shouldBe "SETTLED"
+        settledOut.alreadySettled shouldBe false
+        // Replay webhook is idempotent (`alreadySettled = true`)
+        strictEngine.processSignedBillingWebhook(webhookBody, validSig).alreadySettled shouldBe true
+
+        val statusAfter = strictEngine.getBillingOrderStatus(extSession.userId, qrOrder.orderId)
+        statusAfter.order.status shouldBe "SETTLED"
+        statusAfter.subscription!!.planCode shouldBe SubscriptionPlanCode.PERSONAL_F110
+        statusAfter.subscription!!.effectiveMonthlyPriceBsMinor shouldBe 990L
+
+        // HTTP 2-step QR order + sandbox confirm + webhook HTTP route checks
+        val createOrderResp =
+            client.send(
+                HttpRequest.newBuilder(
+                        URI("http://127.0.0.1:$port/api/bolivia/v1/billing/create-qr-order"))
+                    .header("Cookie", opCookieHeader)
+                    .header("Origin", "http://127.0.0.1:$port")
+                    .header("Content-Type", "application/json")
+                    .POST(
+                        HttpRequest.BodyPublishers.ofString(
+                            """{"skuCode":"PACK_5BS","acceptBillingTerms":true}"""))
+                    .build(),
+                HttpResponse.BodyHandlers.ofString(),
+            )
+        createOrderResp.statusCode() shouldBe 401 // opCookieHeader was logged out earlier!
+
+        // Exercise HTTP create-qr-order + order-status + sandbox-confirm-order on active emailSess
+        val emailCookie = "zensy_bolivia_op_sid=${emailSess.rawSessionToken}"
+        val packOrderResp =
+            client.send(
+                HttpRequest.newBuilder(
+                        URI("http://127.0.0.1:$port/api/bolivia/v1/billing/create-qr-order"))
+                    .header("Cookie", emailCookie)
+                    .header("Origin", "http://127.0.0.1:$port")
+                    .header("Content-Type", "application/json")
+                    .POST(
+                        HttpRequest.BodyPublishers.ofString(
+                            """{"skuCode":"PACK_5BS","acceptBillingTerms":true}"""))
+                    .build(),
+                HttpResponse.BodyHandlers.ofString(),
+            )
+        packOrderResp.statusCode() shouldBe 200
+        val createdPackOrder =
+            kotlinx.serialization.json
+                .Json { ignoreUnknownKeys = true }
+                .decodeFromString<BillingQrOrderDto>(packOrderResp.body())
+        createdPackOrder.amountBsMinor shouldBe 500L
+
+        client
+            .send(
+                HttpRequest.newBuilder(
+                        URI(
+                            "http://127.0.0.1:$port/api/bolivia/v1/billing/order-status?orderId=${createdPackOrder.orderId}"))
+                    .header("Cookie", emailCookie)
+                    .GET()
+                    .build(),
+                HttpResponse.BodyHandlers.ofString(),
+            )
+            .statusCode() shouldBe 200
+
+        val sbxConfirmResp =
+            client.send(
+                HttpRequest.newBuilder(
+                        URI("http://127.0.0.1:$port/api/bolivia/v1/billing/sandbox-confirm-order"))
+                    .header("Cookie", emailCookie)
+                    .header("Origin", "http://127.0.0.1:$port")
+                    .header("Content-Type", "application/json")
+                    .POST(
+                        HttpRequest.BodyPublishers.ofString(
+                            """{"orderId":"${createdPackOrder.orderId}"}"""))
+                    .build(),
+                HttpResponse.BodyHandlers.ofString(),
+            )
+        sbxConfirmResp.statusCode() shouldBe 200
+        sbxConfirmResp.body() shouldContain "\"status\":\"SETTLED\""
+        sbxConfirmResp.body() shouldContain "\"prepaidPackTurns\":80"
+
+        // Webhook HTTP route rejects unconfigured/invalid HMAC with 403
+        client
+            .send(
+                HttpRequest.newBuilder(
+                        URI("http://127.0.0.1:$port/api/bolivia/v1/billing/webhook/qr-settled"))
+                    .header("Content-Type", "application/json")
+                    .header("X-Bolivia-Billing-Signature", "sha256=" + "a".repeat(64))
+                    .POST(HttpRequest.BodyPublishers.ofString(webhookBody))
+                    .build(),
+                HttpResponse.BodyHandlers.ofString(),
+            )
+            .statusCode() shouldBe 403
+
+        // 24-Tool Routing Precision + Codex false-positive collision guards!
+        BoliviaAgentToolRegistry.selectToolForPrompt("Comparar planes Viva y Entel")
+            .toolName shouldBe "comparator_telco_plans"
+        BoliviaAgentToolRegistry.selectToolForPrompt("No quiero pagar QR todavía").toolName shouldBe
+            "budget_single_count_ats"
+        BoliviaAgentToolRegistry.selectToolForPrompt("Quiero confirmar si tengo altavoz")
+            .toolName shouldBe "budget_single_count_ats"
+        BoliviaAgentToolRegistry.selectToolForPrompt("Vigencia ciento veinte días CUF duplicado")
+            .toolName shouldBe "siat_check_120d_validity"
+        BoliviaAgentToolRegistry.selectToolForPrompt("Crear borrador cuota escolar ALU-2026C3")
+            .toolName shouldBe "draft_school_opaque_split"
+        BoliviaAgentToolRegistry.selectToolForPrompt("Verificar registro de comercio 4 ojos")
+            .toolName shouldBe "merchant_4eyes_lookup"
+        BoliviaAgentToolRegistry.selectToolForPrompt("Listar mis QRs pendientes en bóveda")
+            .toolName shouldBe "vault_list_qrs"
+        BoliviaAgentToolRegistry.selectToolForPrompt("Pago en proceso silencio bancario CIDRE")
+            .toolName shouldBe "vault_in_process_status"
+        BoliviaAgentToolRegistry.selectToolForPrompt("Comparar delivery PedidosYa Yango Yummy")
+            .toolName shouldBe "comparator_city_delivery"
+        BoliviaAgentToolRegistry.selectToolForPrompt("Radar tarjetas bancarias ASFI cupos exterior")
+            .toolName shouldBe "comparator_card_radar"
+        BoliviaAgentToolRegistry.selectToolForPrompt("Deuda de servicio PagosNet RUAT")
+            .toolName shouldBe "biller_debt_lookup"
+        BoliviaAgentToolRegistry.selectToolForPrompt(
+                "Preparar borrador de compromiso guardar QR en bóveda")
+            .toolName shouldBe "draft_vault_commitment"
+        BoliviaAgentToolRegistry.selectToolForPrompt("Preenlazar factura SIAT con movimiento")
+            .toolName shouldBe "draft_siat_flexible_link"
+        BoliviaAgentToolRegistry.selectToolForPrompt("Preparar borrador de expensas condominio")
+            .toolName shouldBe "draft_condo_expensa_split"
+        BoliviaAgentToolRegistry.selectToolForPrompt("Autorizar pago con huella hardware")
+            .toolName shouldBe "request_native_dynamic_linking_view"
+
+        // MultiChannelBoliviaOtpDeliveryAdapter config checks + loopback HTTP/SMTP + upstream QR
+        // issuer
+        val mockOtpAdapter =
+            MultiChannelBoliviaOtpDeliveryAdapter(
+                smtpUser = "",
+                smtpAppPassword = "",
+                emailHttpUrl = "",
+                waPhoneNumberId = "",
+                waAccessToken = "",
+                smsWebhookUrl = "",
+            )
+        mockOtpAdapter.isEmailConfigured() shouldBe false
+        mockOtpAdapter.isSmsOrWhatsAppConfigured() shouldBe false
+        mockOtpAdapter.isAnyChannelConfigured() shouldBe false
+        shouldThrow<IllegalStateException> { mockOtpAdapter.sendOtp("+59170055443", "123456") }
+        shouldThrow<IllegalStateException> { mockOtpAdapter.sendOtp("test@bolivia.bo", "123456") }
+
+        val loopbackChannels =
+            com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        loopbackChannels.createContext("/qr-issuer") { ex ->
+          val resp =
+              """{"qrPayload":"00020101021226300009SIMPLE_BO0113401000202600152044816530306854049.905802BO5921ZENSY ASISTENTE BOLIV6010SANTA CRUZ6304ABCD","providerQrId":"QRC-UPSTREAM-99"}"""
+                  .toByteArray()
+          ex.sendResponseHeaders(200, resp.size.toLong())
+          ex.responseBody.use { it.write(resp) }
+        }
+        loopbackChannels.createContext("/email-otp") { ex ->
+          val resp = """{"ok":true}""".toByteArray()
+          ex.sendResponseHeaders(202, resp.size.toLong())
+          ex.responseBody.use { it.write(resp) }
+        }
+        loopbackChannels.createContext("/sms-otp") { ex ->
+          val resp = """{"ok":true}""".toByteArray()
+          ex.sendResponseHeaders(200, resp.size.toLong())
+          ex.responseBody.use { it.write(resp) }
+        }
+        loopbackChannels.createContext("/wa/12345/messages") { ex ->
+          val resp = """{"messages":[{"id":"wamid.1"}]}""".toByteArray()
+          ex.sendResponseHeaders(200, resp.size.toLong())
+          ex.responseBody.use { it.write(resp) }
+        }
+        var geminiFailNext = false
+        loopbackChannels.createContext("/gemini") { ex ->
+          if (geminiFailNext) {
+            val resp = """{"error":"transient"}""".toByteArray()
+            ex.sendResponseHeaders(500, resp.size.toLong())
+            ex.responseBody.use { it.write(resp) }
+          } else {
+            val resp =
+                """{"outputs":[{"text":"Disponible verificado {{metric:m_0}} sin novedades."}]}"""
+                    .toByteArray()
+            ex.sendResponseHeaders(200, resp.size.toLong())
+            ex.responseBody.use { it.write(resp) }
+          }
+        }
+        loopbackChannels.createContext("/openai") { ex ->
+          val resp =
+              """{"output":[{"type":"message","content":[{"type":"output_text","text":"Respaldo OpenAI {{metric:m_0}}."}]}]}"""
+                  .toByteArray()
+          ex.sendResponseHeaders(200, resp.size.toLong())
+          ex.responseBody.use { it.write(resp) }
+        }
+        loopbackChannels.createContext("/gemma4-shadow") { ex ->
+          val resp = """{"tool":"comparator_kwh_dignidad"}""".toByteArray()
+          ex.sendResponseHeaders(200, resp.size.toLong())
+          ex.responseBody.use { it.write(resp) }
+        }
+        loopbackChannels.start()
+        try {
+          val chPort = loopbackChannels.address.port
+          val upIssuer =
+              OptionalUpstreamBillingQrIssuer(
+                  issuerUrl = "http://127.0.0.1:$chPort/qr-issuer",
+                  bearerToken = "tok_test_qr",
+              )
+          val (upPayload, upCrc, upId) =
+              upIssuer.issueSingleUseQr("ord_up_1", 990L, "Plan Personal")
+          upId shouldBe "QRC-UPSTREAM-99"
+          upCrc shouldBe "ABCD"
+          upPayload shouldContain "SIMPLE_BO"
+
+          val httpOtpAdapter =
+              MultiChannelBoliviaOtpDeliveryAdapter(
+                  smtpUser = "sender@bolivia.bo",
+                  smtpAppPassword = "",
+                  emailHttpUrl = "http://127.0.0.1:$chPort/email-otp",
+                  emailHttpApiKey = "key_mail",
+                  waPhoneNumberId = "",
+                  waAccessToken = "",
+                  smsWebhookUrl = "http://127.0.0.1:$chPort/sms-otp",
+                  smsWebhookToken = "key_sms",
+              )
+          httpOtpAdapter.isEmailConfigured() shouldBe true
+          httpOtpAdapter.isSmsOrWhatsAppConfigured() shouldBe true
+          httpOtpAdapter.isAnyChannelConfigured() shouldBe true
+          httpOtpAdapter.sendOtp("demo@bolivia.bo", "654321") shouldBe true
+          httpOtpAdapter.sendOtp("+59170012345", "654321") shouldBe true
+
+          val waOtpAdapter =
+              MultiChannelBoliviaOtpDeliveryAdapter(
+                  smtpUser = "",
+                  smtpAppPassword = "",
+                  emailHttpUrl = "",
+                  waPhoneNumberId = "12345",
+                  waAccessToken = "wa_token_test",
+                  waGraphBaseUrl = "http://127.0.0.1:$chPort/wa",
+                  smsWebhookUrl = "",
+              )
+          waOtpAdapter.isSmsOrWhatsAppConfigured() shouldBe true
+          waOtpAdapter.sendOtp("+59170012345", "112233") shouldBe true
+
+          val negOrder =
+              strictEngine.createBillingQrOrder(
+                  extSession.userId, BillingSkuCode.PLAN_NEGOCIO_GREMIAL, acceptBillingTerms = true)
+          negOrder.amountBsMinor shouldBe 2_500L
+          val negBody =
+              """{"orderId":"${negOrder.orderId}","providerTxRef":"PTX-NEG-01","providerQrId":"${negOrder.providerQrId}","paidAmountBsMinor":2500,"currency":"BOB","timestampEpochSec":$whNowSec}"""
+          val negSig =
+              "sha256=" +
+                  BolivianEmvCoSimpleQrIssuer.computeWebhookHmacSha256Hex(webhookSecret, negBody)
+          strictEngine.processSignedBillingWebhook(negBody, negSig).status shouldBe "SETTLED"
+
+          val pkOrder =
+              strictEngine.createBillingQrOrder(
+                  extSession.userId, BillingSkuCode.PACK_5BS, acceptBillingTerms = true)
+          val pkBody =
+              """{"orderId":"${pkOrder.orderId}","providerTxRef":"PTX-PK-01","providerQrId":"${pkOrder.providerQrId}","paidAmountBsMinor":500,"currency":"BOB","timestampEpochSec":$whNowSec}"""
+          val pkSig =
+              "sha256=" +
+                  BolivianEmvCoSimpleQrIssuer.computeWebhookHmacSha256Hex(webhookSecret, pkBody)
+          strictEngine.processSignedBillingWebhook(pkBody, pkSig).status shouldBe "SETTLED"
+
+          val mpxDevOrder =
+              svc.operationalEngine.createBillingQrOrder(
+                  emailSess.userId, BillingSkuCode.PLAN_NEGOCIO_GREMIAL, acceptBillingTerms = true)
+          svc.operationalEngine
+              .confirmBillingOrderInSandbox(emailSess.userId, mpxDevOrder.orderId)
+              .subscription!!
+              .planCode shouldBe SubscriptionPlanCode.NEGOCIO_GREMIAL
+          val mpxPersOrder =
+              svc.operationalEngine.createBillingQrOrder(
+                  emailSess.userId, BillingSkuCode.PLAN_PERSONAL_F110, acceptBillingTerms = true)
+          svc.operationalEngine
+              .confirmBillingOrderInSandbox(emailSess.userId, mpxPersOrder.orderId)
+              .subscription!!
+              .planCode shouldBe SubscriptionPlanCode.PERSONAL_F110
+          val testSpki =
+              Base64.getEncoder()
+                  .encodeToString(P256DynamicLinkingEngine.generateP256KeyPair().public.encoded)
+          svc.operationalEngine.upsertPersistedMicroProxyDevice(
+              emailSess.userId, "zfold7_sql_01", testSpki)
+          svc.operationalEngine.loadAllPersistedMicroProxyDevices().any {
+            it.second == "zfold7_sql_01"
+          } shouldBe true
+
+          // Exercise HTTP OTP request + verify end-to-end (`OtpRequestHttpReq` +
+          // `OtpVerifyHttpReq`)
+          val httpOtpReq =
+              client.send(
+                  HttpRequest.newBuilder(
+                          URI("http://127.0.0.1:$port/api/bolivia/v1/auth/otp/request"))
+                      .header("Origin", "http://127.0.0.1:$port")
+                      .header("Content-Type", "application/json")
+                      .POST(
+                          HttpRequest.BodyPublishers.ofString(
+                              """{"identifier":"http-otp-demo@bolivia.bo"}"""))
+                      .build(),
+                  HttpResponse.BodyHandlers.ofString(),
+              )
+          httpOtpReq.statusCode() shouldBe 200
+          val httpOtpCode =
+              Regex("\"sandboxOtpPreview\":\"(\\d{6})\"").find(httpOtpReq.body())!!.groupValues[1]
+          val httpOtpVerify =
+              client.send(
+                  HttpRequest.newBuilder(
+                          URI("http://127.0.0.1:$port/api/bolivia/v1/auth/otp/verify"))
+                      .header("Origin", "http://127.0.0.1:$port")
+                      .header("Content-Type", "application/json")
+                      .POST(
+                          HttpRequest.BodyPublishers.ofString(
+                              """{"identifier":"http-otp-demo@bolivia.bo","otpCode":"$httpOtpCode","displayName":"Cliente HTTP","acceptMandatoryLegalTerms":true}"""))
+                      .build(),
+                  HttpResponse.BodyHandlers.ofString(),
+              )
+          httpOtpVerify.statusCode() shouldBe 200
+          val httpOtpCookie =
+              httpOtpVerify.headers().firstValue("Set-Cookie").orElse("").substringBefore(';')
+          // Exercise HTTP /account/export-json & /account/delete (ARCO 1-click purge over HTTP)
+          client
+              .send(
+                  HttpRequest.newBuilder(
+                          URI("http://127.0.0.1:$port/api/bolivia/v1/account/export-json"))
+                      .header("Cookie", httpOtpCookie)
+                      .GET()
+                      .build(),
+                  HttpResponse.BodyHandlers.ofString(),
+              )
+              .statusCode() shouldBe 200
+          client
+              .send(
+                  HttpRequest.newBuilder(
+                          URI("http://127.0.0.1:$port/api/bolivia/v1/account/delete"))
+                      .header("Cookie", httpOtpCookie)
+                      .header("Origin", "http://127.0.0.1:$port")
+                      .header("Content-Type", "application/json")
+                      .POST(
+                          HttpRequest.BodyPublishers.ofString(
+                              """{"confirmPhrase":"ELIMINAR MI CUENTA"}"""))
+                      .build(),
+                  HttpResponse.BodyHandlers.ofString(),
+              )
+              .statusCode() shouldBe 200
+
+          // Exercise HttpZeroRetentionDualGateway loopback Gemini 200 + failover to OpenAI 200
+          val loopbackGw =
+              HttpZeroRetentionDualGateway(
+                  geminiApiKey = "gk_test",
+                  openAiApiKey = "ok_test",
+                  geminiEndpointUrl = "http://127.0.0.1:$chPort/gemini",
+                  openAiEndpointUrl = "http://127.0.0.1:$chPort/openai",
+              )
+          loopbackGw.isGeminiConfigured() shouldBe true
+          loopbackGw.isOpenAiConfigured() shouldBe true
+          val gHit =
+              loopbackGw.invokeFastZeroRetention(
+                  "consulta {{metric:m_0}}",
+                  "{{metric:m_0}}",
+                  BoliviaAgentToolRegistry.ALL_24_TOOLS.first(),
+                  mapOf("m_0" to "Bs 100.00"),
+              )
+          gHit!!.providerTag shouldContain "gemini-3.8-flash"
+          geminiFailNext = true
+          val oHit =
+              loopbackGw.invokeFastZeroRetention(
+                  "consulta {{metric:m_0}}",
+                  "{{metric:m_0}}",
+                  BoliviaAgentToolRegistry.ALL_24_TOOLS.first(),
+                  mapOf("m_0" to "Bs 100.00"),
+              )
+          oHit!!.providerTag shouldContain "gpt-5-mini"
+
+          // Exercise SovereignGemma4ShadowPredictor (Kaggle QLoRA artifact + remote HTTPS/loopback)
+          val fwSnap = svc.flywheelRouter.statusSnapshot()
+          fwSnap.shadowModelTag shouldBe "gemma-4-e4b-qlora-bo-v1"
+          fwSnap.shadowAdapterSha256.length shouldBe 64
+          fwSnap.postQloraRoutingAccuracyBps shouldBe 10_000
+          svc.sovereignShadowPredictor.predictTool(
+              "Deuda servicio PagosNet RUAT pendiente") shouldBe "biller_debt_lookup"
+          svc.sovereignShadowPredictor.predictTool("No quiero pagar QR todavía") shouldBe
+              "budget_single_count_ats"
+          val remoteShadow =
+              SovereignGemma4ShadowPredictor(
+                  remoteEndpointUrl = "http://127.0.0.1:$chPort/gemma4-shadow",
+                  remoteBearerToken = "tok_shadow",
+              )
+          remoteShadow.shadowModelTag shouldBe "gemma-4-e4b-qlora-remote+distilled"
+          remoteShadow.predictTool("consumo electricidad kwh") shouldBe "comparator_kwh_dignidad"
+          // Verify operational user consent lookup delegates to operationalEngine
+          svc.updateOperationalLegalConsent(emailSess.userId, "AI_TRAINING_OPT_IN_BO", true)
+          svc.operationalEngine.isAiTrainingOptInActive(emailSess.userId) shouldBe true
+        } finally {
+          loopbackChannels.stop(0)
+        }
+
+        // Loopback SMTP protocol state-machine test (EHLO -> AUTH LOGIN -> MAIL -> RCPT -> DATA ->
+        // QUIT)
+        java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { smtpSrv ->
+          val smtpThread = Thread {
+            smtpSrv.accept().use { s ->
+              val r = java.io.BufferedReader(java.io.InputStreamReader(s.inputStream))
+              val w = java.io.OutputStreamWriter(s.outputStream)
+              fun say(line: String) {
+                w.write("$line\r\n")
+                w.flush()
+              }
+              say("220 smtp.local ESMTP")
+              r.readLine() // EHLO
+              say("250-smtp.local")
+              say("250 AUTH LOGIN")
+              r.readLine() // AUTH LOGIN
+              say("334 VXNlcm5hbWU6")
+              r.readLine() // user b64
+              say("334 UGFzc3dvcmQ6")
+              r.readLine() // pass b64
+              say("235 Authentication successful")
+              r.readLine() // MAIL FROM
+              say("250 OK")
+              r.readLine() // RCPT TO
+              say("250 OK")
+              r.readLine() // DATA
+              say("354 Go ahead")
+              while (true) {
+                val l = r.readLine() ?: break
+                if (l == ".") break
+              }
+              say("250 Queued")
+              r.readLine() // QUIT
+              say("221 Bye")
+            }
+          }
+          smtpThread.isDaemon = true
+          smtpThread.start()
+          val testSslFactory =
+              object : javax.net.ssl.SSLSocketFactory() {
+                override fun getDefaultCipherSuites(): Array<String> = emptyArray()
+
+                override fun getSupportedCipherSuites(): Array<String> = emptyArray()
+
+                override fun createSocket(): java.net.Socket {
+                  val delegate = java.net.Socket()
+                  return object : javax.net.ssl.SSLSocket() {
+                    override fun connect(endpoint: java.net.SocketAddress?, timeout: Int) =
+                        delegate.connect(endpoint, timeout)
+
+                    override fun setSoTimeout(timeout: Int) {
+                      delegate.soTimeout = timeout
+                    }
+
+                    override fun getInputStream() = delegate.inputStream
+
+                    override fun getOutputStream() = delegate.outputStream
+
+                    override fun close() = delegate.close()
+
+                    override fun getSupportedCipherSuites(): Array<String> = emptyArray()
+
+                    override fun getEnabledCipherSuites(): Array<String> = emptyArray()
+
+                    override fun setEnabledCipherSuites(suites: Array<out String>?) {}
+
+                    override fun getSupportedProtocols(): Array<String> = emptyArray()
+
+                    override fun getEnabledProtocols(): Array<String> = emptyArray()
+
+                    override fun setEnabledProtocols(protocols: Array<out String>?) {}
+
+                    override fun getSession(): javax.net.ssl.SSLSession? = null
+
+                    override fun addHandshakeCompletedListener(
+                        listener: javax.net.ssl.HandshakeCompletedListener?
+                    ) {}
+
+                    override fun removeHandshakeCompletedListener(
+                        listener: javax.net.ssl.HandshakeCompletedListener?
+                    ) {}
+
+                    override fun startHandshake() {}
+
+                    override fun setUseClientMode(mode: Boolean) {}
+
+                    override fun getUseClientMode(): Boolean = true
+
+                    override fun setNeedClientAuth(need: Boolean) {}
+
+                    override fun getNeedClientAuth(): Boolean = false
+
+                    override fun setWantClientAuth(want: Boolean) {}
+
+                    override fun getWantClientAuth(): Boolean = false
+
+                    override fun setEnableSessionCreation(flag: Boolean) {}
+
+                    override fun getEnableSessionCreation(): Boolean = true
+                  }
+                }
+
+                override fun createSocket(
+                    s: java.net.Socket?,
+                    host: String?,
+                    port: Int,
+                    autoClose: Boolean,
+                ): java.net.Socket = createSocket()
+
+                override fun createSocket(host: String?, port: Int): java.net.Socket =
+                    createSocket()
+
+                override fun createSocket(
+                    host: String?,
+                    port: Int,
+                    localHost: java.net.InetAddress?,
+                    localPort: Int,
+                ): java.net.Socket = createSocket()
+
+                override fun createSocket(
+                    host: java.net.InetAddress?,
+                    port: Int,
+                ): java.net.Socket = createSocket()
+
+                override fun createSocket(
+                    address: java.net.InetAddress?,
+                    port: Int,
+                    localAddress: java.net.InetAddress?,
+                    localPort: Int,
+                ): java.net.Socket = createSocket()
+              }
+          val smtpAdapter =
+              MultiChannelBoliviaOtpDeliveryAdapter(
+                  smtpHost = "127.0.0.1",
+                  smtpPort = smtpSrv.localPort,
+                  smtpUser = "noreply@bolivia.bo",
+                  smtpAppPassword = "app-password-16ch",
+                  emailHttpUrl = "",
+                  waPhoneNumberId = "",
+                  waAccessToken = "",
+                  smsWebhookUrl = "",
+                  sslSocketFactoryProvider = { testSslFactory },
+              )
+          smtpAdapter.isEmailConfigured() shouldBe true
+          smtpAdapter.sendOtp("cliente@bolivia.bo", "778899") shouldBe true
+          smtpThread.join(2_000L)
+        }
       } finally {
         mockIdp.stop(0)
       }

@@ -200,6 +200,8 @@ data class LegalDocumentSummaryDto(
 data class OperationalAuthMeResponseDto(
     val authenticated: Boolean,
     val sandboxOtpEnabled: Boolean = false,
+    val emailOtpEnabled: Boolean = false,
+    val smsOtpEnabled: Boolean = false,
     val sandboxBillingEnabled: Boolean = false,
     val user: OperationalUserProfileDto? = null,
     val subscription: SubscriptionAndQuotaDto? = null,
@@ -278,6 +280,12 @@ class OperationalAuthBillingAndLegalEngine(
         System.getenv("BOLIVIA_FEDERATED_ZENSY_SANDBOX")?.lowercase() != "false",
     val allowSandboxBillingSimulator: Boolean =
         System.getenv("BOLIVIA_SANDBOX_BILLING_SIMULATOR")?.lowercase() != "false",
+    private val billingWebhookSecret: String =
+        System.getenv("BOLIVIA_BILLING_WEBHOOK_SECRET")?.trim().orEmpty(),
+    private val billingQrIssuer: OptionalUpstreamBillingQrIssuer =
+        OptionalUpstreamBillingQrIssuer(),
+    val multiChannelOtpAdapter: MultiChannelBoliviaOtpDeliveryAdapter =
+        MultiChannelBoliviaOtpDeliveryAdapter(),
     private val otpDeliveryPort: ((String, String) -> Boolean)? = null,
 ) {
   companion object {
@@ -661,10 +669,24 @@ class OperationalAuthBillingAndLegalEngine(
   //    attempt lock across re-requests, strict secp256r1 OID + challenge PoP.
   // --------------------------------------------------------------------------
 
+  fun isEmailOtpReady(): Boolean =
+      otpDeliveryPort != null || multiChannelOtpAdapter.isEmailConfigured()
+
+  fun isSmsOtpReady(): Boolean =
+      otpDeliveryPort != null || multiChannelOtpAdapter.isSmsOrWhatsAppConfigured()
+
   fun requestDirectOtp(rawIdentifier: String): OtpDispatchResponseDto {
     val normalized = normalizeIdentifier(rawIdentifier)
-    check(otpDeliveryPort != null || allowSandboxOtpPreview) {
-      "OTP_DELIVERY_PROVIDER_NOT_CONFIGURED"
+    val isPhone = normalized.startsWith("+591")
+    val hasRealDeliveryForChannel =
+        otpDeliveryPort != null ||
+            (if (isPhone) multiChannelOtpAdapter.isSmsOrWhatsAppConfigured()
+            else multiChannelOtpAdapter.isEmailConfigured())
+    if (!hasRealDeliveryForChannel && !allowSandboxOtpPreview) {
+      if (isPhone && multiChannelOtpAdapter.isEmailConfigured()) {
+        throw IllegalStateException("OTP_SMS_CHANNEL_NOT_CONFIGURED_USE_EMAIL_OR_ZENSY")
+      }
+      throw IllegalStateException("OTP_DELIVERY_PROVIDER_NOT_CONFIGURED")
     }
     val nowMs = System.currentTimeMillis()
     val hourBucket = nowMs / 3_600_000L
@@ -685,21 +707,38 @@ class OperationalAuthBillingAndLegalEngine(
     val code6 = "%06d".format(100_000 + random.nextInt(900_000))
     val salt = randomHex(12)
     val hash = Sha256Hex.of("$salt:$code6")
+    val expMs = nowMs + OTP_TTL_MS
     trimBoundedMap(otpByTarget)
     otpByTarget[normalized] =
         PendingOtpRecord(
             normalizedTarget = normalized,
             salt = salt,
             codeSha256Hex = hash,
-            expiresAtMs = nowMs + OTP_TTL_MS,
+            expiresAtMs = expMs,
         )
-    if (otpDeliveryPort != null) {
-      check(otpDeliveryPort.invoke(normalized, code6)) { "OTP_DELIVERY_DISPATCH_FAILED" }
+    transaction(db) {
+      OperationalOtpChallengeTable.upsert {
+        it[normalizedTarget] = normalized
+        it[OperationalOtpChallengeTable.salt] = salt
+        it[codeSha256Hex] = hash
+        it[expiresAt] = OffsetDateTime.ofInstant(Instant.ofEpochMilli(expMs), ZoneOffset.UTC)
+        it[failCount] = fails?.takeIf { f -> f.first == hourBucket }?.second ?: 0
+        it[updatedAt] = nowUtc()
+      }
+    }
+    when {
+      otpDeliveryPort != null ->
+          check(otpDeliveryPort.invoke(normalized, code6)) { "OTP_DELIVERY_DISPATCH_FAILED" }
+      hasRealDeliveryForChannel ->
+          check(multiChannelOtpAdapter.sendOtp(normalized, code6)) {
+            "OTP_DELIVERY_DISPATCH_FAILED"
+          }
     }
     return OtpDispatchResponseDto(
         dispatched = true,
         normalizedChannel = maskIdentifier(normalized),
-        sandboxOtpPreview = if (allowSandboxOtpPreview) code6 else null,
+        sandboxOtpPreview =
+            if (allowSandboxOtpPreview && !hasRealDeliveryForChannel) code6 else null,
     )
   }
 
@@ -720,7 +759,41 @@ class OperationalAuthBillingAndLegalEngine(
     val currentFails = otpVerifyFailsHourly[normalized]
     if (currentFails != null && currentFails.first == hourBucket && currentFails.second >= 5) {
       otpByTarget.remove(normalized)
+      transaction(db) {
+        OperationalOtpChallengeTable.deleteWhere {
+          OperationalOtpChallengeTable.normalizedTarget eq normalized
+        }
+      }
       throw SecurityException("OTP_EXPIRED_OR_LOCKED")
+    }
+
+    // Rehydrate OTP challenge from SQL if another Cloud Run instance issued it
+    if (!otpByTarget.containsKey(normalized)) {
+      val sqlRec =
+          transaction(db) {
+            OperationalOtpChallengeTable.selectAll()
+                .where { OperationalOtpChallengeTable.normalizedTarget eq normalized }
+                .firstOrNull()
+          }
+      if (sqlRec != null) {
+        if (sqlRec[OperationalOtpChallengeTable.failCount] >= 5) {
+          transaction(db) {
+            OperationalOtpChallengeTable.deleteWhere {
+              OperationalOtpChallengeTable.normalizedTarget eq normalized
+            }
+          }
+          throw SecurityException("OTP_EXPIRED_OR_LOCKED")
+        }
+        otpByTarget.putIfAbsent(
+            normalized,
+            PendingOtpRecord(
+                normalizedTarget = normalized,
+                salt = sqlRec[OperationalOtpChallengeTable.salt],
+                codeSha256Hex = sqlRec[OperationalOtpChallengeTable.codeSha256Hex],
+                expiresAtMs =
+                    sqlRec[OperationalOtpChallengeTable.expiresAt].toInstant().toEpochMilli(),
+            ))
+      }
     }
 
     var consumedValid = false
@@ -746,6 +819,11 @@ class OperationalAuthBillingAndLegalEngine(
     }
 
     if (expiredOrMissing) {
+      transaction(db) {
+        OperationalOtpChallengeTable.deleteWhere {
+          OperationalOtpChallengeTable.normalizedTarget eq normalized
+        }
+      }
       throw SecurityException("OTP_NOT_FOUND_OR_EXPIRED")
     }
     if (!consumedValid) {
@@ -754,8 +832,27 @@ class OperationalAuthBillingAndLegalEngine(
             if (prev == null || prev.first != hourBucket) hourBucket to 1
             else prev.first to (prev.second + 1)
           }!!
+      transaction(db) {
+        if (updated.second >= 5) {
+          OperationalOtpChallengeTable.deleteWhere {
+            OperationalOtpChallengeTable.normalizedTarget eq normalized
+          }
+        } else {
+          OperationalOtpChallengeTable.update({
+            OperationalOtpChallengeTable.normalizedTarget eq normalized
+          }) {
+            it[failCount] = updated.second
+            it[updatedAt] = nowUtc()
+          }
+        }
+      }
       if (updated.second >= 5) otpByTarget.remove(normalized)
       throw SecurityException("INVALID_OTP_CODE")
+    }
+    transaction(db) {
+      OperationalOtpChallengeTable.deleteWhere {
+        OperationalOtpChallengeTable.normalizedTarget eq normalized
+      }
     }
 
     val isPhone = normalized.startsWith("+591")
@@ -1085,6 +1182,8 @@ class OperationalAuthBillingAndLegalEngine(
         OperationalAuthMeResponseDto(
             authenticated = !isGuest,
             sandboxOtpEnabled = allowSandboxOtpPreview,
+            emailOtpEnabled = isEmailOtpReady(),
+            smsOtpEnabled = isSmsOtpReady(),
             sandboxBillingEnabled = allowSandboxBillingSimulator,
             user = profile,
             subscription = subDto,
@@ -1197,18 +1296,323 @@ class OperationalAuthBillingAndLegalEngine(
     }
   }
 
+  fun createBillingQrOrder(
+      userId: UserId,
+      skuCode: BillingSkuCode,
+      acceptBillingTerms: Boolean = true,
+  ): BillingQrOrderDto {
+    require(userId.value.startsWith("usr_")) { "BILLING_ORDER_REQUIRES_OPERATIONAL_ACCOUNT" }
+    require(acceptBillingTerms) { "BILLING_TERMS_ACCEPTANCE_REQUIRED" }
+    return synchronized(lockForUser(userId.value)) {
+      transaction(db) {
+        ensureSubscriptionRowAndRollover(userId.value, grantZensyLinkedBonus = false)
+        val sub = loadSubscriptionDtoLocked(userId.value)
+        val founderEligible = sub.founderSlotNumber != null || sub.founderSlotsRemainingOf500 > 0
+        val amountMinor =
+            when (skuCode) {
+              BillingSkuCode.PLAN_PERSONAL_F110 ->
+                  if (founderEligible) SubscriptionPlanCode.PERSONAL_F110.founderMonthlyBsMinor
+                  else SubscriptionPlanCode.PERSONAL_F110.regularMonthlyBsMinor
+              BillingSkuCode.PLAN_NEGOCIO_GREMIAL ->
+                  if (founderEligible) SubscriptionPlanCode.NEGOCIO_GREMIAL.founderMonthlyBsMinor
+                  else SubscriptionPlanCode.NEGOCIO_GREMIAL.regularMonthlyBsMinor
+              BillingSkuCode.PACK_5BS -> 500L
+            }
+        val orderId = "ORD_" + randomHex(8).uppercase()
+        val (emvPayload, crc, provQrId) =
+            billingQrIssuer.issueSingleUseQr(orderId, amountMinor, skuCode.titleEs)
+        val now = nowUtc()
+        val exp = now.plusMinutes(15)
+        BillingQrPaymentOrderTable.upsert {
+          it[BillingQrPaymentOrderTable.orderId] = orderId
+          it[BillingQrPaymentOrderTable.userId] = userId.value
+          it[BillingQrPaymentOrderTable.skuCode] = skuCode.name
+          it[amountBsMinor] = amountMinor
+          it[emvcoQrPayload] = emvPayload
+          it[providerQrId] = provQrId
+          it[status] = "PENDING_PAYMENT"
+          it[providerTxRef] = null
+          it[expiresAt] = exp
+          it[settledAt] = null
+          it[redeemedAt] = null
+          it[createdAt] = now
+        }
+        BillingQrOrderDto(
+            orderId = orderId,
+            skuCode = skuCode,
+            titleEs = skuCode.titleEs,
+            amountBsMinor = amountMinor,
+            emvcoQrPayload = emvPayload,
+            crc16Hex = crc,
+            providerQrId = provQrId,
+            status = "PENDING_PAYMENT",
+            expiresAtIso = exp.toString(),
+            settledAtIso = null,
+            sandboxSimulatorAvailable = allowSandboxBillingSimulator,
+        )
+      }
+    }
+  }
+
+  fun getBillingOrderStatus(userId: UserId, orderId: String): BillingOrderStatusResponseDto {
+    require(userId.value.startsWith("usr_")) { "BILLING_ORDER_REQUIRES_OPERATIONAL_ACCOUNT" }
+    val cleanId = orderId.trim()
+    return synchronized(lockForUser(userId.value)) {
+      transaction(db) {
+        val row =
+            BillingQrPaymentOrderTable.selectAll()
+                .where {
+                  (BillingQrPaymentOrderTable.orderId eq cleanId) and
+                      (BillingQrPaymentOrderTable.userId eq userId.value)
+                }
+                .firstOrNull() ?: throw NoSuchElementException("BILLING_ORDER_NOT_FOUND")
+        var st = row[BillingQrPaymentOrderTable.status]
+        val exp = row[BillingQrPaymentOrderTable.expiresAt]
+        if (st == "PENDING_PAYMENT" && !exp.isAfter(nowUtc())) {
+          st = "EXPIRED"
+          BillingQrPaymentOrderTable.update({ BillingQrPaymentOrderTable.orderId eq cleanId }) {
+            it[status] = "EXPIRED"
+          }
+        }
+        val sku = BillingSkuCode.valueOf(row[BillingQrPaymentOrderTable.skuCode])
+        val payload = row[BillingQrPaymentOrderTable.emvcoQrPayload]
+        val dto =
+            BillingQrOrderDto(
+                orderId = cleanId,
+                skuCode = sku,
+                titleEs = sku.titleEs,
+                amountBsMinor = row[BillingQrPaymentOrderTable.amountBsMinor],
+                emvcoQrPayload = payload,
+                crc16Hex = payload.takeLast(4).uppercase(),
+                providerQrId = row[BillingQrPaymentOrderTable.providerQrId],
+                status = st,
+                expiresAtIso = exp.toString(),
+                settledAtIso = row[BillingQrPaymentOrderTable.settledAt]?.toString(),
+                sandboxSimulatorAvailable = allowSandboxBillingSimulator,
+            )
+        val sub = if (st == "SETTLED") loadSubscriptionDtoLocked(userId.value) else null
+        BillingOrderStatusResponseDto(order = dto, subscription = sub)
+      }
+    }
+  }
+
+  fun processSignedBillingWebhook(
+      rawBody: String,
+      signatureHeader: String?,
+      timestampHeaderSec: String? = null,
+  ): BillingQrWebhookOutcomeDto {
+    if (billingWebhookSecret.length < 16) {
+      throw SecurityException("BILLING_WEBHOOK_SECRET_NOT_CONFIGURED")
+    }
+    if (!BolivianEmvCoSimpleQrIssuer.verifyWebhookSignature(
+        billingWebhookSecret, rawBody, signatureHeader)) {
+      throw SecurityException("INVALID_BILLING_WEBHOOK_HMAC_SIGNATURE")
+    }
+    val req = json.decodeFromString<BillingQrWebhookSettledReq>(rawBody)
+    val tsSec = req.timestampEpochSec ?: timestampHeaderSec?.trim()?.toLongOrNull()
+    val nowSec = nowUtc().toEpochSecond()
+    if (tsSec == null || kotlin.math.abs(nowSec - tsSec) > 300L) {
+      throw SecurityException("BILLING_WEBHOOK_TIMESTAMP_OUT_OF_WINDOW")
+    }
+    val cleanQrId = req.providerQrId.trim()
+    if (cleanQrId.length !in 6..96) {
+      throw SecurityException("BILLING_WEBHOOK_QR_ID_REQUIRED")
+    }
+    require(req.currency.trim().uppercase() == "BOB") { "BILLING_CURRENCY_MUST_BE_BOB" }
+    val cleanRef = req.providerTxRef.trim()
+    require(cleanRef.matches(Regex("^[A-Za-z0-9_:\\-.]{6,96}$"))) { "INVALID_PROVIDER_TX_REF" }
+    return settleAndRedeemBillingOrderInternal(
+        orderId = req.orderId.trim(),
+        providerTxRef = cleanRef,
+        paidAmountBsMinor = req.paidAmountBsMinor,
+        expectedOwnerUserId = null,
+        expectedProviderQrId = cleanQrId,
+    )
+  }
+
+  fun confirmBillingOrderInSandbox(
+      userId: UserId,
+      orderId: String,
+      operatorAuthorized: Boolean = false,
+  ): BillingOrderStatusResponseDto {
+    check(allowSandboxBillingSimulator || operatorAuthorized) {
+      "SANDBOX_BILLING_SIMULATOR_DISABLED"
+    }
+    val cleanId = orderId.trim()
+    val (expectedAmount, expectedQrId) =
+        transaction(db) {
+          val r =
+              BillingQrPaymentOrderTable.selectAll()
+                  .where {
+                    (BillingQrPaymentOrderTable.orderId eq cleanId) and
+                        (BillingQrPaymentOrderTable.userId eq userId.value)
+                  }
+                  .firstOrNull() ?: throw NoSuchElementException("BILLING_ORDER_NOT_FOUND")
+          r[BillingQrPaymentOrderTable.amountBsMinor] to r[BillingQrPaymentOrderTable.providerQrId]
+        }
+    settleAndRedeemBillingOrderInternal(
+        orderId = cleanId,
+        providerTxRef = "SBX_QR_SETTLED_${cleanId}_${randomHex(4).uppercase()}",
+        paidAmountBsMinor = expectedAmount,
+        expectedOwnerUserId = userId.value,
+        expectedProviderQrId = expectedQrId,
+    )
+    return getBillingOrderStatus(userId, cleanId)
+  }
+
+  private fun settleAndRedeemBillingOrderInternal(
+      orderId: String,
+      providerTxRef: String,
+      paidAmountBsMinor: Long,
+      expectedOwnerUserId: String?,
+      expectedProviderQrId: String,
+  ): BillingQrWebhookOutcomeDto =
+      synchronized(founderAllocLock) {
+        transaction(db) {
+          val row =
+              BillingQrPaymentOrderTable.selectAll()
+                  .where { BillingQrPaymentOrderTable.orderId eq orderId }
+                  .firstOrNull() ?: throw NoSuchElementException("BILLING_ORDER_NOT_FOUND")
+          val ownerUid = row[BillingQrPaymentOrderTable.userId]
+          if (expectedOwnerUserId != null && ownerUid != expectedOwnerUserId) {
+            throw SecurityException("BILLING_ORDER_OWNER_MISMATCH")
+          }
+          val storedQrId = row[BillingQrPaymentOrderTable.providerQrId]
+          if (!MessageDigest.isEqual(
+              storedQrId.toByteArray(StandardCharsets.UTF_8),
+              expectedProviderQrId.toByteArray(StandardCharsets.UTF_8))) {
+            throw SecurityException("BILLING_WEBHOOK_QR_ID_MISMATCH")
+          }
+          val expectedMinor = row[BillingQrPaymentOrderTable.amountBsMinor]
+          val currentStatus = row[BillingQrPaymentOrderTable.status]
+          if (currentStatus == "SETTLED") {
+            return@transaction BillingQrWebhookOutcomeDto(
+                accepted = true,
+                orderId = orderId,
+                status = "SETTLED",
+                alreadySettled = true,
+            )
+          }
+          if (currentStatus != "PENDING_PAYMENT") {
+            throw IllegalStateException("BILLING_ORDER_NOT_PAYABLE:$currentStatus")
+          }
+          if (!row[BillingQrPaymentOrderTable.expiresAt].isAfter(nowUtc())) {
+            BillingQrPaymentOrderTable.update({ BillingQrPaymentOrderTable.orderId eq orderId }) {
+              it[status] = "EXPIRED"
+            }
+            throw IllegalStateException("BILLING_ORDER_EXPIRED")
+          }
+          require(paidAmountBsMinor == expectedMinor) { "BILLING_AMOUNT_MISMATCH_CENTAVO" }
+          val dupTx =
+              BillingQrPaymentOrderTable.selectAll()
+                  .where { BillingQrPaymentOrderTable.providerTxRef eq providerTxRef }
+                  .any()
+          require(!dupTx) { "DUPLICATE_PROVIDER_TX_REF" }
+
+          val now = nowUtc()
+          BillingQrPaymentOrderTable.update({ BillingQrPaymentOrderTable.orderId eq orderId }) {
+            it[status] = "SETTLED"
+            it[BillingQrPaymentOrderTable.providerTxRef] = providerTxRef
+            it[settledAt] = now
+            it[redeemedAt] = now
+          }
+
+          val sku = BillingSkuCode.valueOf(row[BillingQrPaymentOrderTable.skuCode])
+          ensureSubscriptionRowAndRollover(ownerUid, grantZensyLinkedBonus = false)
+          when (sku) {
+            BillingSkuCode.PLAN_PERSONAL_F110 ->
+                applyPaidPlanUpgradeLocked(ownerUid, SubscriptionPlanCode.PERSONAL_F110)
+            BillingSkuCode.PLAN_NEGOCIO_GREMIAL ->
+                applyPaidPlanUpgradeLocked(ownerUid, SubscriptionPlanCode.NEGOCIO_GREMIAL)
+            BillingSkuCode.PACK_5BS -> applyPrepaid5BsPackLocked(ownerUid)
+          }
+
+          BillingQrWebhookOutcomeDto(
+              accepted = true,
+              orderId = orderId,
+              status = "SETTLED",
+              alreadySettled = false,
+          )
+        }
+      }
+
+  private fun applyPaidPlanUpgradeLocked(uid: String, targetPlan: SubscriptionPlanCode) {
+    val existing =
+        UserSubscriptionAndQuotaTable.selectAll()
+            .where { UserSubscriptionAndQuotaTable.userId eq uid }
+            .first()
+    var slot = existing[UserSubscriptionAndQuotaTable.founderSlotNumber]
+    var lockedUntil = existing[UserSubscriptionAndQuotaTable.founderLockedUntilYm]
+    val nowYm = YearMonth.now(ZoneOffset.UTC)
+    if (slot == null) {
+      val maxCol = UserSubscriptionAndQuotaTable.founderSlotNumber.max()
+      val currentMax =
+          UserSubscriptionAndQuotaTable.select(maxCol).firstOrNull()?.get(maxCol)
+              ?: INITIAL_RESERVED_ALPHA_SLOTS
+      val candidate = currentMax + 1
+      if (candidate <= FOUNDER_PROMO_TOTAL_SLOTS) {
+        slot = candidate
+        lockedUntil = nowYm.plusMonths(12).toString()
+      }
+    }
+    val promoStillValid =
+        slot != null &&
+            lockedUntil != null &&
+            runCatching { !nowYm.isAfter(YearMonth.parse(lockedUntil)) }.getOrDefault(false)
+    val lockedPrice =
+        if (promoStillValid) targetPlan.founderMonthlyBsMinor else targetPlan.regularMonthlyBsMinor
+    upsertLegalAcceptancePreserveOriginalLocked(uid, "BILLING_LEY453_BO", true)
+    UserSubscriptionAndQuotaTable.update({ UserSubscriptionAndQuotaTable.userId eq uid }) {
+      it[planCode] = targetPlan.name
+      it[founderSlotNumber] = slot
+      it[founderLockedPriceMinor] = lockedPrice
+      it[founderLockedUntilYm] = lockedUntil
+      it[updatedAt] = nowUtc()
+    }
+  }
+
+  private fun applyPrepaid5BsPackLocked(uid: String) {
+    val cur =
+        UserSubscriptionAndQuotaTable.selectAll()
+            .where { UserSubscriptionAndQuotaTable.userId eq uid }
+            .first()[UserSubscriptionAndQuotaTable.prepaidPackTurns]
+    upsertLegalAcceptancePreserveOriginalLocked(uid, "BILLING_LEY453_BO", true)
+    UserSubscriptionAndQuotaTable.update({ UserSubscriptionAndQuotaTable.userId eq uid }) {
+      it[prepaidPackTurns] = (cur + PREPAID_QR_5BS_PACK_TURNS).coerceAtMost(2_400)
+      it[prepaidExpiresAt] = nowUtc().plusDays(60)
+      it[updatedAt] = nowUtc()
+    }
+  }
+
   private fun verifyOrSimulateBillingSettlement(
       userId: UserId,
       skuTag: String,
       settlementReference: String,
   ) {
     val cleanRef = settlementReference.trim()
-    if (cleanRef.startsWith("QR_CONCILIATED:")) {
-      val idemKey = "${userId.value}:$skuTag:$cleanRef"
-      val previous = consumedSettlementRefs.putIfAbsent(idemKey, System.currentTimeMillis())
-      require(previous == null) { "DUPLICATE_BILLING_SETTLEMENT_REFERENCE" }
+    if (cleanRef.startsWith("ORD_")) {
+      transaction(db) {
+        val row =
+            BillingQrPaymentOrderTable.selectAll()
+                .where {
+                  (BillingQrPaymentOrderTable.orderId eq cleanRef) and
+                      (BillingQrPaymentOrderTable.userId eq userId.value)
+                }
+                .firstOrNull() ?: throw SecurityException("BILLING_ORDER_NOT_FOUND")
+        require(row[BillingQrPaymentOrderTable.status] == "SETTLED") {
+          "VERIFIED_QR_SETTLEMENT_REQUIRED"
+        }
+        require(row[BillingQrPaymentOrderTable.redeemedAt] == null) {
+          "DUPLICATE_BILLING_SETTLEMENT_REFERENCE"
+        }
+        BillingQrPaymentOrderTable.update({ BillingQrPaymentOrderTable.orderId eq cleanRef }) {
+          it[redeemedAt] = nowUtc()
+        }
+      }
       return
     }
+    // Fail-closed: client-supplied `QR_CONCILIATED:*` strings are ONLY accepted when sandbox
+    // simulator is explicitly enabled (never in live production billing mode!).
     check(allowSandboxBillingSimulator) { "VERIFIED_QR_SETTLEMENT_REQUIRED" }
     if (cleanRef.isNotEmpty()) {
       val idemKey = "${userId.value}:$skuTag:$cleanRef"
@@ -1216,6 +1620,51 @@ class OperationalAuthBillingAndLegalEngine(
       require(previous == null) { "DUPLICATE_BILLING_SETTLEMENT_REFERENCE" }
     }
   }
+
+  fun upsertPersistedMicroProxyDevice(
+      ownerUserId: UserId,
+      deviceKeyId: String,
+      publicKeySpkiBase64: String,
+      allowVerifiedOwnerRebind: Boolean = false,
+  ) {
+    transaction(db) {
+      val existing =
+          MicroProxyEnrolledDeviceTable.selectAll()
+              .where { MicroProxyEnrolledDeviceTable.deviceKeyId eq deviceKeyId }
+              .firstOrNull()
+      if (existing != null) {
+        require(existing[MicroProxyEnrolledDeviceTable.publicKeySpki] == publicKeySpkiBase64) {
+          "MICROPROXY_DEVICE_KEY_IMMUTABLE_CONFLICT"
+        }
+        if (existing[MicroProxyEnrolledDeviceTable.ownerUserId] != ownerUserId.value) {
+          require(allowVerifiedOwnerRebind) { "MICROPROXY_DEVICE_KEY_IMMUTABLE_CONFLICT" }
+          MicroProxyEnrolledDeviceTable.update({
+            MicroProxyEnrolledDeviceTable.deviceKeyId eq deviceKeyId
+          }) {
+            it[MicroProxyEnrolledDeviceTable.ownerUserId] = ownerUserId.value
+          }
+        }
+        return@transaction
+      }
+      MicroProxyEnrolledDeviceTable.upsert {
+        it[MicroProxyEnrolledDeviceTable.deviceKeyId] = deviceKeyId
+        it[MicroProxyEnrolledDeviceTable.ownerUserId] = ownerUserId.value
+        it[publicKeySpki] = publicKeySpkiBase64
+        it[createdAt] = nowUtc()
+      }
+    }
+  }
+
+  fun loadAllPersistedMicroProxyDevices(): List<Triple<String, String, String>> =
+      transaction(db) {
+        MicroProxyEnrolledDeviceTable.selectAll().map { r ->
+          Triple(
+              r[MicroProxyEnrolledDeviceTable.ownerUserId],
+              r[MicroProxyEnrolledDeviceTable.deviceKeyId],
+              r[MicroProxyEnrolledDeviceTable.publicKeySpki],
+          )
+        }
+      }
 
   fun updateLegalConsent(
       userId: UserId,
@@ -1448,6 +1897,28 @@ class OperationalAuthBillingAndLegalEngine(
       pkceByState.entries.removeIf { it.value.linkToUserId == userId.value }
       passkeyChallenges.entries.removeIf { it.value.boundUserId == userId.value }
       transaction(db) {
+        val accRow =
+            OperationalUserAccountTable.selectAll()
+                .where { OperationalUserAccountTable.userId eq userId.value }
+                .firstOrNull()
+        val emailTarget = accRow?.get(OperationalUserAccountTable.emailNormalized)
+        val phoneTarget = accRow?.get(OperationalUserAccountTable.phoneBoE164)
+        if (emailTarget != null) {
+          otpByTarget.remove(emailTarget)
+          OperationalOtpChallengeTable.deleteWhere {
+            OperationalOtpChallengeTable.normalizedTarget eq emailTarget
+          }
+        }
+        if (phoneTarget != null) {
+          otpByTarget.remove(phoneTarget)
+          OperationalOtpChallengeTable.deleteWhere {
+            OperationalOtpChallengeTable.normalizedTarget eq phoneTarget
+          }
+        }
+        MicroProxyEnrolledDeviceTable.deleteWhere {
+          MicroProxyEnrolledDeviceTable.ownerUserId eq userId.value
+        }
+        BillingQrPaymentOrderTable.deleteWhere { BillingQrPaymentOrderTable.userId eq userId.value }
         OperationalAuthSessionTable.deleteWhere {
           OperationalAuthSessionTable.userId eq userId.value
         }

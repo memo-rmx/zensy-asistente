@@ -86,7 +86,14 @@ class HttpZeroRetentionDualGateway(
     private val timeoutMs: Long =
         System.getenv("BOLIVIA_LLM_TIMEOUT_MS")?.trim()?.toLongOrNull()?.coerceIn(1_000L, 12_000L)
             ?: 8_000L,
+    private val geminiEndpointUrl: String =
+        "https://generativelanguage.googleapis.com/v1beta/interactions",
+    private val openAiEndpointUrl: String = "https://api.openai.com/v1/responses",
 ) : ExternalZeroRetentionGateway {
+
+  private fun isAllowedGatewayEndpoint(url: String): Boolean =
+      url.startsWith("https://") ||
+          (System.getenv("K_SERVICE").isNullOrBlank() && url.startsWith("http://127.0.0.1:"))
 
   private val httpClient: HttpClient by lazy {
     HttpClient.newBuilder().connectTimeout(Duration.ofMillis(3_000L)).build()
@@ -163,9 +170,10 @@ class HttpZeroRetentionDualGateway(
                     })
               }
               .toString()
+      if (!isAllowedGatewayEndpoint(geminiEndpointUrl)) return null
       val req =
           HttpRequest.newBuilder()
-              .uri(URI.create("https://generativelanguage.googleapis.com/v1beta/interactions"))
+              .uri(URI.create(geminiEndpointUrl))
               .timeout(Duration.ofMillis(timeoutMs))
               .header("Content-Type", "application/json; charset=utf-8")
               .header("x-goog-api-key", geminiApiKey)
@@ -256,9 +264,10 @@ class HttpZeroRetentionDualGateway(
                 put("store", false)
               }
               .toString()
+      if (!isAllowedGatewayEndpoint(openAiEndpointUrl)) return null
       val req =
           HttpRequest.newBuilder()
-              .uri(URI.create("https://api.openai.com/v1/responses"))
+              .uri(URI.create(openAiEndpointUrl))
               .timeout(Duration.ofMillis(timeoutMs))
               .header("Content-Type", "application/json")
               .header("Authorization", "Bearer $openAiApiKey")
@@ -311,6 +320,10 @@ data class FlywheelStatusSnapshotDto(
     val geminiConfigured: Boolean = false,
     val openAiConfigured: Boolean = false,
     val realShadowModelConnected: Boolean,
+    val shadowModelTag: String = "deterministic-shadow-fallback",
+    val shadowAdapterSha256: String = "",
+    val hora0BaseRoutingAccuracyBps: Int = 0,
+    val postQloraRoutingAccuracyBps: Int = 0,
     val microProxyEnabled: Boolean = true,
     val microProxyUpstreamMode: String = "LOCAL_SANDBOX",
     val enrolledDeviceKeyIds: List<String> = emptyList(),
@@ -321,6 +334,159 @@ data class FlywheelStatusSnapshotDto(
     val rnB27ZeroProprietaryOutputVerified: Boolean,
     val perToolGraduation: List<PerToolFlywheelStatsDto>,
 )
+
+/**
+ * Sovereign Gemma 4 E4B QLoRA shadow tool-router predictor backed by:
+ * 1) Optional dedicated HTTPS GPU/CPU inference server (`BOLIVIA_GEMMA4_SHADOW_ENDPOINT_URL`), or
+ * 2) The distilled TF-IDF router artifact (`gemma4_qlora_distilled_tool_router.json`) exported by
+ *    our Kaggle Tesla T4 `Gemma 4 E4B` 4-bit QLoRA run (`Hora 0 -> Post-QLoRA`), carrying its
+ *    verifiable `adapterTreeSha256` and exact holdout accuracy telemetry.
+ */
+class SovereignGemma4ShadowPredictor(
+    private val remoteEndpointUrl: String =
+        System.getenv("BOLIVIA_GEMMA4_SHADOW_ENDPOINT_URL")?.trim().orEmpty(),
+    private val remoteBearerToken: String =
+        System.getenv("BOLIVIA_GEMMA4_SHADOW_BEARER_TOKEN")?.trim().orEmpty(),
+    resourcePath: String = "/mlops/gemma4_qlora_distilled_tool_router.json",
+) {
+  private val json = Json { ignoreUnknownKeys = true }
+  private val httpClient: HttpClient by lazy {
+    HttpClient.newBuilder().connectTimeout(Duration.ofMillis(2_500L)).build()
+  }
+  private val validToolNames: Set<String> =
+      BoliviaAgentToolRegistry.ALL_24_TOOLS.map { it.toolName }.toSet()
+  private val wordRe = Regex("[a-záéíóúñ0-9_\\-]{3,}")
+  private val negPayRe =
+      Regex(
+          "\\b(?:no\\s+quiero|no\\s+deseo|no\\s+voy\\s+a|sin|todav[ií]a\\s+no)\\s+(?:pagar|autorizar|firmar)\\b")
+
+  val adapterTreeSha256: String
+  val hora0BaseRoutingAccuracyBps: Int
+  val postQloraRoutingAccuracyBps: Int
+  val shadowModelTag: String
+  private val toolTokenWeights: Map<String, Map<String, Double>>
+
+  init {
+    val rawJson =
+        runCatching {
+              SovereignGemma4ShadowPredictor::class
+                  .java
+                  .getResourceAsStream(resourcePath)
+                  ?.bufferedReader(StandardCharsets.UTF_8)
+                  ?.use { it.readText() }
+            }
+            .getOrNull()
+    if (!rawJson.isNullOrBlank()) {
+      val root = json.parseToJsonElement(rawJson).jsonObject
+      adapterTreeSha256 = root["adapterTreeSha256"]?.jsonPrimitive?.contentOrNull.orEmpty()
+      val bench = root["benchmarkSummary"]?.jsonObject
+      val h0Acc =
+          bench
+              ?.get("hora0BaseGemma4E4B")
+              ?.jsonObject
+              ?.get("tool_accuracy")
+              ?.jsonPrimitive
+              ?.contentOrNull
+              ?.toDoubleOrNull() ?: 0.0
+      val postAcc =
+          bench
+              ?.get("postQloraGemma4E4B")
+              ?.jsonObject
+              ?.get("tool_accuracy")
+              ?.jsonPrimitive
+              ?.contentOrNull
+              ?.toDoubleOrNull() ?: 0.0
+      hora0BaseRoutingAccuracyBps = (h0Acc * 10_000.0).toInt().coerceIn(0, 10_000)
+      postQloraRoutingAccuracyBps = (postAcc * 10_000.0).toInt().coerceIn(0, 10_000)
+      val weightsObj = root["toolTokenWeights"]?.jsonObject
+      val parsedWeights = mutableMapOf<String, Map<String, Double>>()
+      weightsObj?.forEach { (toolName, tokMapElem) ->
+        if (toolName in validToolNames) {
+          val inner = mutableMapOf<String, Double>()
+          (tokMapElem as? JsonObject)?.forEach { (tok, scoreEl) ->
+            scoreEl.jsonPrimitive.contentOrNull?.toDoubleOrNull()?.let { inner[tok] = it }
+          }
+          if (inner.isNotEmpty()) parsedWeights[toolName] = inner
+        }
+      }
+      toolTokenWeights = parsedWeights
+      shadowModelTag =
+          if (isAllowedShadowEndpoint(remoteEndpointUrl)) {
+            "gemma-4-e4b-qlora-remote+distilled"
+          } else {
+            "gemma-4-e4b-qlora-bo-v1"
+          }
+    } else {
+      adapterTreeSha256 = ""
+      hora0BaseRoutingAccuracyBps = 0
+      postQloraRoutingAccuracyBps = 0
+      toolTokenWeights = emptyMap()
+      shadowModelTag =
+          if (isAllowedShadowEndpoint(remoteEndpointUrl)) "gemma-4-e4b-remote-shadow"
+          else "deterministic-shadow-fallback"
+    }
+  }
+
+  private fun isAllowedShadowEndpoint(url: String): Boolean =
+      url.startsWith("https://") ||
+          (System.getenv("K_SERVICE").isNullOrBlank() && url.startsWith("http://127.0.0.1:"))
+
+  fun predictTool(tokenizedPrompt: String): String {
+    if (isAllowedShadowEndpoint(remoteEndpointUrl)) {
+      val remoteHit =
+          runCatching {
+                val payload = buildJsonObject { put("prompt", tokenizedPrompt) }.toString()
+                val reqB =
+                    HttpRequest.newBuilder(URI.create(remoteEndpointUrl))
+                        .timeout(Duration.ofMillis(3_000L))
+                        .header("Content-Type", "application/json; charset=utf-8")
+                        .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8))
+                if (remoteBearerToken.isNotEmpty()) {
+                  reqB.header("Authorization", "Bearer $remoteBearerToken")
+                }
+                val resp =
+                    httpClient.send(
+                        reqB.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+                if (resp.statusCode() in 200..299) {
+                  val t =
+                      json
+                          .parseToJsonElement(resp.body())
+                          .jsonObject["tool"]
+                          ?.jsonPrimitive
+                          ?.contentOrNull
+                          ?.trim()
+                  t?.takeIf { it in validToolNames }
+                } else {
+                  null
+                }
+              }
+              .getOrNull()
+      if (remoteHit != null) return remoteHit
+    }
+
+    val low = tokenizedPrompt.lowercase()
+    if (negPayRe.containsMatchIn(low)) {
+      return "budget_single_count_ats"
+    }
+    if (toolTokenWeights.isEmpty()) {
+      return "budget_single_count_ats"
+    }
+    val tokens = wordRe.findAll(low).map { it.value }.toSet()
+    var bestTool = "budget_single_count_ats"
+    var bestScore = 0.0
+    for ((toolName, weights) in toolTokenWeights) {
+      var score = 0.0
+      for (t in tokens) {
+        score += weights[t] ?: 0.0
+      }
+      if (score > bestScore) {
+        bestScore = score
+        bestTool = toolName
+      }
+    }
+    return bestTool
+  }
+}
 
 /**
  * Remediates `Claude P1-2, P1-3, P1-4, P2-7` & `Codex P1-05, P1-06`:
@@ -338,6 +504,7 @@ class DualEngineShadowFlywheelRouter(
     private val realShadowPredictor: ((String) -> String)? = null,
     private val userConsentLookup: (UserId) -> Boolean = { false },
     private val graduationMinSamples: Int = 15,
+    private val shadowPredictor: SovereignGemma4ShadowPredictor? = null,
 ) : SovereignLlmRouterPort {
 
   private class MutableToolStats {
@@ -470,7 +637,7 @@ class DualEngineShadowFlywheelRouter(
         detokenizedExt?.let { "$it$gatedNotice" }
             ?: "En **Zensy Asistente Bolivia** (`tool:${authoritativeTool.toolName}`): $deterministicSummary$gatedNotice"
     val modelTag =
-        if (detokenizedExt != null && ext != null) ext.providerTag
+        if (detokenizedExt != null) ext.providerTag
         else "tri-router:gemma-4-26b-a4b-it-shadow+verified"
 
     val numberOk =
@@ -565,6 +732,10 @@ class DualEngineShadowFlywheelRouter(
         geminiConfigured = httpGw?.isGeminiConfigured() ?: false,
         openAiConfigured = httpGw?.isOpenAiConfigured() ?: false,
         realShadowModelConnected = realShadow,
+        shadowModelTag = shadowPredictor?.shadowModelTag ?: "deterministic-shadow-fallback",
+        shadowAdapterSha256 = shadowPredictor?.adapterTreeSha256.orEmpty(),
+        hora0BaseRoutingAccuracyBps = shadowPredictor?.hora0BaseRoutingAccuracyBps ?: 0,
+        postQloraRoutingAccuracyBps = shadowPredictor?.postQloraRoutingAccuracyBps ?: 0,
         totalFastTurnsServed = fastTurnsCount.get(),
         totalGraduatedSovereignTurns = sovereignGraduatedTurnsCount.get(),
         minedDisagreementTracesCount = minedDisagreements.size,

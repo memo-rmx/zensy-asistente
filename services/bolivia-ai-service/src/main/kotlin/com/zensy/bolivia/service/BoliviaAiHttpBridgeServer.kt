@@ -326,6 +326,14 @@ data class PrepaidPackHttpReq(
 )
 
 @Serializable
+data class CreateBillingQrOrderHttpReq(
+    val skuCode: BillingSkuCode,
+    val acceptBillingTerms: Boolean = true,
+)
+
+@Serializable data class ConfirmSandboxBillingOrderHttpReq(val orderId: String)
+
+@Serializable
 data class ContributeDataHttpReq(
     val kind: DataContributionKind = DataContributionKind.A1_CONFIRMED_MODISM,
     val rawSampleEsBo: String,
@@ -382,6 +390,43 @@ class BoliviaAiHttpBridgeServer(
   private val webSessions = java.util.concurrent.ConcurrentHashMap<String, EphemeralWebSession>()
   private val enrollmentFailsByUser =
       java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Int>>()
+  private val publicEndpointRateBuckets =
+      java.util.concurrent.ConcurrentHashMap<String, ArrayDeque<Long>>()
+
+  private fun clientRateKey(ex: HttpExchange, scope: String): String {
+    val fwd =
+        ex.requestHeaders
+            .getFirst("X-Forwarded-For")
+            ?.split(',')
+            ?.firstOrNull()
+            ?.trim()
+            ?.take(64)
+            .orEmpty()
+    val ip = fwd.ifEmpty { ex.remoteAddress?.address?.hostAddress.orEmpty().ifEmpty { "unknown" } }
+    return "$scope:$ip"
+  }
+
+  private fun allowPublicRateLimit(
+      ex: HttpExchange,
+      scope: String,
+      maxCalls: Int,
+      windowMs: Long,
+  ): Boolean {
+    val now = System.currentTimeMillis()
+    if (publicEndpointRateBuckets.size > 2_048) {
+      publicEndpointRateBuckets.clear()
+    }
+    val key = clientRateKey(ex, scope)
+    val q = publicEndpointRateBuckets.computeIfAbsent(key) { ArrayDeque() }
+    synchronized(q) {
+      while (q.isNotEmpty() && now - q.first() > windowMs) {
+        q.removeFirst()
+      }
+      if (q.size >= maxCalls) return false
+      q.addLast(now)
+      return true
+    }
+  }
 
   companion object {
     private const val MAX_REQUEST_BYTES = 32 * 1024
@@ -850,6 +895,8 @@ class BoliviaAiHttpBridgeServer(
               OperationalAuthMeResponseDto(
                   authenticated = false,
                   sandboxOtpEnabled = service.operationalEngine.allowSandboxOtpPreview,
+                  emailOtpEnabled = service.operationalEngine.isEmailOtpReady(),
+                  smsOtpEnabled = service.operationalEngine.isSmsOtpReady(),
                   sandboxBillingEnabled = service.operationalEngine.allowSandboxBillingSimulator,
                   legalDocuments = service.operationalEngine.canonicalLegalCatalog,
               ))
@@ -895,17 +942,26 @@ class BoliviaAiHttpBridgeServer(
                 deviceLabel = req.deviceLabel,
             )
         setOperationalSessionCookie(ex, issued.rawSessionToken)
+        clearBrowserPreAuthCookie(ex)
         json.encodeToString(
             service.operationalEngine.getAuthMeOverview(issued.userId, issued.rawSessionToken))
       }
     }
     srv.createContext("/api/bolivia/v1/auth/otp/request") { ex ->
+      if (!allowPublicRateLimit(ex, "otp_req", maxCalls = 10, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
       handlePublicPost(ex) { body ->
         val req = json.decodeFromString<OtpRequestHttpReq>(body)
         json.encodeToString(service.operationalEngine.requestDirectOtp(req.identifier))
       }
     }
     srv.createContext("/api/bolivia/v1/auth/otp/verify") { ex ->
+      if (!allowPublicRateLimit(ex, "otp_verify", maxCalls = 20, windowMs = 300_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
       handlePublicPost(ex) { body ->
         val req = json.decodeFromString<OtpVerifyHttpReq>(body)
         val issued =
@@ -1000,6 +1056,80 @@ class BoliviaAiHttpBridgeServer(
                 uid, req.settlementReference, req.acceptBillingTerms))
       }
     }
+    srv.createContext("/api/bolivia/v1/billing/create-qr-order") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<CreateBillingQrOrderHttpReq>(body)
+        json.encodeToString(
+            service.operationalEngine.createBillingQrOrder(
+                uid, req.skuCode, req.acceptBillingTerms))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/billing/order-status") { ex ->
+      handleGet(ex) { uid ->
+        val rawQ = ex.requestURI.rawQuery.orEmpty()
+        val orderId =
+            rawQ
+                .split('&')
+                .mapNotNull { kv ->
+                  val idx = kv.indexOf('=')
+                  if (idx > 0 && kv.substring(0, idx) == "orderId")
+                      java.net.URLDecoder.decode(kv.substring(idx + 1), StandardCharsets.UTF_8)
+                  else null
+                }
+                .firstOrNull()
+                ?.trim()
+                .orEmpty()
+        require(orderId.startsWith("ORD_") && orderId.length in 8..64) { "INVALID_ORDER_ID" }
+        json.encodeToString(service.operationalEngine.getBillingOrderStatus(uid, orderId))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/billing/sandbox-confirm-order") { ex ->
+      val authHdr = ex.requestHeaders.getFirst("Authorization")?.trim().orEmpty()
+      val hasOpBearer =
+          authHdr.startsWith("Bearer ") &&
+              MessageDigest.isEqual(
+                  authHdr.removePrefix("Bearer ").trim().toByteArray(StandardCharsets.UTF_8),
+                  sandboxSessionToken.toByteArray(StandardCharsets.UTF_8),
+              )
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<ConfirmSandboxBillingOrderHttpReq>(body)
+        json.encodeToString(
+            service.operationalEngine.confirmBillingOrderInSandbox(
+                uid, req.orderId, operatorAuthorized = hasOpBearer))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/billing/webhook/qr-settled") { ex ->
+      if (!isAllowedHost(ex)) {
+        respondJson(ex, 403, """{"error":"FORBIDDEN_HOST"}""")
+        return@createContext
+      }
+      if (ex.requestMethod != "POST") {
+        respondJson(ex, 405, """{"error":"METHOD_NOT_ALLOWED"}""")
+        return@createContext
+      }
+      val ct = ex.requestHeaders.getFirst("Content-Type")?.lowercase().orEmpty()
+      if (!ct.startsWith("application/json")) {
+        respondJson(ex, 415, """{"error":"UNSUPPORTED_MEDIA_TYPE"}""")
+        return@createContext
+      }
+      if (!allowPublicRateLimit(ex, "billing_wh", maxCalls = 30, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
+      try {
+        val rawBody = readBoundedBody(ex)
+        val sigHdr = ex.requestHeaders.getFirst("X-Bolivia-Billing-Signature")
+        val tsHdr = ex.requestHeaders.getFirst("X-Bolivia-Billing-Timestamp")
+        val outcome = service.operationalEngine.processSignedBillingWebhook(rawBody, sigHdr, tsHdr)
+        respondJson(ex, 200, json.encodeToString(outcome))
+      } catch (_: NoSuchElementException) {
+        respondJson(ex, 404, """{"error":"BILLING_ORDER_NOT_FOUND"}""")
+      } catch (se: SecurityException) {
+        respondJson(ex, 403, """{"error":${json.encodeToString(sanitizeErrorCode(se))}}""")
+      } catch (e: Exception) {
+        respondJson(ex, 400, """{"error":${json.encodeToString(sanitizeErrorCode(e))}}""")
+      }
+    }
     srv.createContext("/api/bolivia/v1/billing/contribute-data") { ex ->
       handlePost(ex) { uid, body ->
         val req = json.decodeFromString<ContributeDataHttpReq>(body)
@@ -1043,8 +1173,7 @@ class BoliviaAiHttpBridgeServer(
   }
 
   private fun isHttpsRequest(ex: HttpExchange): Boolean =
-      ex.requestHeaders.getFirst("X-Forwarded-Proto")?.equals("https", ignoreCase = true) == true ||
-          allowCloudRunHostPattern
+      ex.requestHeaders.getFirst("X-Forwarded-Proto")?.equals("https", ignoreCase = true) == true
 
   private fun isAllowedHost(ex: HttpExchange): Boolean {
     val hostHeader = ex.requestHeaders.getFirst("Host")?.lowercase()?.trim().orEmpty()
@@ -1123,6 +1252,16 @@ class BoliviaAiHttpBridgeServer(
   private fun clearOperationalSessionCookie(ex: HttpExchange) {
     val https = isHttpsRequest(ex)
     val cookieName = if (https) HOST_LOCKED_OP_COOKIE_NAME else LOCAL_OP_COOKIE_NAME
+    val secureAttr = if (https) "; Secure" else ""
+    ex.responseHeaders.add(
+        "Set-Cookie",
+        "$cookieName=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax$secureAttr",
+    )
+  }
+
+  private fun clearBrowserPreAuthCookie(ex: HttpExchange) {
+    val https = isHttpsRequest(ex)
+    val cookieName = if (https) HOST_LOCKED_PREAUTH_COOKIE_NAME else LOCAL_PREAUTH_COOKIE_NAME
     val secureAttr = if (https) "; Secure" else ""
     ex.responseHeaders.add(
         "Set-Cookie",

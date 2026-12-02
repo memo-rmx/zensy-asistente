@@ -347,9 +347,12 @@ object NubefinDatasetExporter {
     val sftLines = ArrayList<String>(sftSuite.size)
 
     for (sftCase in sftSuite) {
+      val metricSummary =
+          sftCase.authoritativeMetrics.entries
+              .filter { it.key != "tool" }
+              .joinToString(" · ") { "${it.key}=${it.value}" }
       val deterministicTarget =
-          "Verificación determinista (${sftCase.expectedAutonomyTier}): " +
-              sftCase.authoritativeMetrics.entries.joinToString(" · ") { "${it.key}=${it.value}" }
+          """{"tool":"${sftCase.domain}","tier":"${sftCase.expectedAutonomyTier}","summary":"$metricSummary"}"""
       val trace =
           factory.tokenizeAndSanitizeForDistillation(
               rawTraceId = "sft_${sftCase.caseId}",
@@ -399,11 +402,13 @@ object NubefinDatasetExporter {
     val goldenContent = goldenSuite.joinToString("\n") { compactJson.encodeToString(it) } + "\n"
     val redTeamContent = redTeamSuite.joinToString("\n") { compactJson.encodeToString(it) } + "\n"
     val manifestContent = prettyJson.encodeToString(manifest) + "\n"
+    val kaggleOwnerSlug =
+        System.getenv("BOLIVIA_KAGGLE_OWNER_SLUG")?.trim()?.takeIf { it.isNotEmpty() } ?: "memormx"
     val kaggleDatasetMeta =
         """
         {
-          "title": "Nubefin Bolivia Gemma 4 0-PII Tokenized Suite (Private)",
-          "id": "$hfOrgSlug/nubefin-bolivia-gemma4-private",
+          "title": "Nubefin Bolivia Gemma 4 Private",
+          "id": "$kaggleOwnerSlug/nubefin-bolivia-gemma4-private",
           "licenses": [
             {
               "name": "Apache-2.0"

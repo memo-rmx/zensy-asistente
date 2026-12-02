@@ -313,6 +313,12 @@ class BoliviaAiWorkspaceService(
     sqlRepo.loadHardwareKeysByPlatform("MICROPROXY_STRONGBOX").forEach { (uid, kid, spki) ->
       runCatching { readOnlyMicroProxy.registerAllowlistedDeviceKey(UserId(uid), kid, spki) }
     }
+    operationalEngine.loadAllPersistedMicroProxyDevices().forEach { (uid, kid, spki) ->
+      runCatching {
+        readOnlyMicroProxy.registerAllowlistedDeviceKey(
+            UserId(uid), kid, spki, allowVerifiedOwnerRebind = true)
+      }
+    }
     seedDefaults()
   }
 
@@ -323,7 +329,7 @@ class BoliviaAiWorkspaceService(
       if (jdbcUrl.startsWith("jdbc:h2:", ignoreCase = true)) {
         conn
             .prepareStatement(
-                "SELECT 1 FROM information_schema.tables WHERE LOWER(table_name) = 'operational_user_account'")
+                "SELECT 1 FROM information_schema.tables WHERE LOWER(table_name) = 'billing_qr_payment_order'")
             .use { ps -> ps.executeQuery().use { rs -> if (rs.next()) return } }
       }
       val database =
@@ -1498,13 +1504,18 @@ class BoliviaAiWorkspaceService(
   private val nubefinOutboxByUser =
       ConcurrentHashMap<String, java.util.concurrent.CopyOnWriteArrayList<NubefinTokenizedTrace>>()
   private val trainingConsentByUser = ConcurrentHashMap<String, Boolean>()
+  val sovereignShadowPredictor: SovereignGemma4ShadowPredictor = SovereignGemma4ShadowPredictor()
   val flywheelRouter: DualEngineShadowFlywheelRouter =
       DualEngineShadowFlywheelRouter(
           evalFactory = mlopsFactory,
           realShadowPredictor = { tokenizedPrompt ->
-            BoliviaAgentToolRegistry.selectToolForPrompt(tokenizedPrompt).toolName
+            sovereignShadowPredictor.predictTool(tokenizedPrompt)
           },
-          userConsentLookup = { uid -> trainingConsentByUser.getOrDefault(uid.value, false) },
+          userConsentLookup = { uid ->
+            if (isOperationalAccount(uid)) operationalEngine.isAiTrainingOptInActive(uid)
+            else trainingConsentByUser.getOrDefault(uid.value, false)
+          },
+          shadowPredictor = sovereignShadowPredictor,
       )
   val triRouter: SovereignLlmRouterPort = customTriRouter ?: flywheelRouter
 
@@ -2379,6 +2390,8 @@ class BoliviaAiWorkspaceService(
         clock.millis(),
         allowSameSpkiOwnerRebind = allowVerifiedOwnerRebind,
     )
+    operationalEngine.upsertPersistedMicroProxyDevice(
+        userId, deviceKeyId, publicKeySpkiBase64, allowVerifiedOwnerRebind)
     readOnlyMicroProxy.registerAllowlistedDeviceKey(
         userId, deviceKeyId, publicKeySpkiBase64, allowVerifiedOwnerRebind)
   }

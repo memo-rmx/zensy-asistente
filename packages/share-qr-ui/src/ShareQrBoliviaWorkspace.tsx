@@ -1,6 +1,6 @@
 import React, { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { OperationalAuthMeUi } from "./OperationalAuthBillingLegalModal";
-import { decodeQrFromImageFile } from "./qrImageDecoder";
+import { decodeQrFromImageDataUrl, decodeQrFromImageFile } from "./qrImageDecoder";
 
 const LazyOperationalHubModal = React.lazy(() => import("./OperationalAuthBillingLegalModal"));
 import {
@@ -366,14 +366,72 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
   }, []);
 
   useEffect(() => {
+    if (apiBaseUrl === undefined || typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get("code")?.trim() ?? "";
+    const state = params.get("state")?.trim() ?? "";
+    if (!code || !state) return;
+    let savedState = "";
+    let savedVerifier = "";
+    try {
+      savedState = window.sessionStorage.getItem("zensy_bo_pkce_state") ?? "";
+      savedVerifier = window.sessionStorage.getItem("zensy_bo_pkce_verifier") ?? "";
+    } catch {
+      return;
+    }
+    window.history.replaceState({}, "", window.location.pathname);
+    // Codex P2-2: validate PKCE state BEFORE consuming/deleting the active transaction in sessionStorage
+    if (!savedVerifier || savedState !== state) {
+      setStatusBanner("Retorno OIDC Continuar con Zensy rechazado por estado PKCE no coincidente.");
+      return;
+    }
+    try {
+      window.sessionStorage.removeItem("zensy_bo_pkce_state");
+      window.sessionStorage.removeItem("zensy_bo_pkce_verifier");
+    } catch {
+      // ignore storage cleanup errors
+    }
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (sandboxBearerToken) headers.Authorization = `Bearer ${sandboxBearerToken}`;
+    void fetch(`${apiBaseUrl}/api/bolivia/v1/auth/zensy/exchange`, {
+      method: "POST",
+      headers,
+      credentials: "same-origin",
+      body: JSON.stringify({
+        state,
+        code,
+        codeVerifier: savedVerifier,
+        deviceLabel: "Web Operacional Bolivia (OIDC)"
+      })
+    })
+      .then(async (r) => {
+        if (!r.ok) {
+          setStatusBanner(`No se pudo completar el retorno OIDC de Zensy (HTTP ${r.status}).`);
+          return;
+        }
+        const me = (await r.json()) as OperationalAuthMeUi;
+        setAuthMe(me);
+        setStatusBanner(
+          `Sesión federada Continuar con Zensy verificada (${me.user?.displayName ?? "Titular Zensy"}) · +50 turnos/mes activos.`
+        );
+      })
+      .catch(() => {
+        setStatusBanner("Error de red al completar el retorno OIDC Continuar con Zensy.");
+      });
+  }, [apiBaseUrl, sandboxBearerToken]);
+
+  useEffect(() => {
     const g = globalThis as unknown as {
       __ZENSY_RECEIVE_NATIVE_SHARE__?: (payloadJson: string) => void;
+      __ZENSY_PULL_NATIVE_SHARE__?: () => void;
       ZensyNativeBridge?: { consumePendingShareJson?: () => string };
     };
     const handleNativeJson = (payloadJson: string) => {
       try {
         const parsed = JSON.parse(payloadJson) as {
           rawPayload?: string;
+          sharedImageDataUrl?: string;
+          sharedPdfPageDataUrls?: string[];
           sourceHint?: string;
           expectedMerchantHint?: string;
           abstained?: boolean;
@@ -392,18 +450,76 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
             expectedMerchantHint: parsed.expectedMerchantHint ?? "",
             userNote: "Recibido desde hoja nativa Android ACTION_SEND"
           });
+          return;
+        }
+        if (parsed.sharedImageDataUrl) {
+          setActiveTab("vault");
+          setStatusBanner("Decodificando imagen QR compartida desde Android offline (<200 ms)...");
+          void decodeQrFromImageDataUrl(parsed.sharedImageDataUrl).then((res) => {
+            if (!res.accepted || !res.rawPayload) {
+              setStatusBanner(
+                res.rejectionCode === "AMBIGUOUS_MULTI_QR_IMAGE"
+                  ? "REQ-B04: se detectaron múltiples QRs en la imagen compartida; comparte solo 1 QR."
+                  : `No se pudo extraer un QR válido de la imagen (${res.rejectionCode ?? "NO_QR"}).`
+              );
+              return;
+            }
+            handleShareIntake({
+              rawPayload: res.rawPayload,
+              sourceHint: parsed.sourceHint ?? "WhatsApp / Android Share Imagen",
+              expectedMerchantHint: parsed.expectedMerchantHint ?? "",
+              userNote: `Decodificado offline en ${res.elapsedMs} ms sin guardar en Galería`
+            });
+          });
+          return;
+        }
+        if (Array.isArray(parsed.sharedPdfPageDataUrls) && parsed.sharedPdfPageDataUrls.length > 0) {
+          setActiveTab("vault");
+          setStatusBanner(
+            `Analizando ${parsed.sharedPdfPageDataUrls.length} página(s) del PDF compartido (<200 ms)...`
+          );
+          void Promise.all(
+            parsed.sharedPdfPageDataUrls.slice(0, 3).map((u) => decodeQrFromImageDataUrl(u))
+          ).then((outcomes) => {
+            if (outcomes.some((o) => o.rejectionCode === "AMBIGUOUS_MULTI_QR_IMAGE")) {
+              setStatusBanner("REQ-B04: el PDF contiene múltiples QRs ambiguos; comparte solo 1 QR.");
+              return;
+            }
+            const distinctPayloads = Array.from(
+              new Set(outcomes.filter((o) => o.accepted && o.rawPayload).map((o) => o.rawPayload!))
+            );
+            if (distinctPayloads.length > 1) {
+              setStatusBanner("REQ-B04: se detectaron múltiples QRs distintos en el PDF compartido.");
+              return;
+            }
+            if (distinctPayloads.length === 0) {
+              setStatusBanner("No se encontró ningún código QR legible en las páginas del PDF compartido.");
+              return;
+            }
+            handleShareIntake({
+              rawPayload: distinctPayloads[0]!,
+              sourceHint: parsed.sourceHint ?? "WhatsApp / Android Share PDF",
+              expectedMerchantHint: parsed.expectedMerchantHint ?? "",
+              userNote: "Extraído de PDF compartido en memoria privada (0 archivos en Galería)"
+            });
+          });
         }
       } catch {
         // Ignore malformed bridge messages
       }
     };
+    const pullFromNative = () => {
+      const pending = g.ZensyNativeBridge?.consumePendingShareJson?.();
+      if (pending) {
+        handleNativeJson(pending);
+      }
+    };
     g.__ZENSY_RECEIVE_NATIVE_SHARE__ = handleNativeJson;
-    const initialPending = g.ZensyNativeBridge?.consumePendingShareJson?.();
-    if (initialPending) {
-      handleNativeJson(initialPending);
-    }
+    g.__ZENSY_PULL_NATIVE_SHARE__ = pullFromNative;
+    pullFromNative();
     return () => {
       delete g.__ZENSY_RECEIVE_NATIVE_SHARE__;
+      delete g.__ZENSY_PULL_NATIVE_SHARE__;
     };
   });
 

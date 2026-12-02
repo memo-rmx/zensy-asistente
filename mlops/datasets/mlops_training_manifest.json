@@ -9,5 +9,5 @@
     "loraAlpha": 32,
     "goldenCaseCount": 320,
     "adversarialCaseCount": 130,
-    "exportedCleanTraceCount": 320
+    "exportedCleanTraceCount": 1200
 }

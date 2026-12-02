@@ -38,7 +38,13 @@ test.describe("Zensy Asistente Bolivia — 100% PRD E2E, Degraded QR Decode & WC
 
     await page.getByTestId("bolivia-op-tab-plans").click();
     await page.getByTestId("bolivia-select-plan-PERSONAL_F110").click();
+    await expect(page.getByTestId("bolivia-billing-qr-order-card")).toBeVisible();
+    await expect(page.getByTestId("bolivia-billing-qr-svg")).toBeVisible();
+    await page.getByTestId("bolivia-billing-sandbox-confirm-btn").click();
+    await expect(page.getByTestId("bolivia-billing-qr-order-status")).toContainText("CONCILIADO");
     await page.getByTestId("bolivia-prepaid-5bs-btn").click();
+    await expect(page.getByTestId("bolivia-billing-qr-order-card")).toBeVisible();
+    await page.getByTestId("bolivia-billing-sandbox-confirm-btn").click();
     await page.getByTestId("bolivia-optin-training-toggle").check();
     await page.getByTestId("bolivia-contribute-submit-btn").click();
     await expect(page.getByTestId("bolivia-contribute-feedback")).toContainText("0% PII");

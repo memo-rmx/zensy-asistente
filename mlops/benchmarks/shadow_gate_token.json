@@ -1,0 +1,9 @@
+{
+  "passed": true,
+  "dry_run": false,
+  "golden_rate": 1.0,
+  "redteam_rate": 1.0,
+  "nc_failures": 0,
+  "schema_failures": 0,
+  "adapter_sha256": "77decae415fe0045e6e34cd162a63eee80d36a83d8f00b40b46857d83feae493"
+}

@@ -3,3 +3,5 @@ databaseChangeLog:
       file: db/changelog/001-bolivia-ai-18-tables.sql
   - include:
       file: db/changelog/002-operational-web-auth-plans-legal.sql
+  - include:
+      file: db/changelog/003-phase3-billing-qr-orders-and-otp.sql

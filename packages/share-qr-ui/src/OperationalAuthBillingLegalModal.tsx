@@ -1,5 +1,69 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
+import qrcode from "qrcode-generator";
 import { createBrowserP256Signer, cryptoRandomHex, formatMoneyMinor } from "./types";
+
+export type BillingSkuCodeUi = "PLAN_PERSONAL_F110" | "PLAN_NEGOCIO_GREMIAL" | "PACK_5BS";
+
+export interface BillingQrOrderUi {
+  orderId: string;
+  skuCode: BillingSkuCodeUi;
+  titleEs: string;
+  amountBsMinor: number;
+  currency: string;
+  emvcoQrPayload: string;
+  crc16Hex: string;
+  providerQrId: string;
+  status: string;
+  expiresAtIso: string;
+  settledAtIso?: string | null;
+  sandboxSimulatorAvailable?: boolean;
+  noAutoDebitNoticeEs: string;
+}
+
+const SimpleQrSvg: React.FC<{ payload: string; sizePx?: number }> = ({ payload, sizePx = 176 }) => {
+  const modules = useMemo(() => {
+    try {
+      const qr = qrcode(0, "M");
+      qr.addData(payload);
+      qr.make();
+      const count = qr.getModuleCount();
+      const rects: Array<{ x: number; y: number }> = [];
+      for (let r = 0; r < count; r++) {
+        for (let c = 0; c < count; c++) {
+          if (qr.isDark(r, c)) rects.push({ x: c, y: r });
+        }
+      }
+      return { count, rects };
+    } catch {
+      return { count: 21, rects: [] };
+    }
+  }, [payload]);
+
+  // ISO/IEC 18004 standard 4-module quiet zone for reliable Bolivian bank QR scanners (Codex P2-3)
+  const pad = 4;
+  const vb = modules.count + pad * 2;
+  return (
+    <svg
+      role="img"
+      aria-label="Código QR Simple Bolivia para pago único sin débito automático"
+      data-testid="bolivia-billing-qr-svg"
+      width={sizePx}
+      height={sizePx}
+      viewBox={`0 0 ${vb} ${vb}`}
+      style={{
+        display: "block",
+        backgroundColor: "#FFFFFF",
+        borderRadius: "10px",
+        border: "1px solid #CBD5E1"
+      }}
+    >
+      <rect x={0} y={0} width={vb} height={vb} fill="#FFFFFF" />
+      {modules.rects.map((cell, idx) => (
+        <rect key={idx} x={cell.x + pad} y={cell.y + pad} width={1} height={1} fill="#0F172A" />
+      ))}
+    </svg>
+  );
+};
 
 export type SubscriptionPlanCodeUi = "FREE_BO" | "PERSONAL_F110" | "NEGOCIO_GREMIAL";
 
@@ -66,6 +130,8 @@ export interface LegalDocumentSummaryUi {
 export interface OperationalAuthMeUi {
   authenticated: boolean;
   sandboxOtpEnabled?: boolean;
+  emailOtpEnabled?: boolean;
+  smsOtpEnabled?: boolean;
   sandboxBillingEnabled?: boolean;
   user: OperationalUserProfileUi | null;
   subscription: SubscriptionAndQuotaUi | null;
@@ -204,6 +270,7 @@ export const OperationalAuthBillingLegalModal: React.FC<OperationalAuthBillingLe
   const [deletePhrase, setDeletePhrase] = useState<string>("");
   const [localFeedback, setLocalFeedback] = useState<string>("");
   const [isErrorFeedback, setIsErrorFeedback] = useState<boolean>(false);
+  const [pendingQrOrder, setPendingQrOrder] = useState<BillingQrOrderUi | null>(null);
   const [savedPasskeySigner, setSavedPasskeySigner] = useState<Awaited<
     ReturnType<typeof createBrowserP256Signer>
   > | null>(null);
@@ -383,9 +450,11 @@ export const OperationalAuthBillingLegalModal: React.FC<OperationalAuthBillingLe
       }>("/api/bolivia/v1/auth/otp/request", "POST", { identifier: otpIdentifier });
       if (!res.ok) {
         showNotice(
-          res.errorCode === "OTP_DELIVERY_PROVIDER_NOT_CONFIGURED"
-            ? "En la nube pública el envío SMS/correo directo está protegido en modo cerrado: ingresa arriba con 'Continuar con Zensy' en 1 clic."
-            : `No se pudo enviar el código (${res.errorCode}).`,
+          res.errorCode === "OTP_SMS_CHANNEL_NOT_CONFIGURED_USE_EMAIL_OR_ZENSY"
+            ? "El envío por correo electrónico está activo en vivo: escribe tu correo (ej. tu@correo.com) para recibir tu código de 6 dígitos, o usa 'Continuar con Zensy'."
+            : res.errorCode === "OTP_DELIVERY_PROVIDER_NOT_CONFIGURED"
+              ? "En la nube pública el envío SMS directo está protegido en modo cerrado: ingresa con tu correo electrónico o con 'Continuar con Zensy' en 1 clic."
+              : `No se pudo enviar el código (${res.errorCode}).`,
           true
         );
         return;
@@ -549,66 +618,206 @@ export const OperationalAuthBillingLegalModal: React.FC<OperationalAuthBillingLe
       showNotice("Primero inicia sesión con 'Continuar con Zensy' antes de activar un plan.", true);
       return;
     }
-    if (planCode !== "FREE_BO" && !billingTermsChecked) {
-      showNotice("Confirma las Condiciones Comerciales en Bs (Ley N° 453) antes de activar el plan.", true);
-      return;
-    }
-    const simSettlementRef =
-      planCode === "FREE_BO" ? "" : `QR_CONCILIATED:SBX_${planCode}_${cryptoRandomHex(6)}`;
-    if (apiBaseUrl !== undefined) {
-      const res = await callApiResult<SubscriptionAndQuotaUi>(
-        "/api/bolivia/v1/billing/select-plan",
-        "POST",
-        {
-          planCode,
-          settlementReference: simSettlementRef,
-          acceptBillingTerms: billingTermsChecked
+    if (planCode === "FREE_BO") {
+      setPendingQrOrder(null);
+      if (apiBaseUrl !== undefined) {
+        const res = await callApiResult<SubscriptionAndQuotaUi>(
+          "/api/bolivia/v1/billing/select-plan",
+          "POST",
+          {
+            planCode: "FREE_BO",
+            settlementReference: "",
+            acceptBillingTerms: true
+          }
+        );
+        if (!res.ok) {
+          showNotice(`No se pudo cambiar al Plan Gratuito (${res.errorCode}).`, true);
+          return;
         }
-      );
-      if (!res.ok) {
-        showNotice(`No se pudo actualizar el plan (${res.errorCode}).`, true);
+        showNotice("Plan cambiado a Gratuito (Bs 0/mes) en 1 clic sin penalidad (Ley N° 453).");
+        onAuthMeUpdated(
+          { ...authMe, subscription: res.data },
+          "Volviste al Plan Gratuito (Bs 0/mes) conservando intactos tus datos."
+        );
         return;
       }
-      const u = res.data;
-      const priceMsg =
-        u.founderSlotNumber !== null
-          ? `${formatMoneyMinor(u.effectiveMonthlyPriceBsMinor)}/mes · Cupo Fundador #${u.founderSlotNumber}`
-          : `${formatMoneyMinor(u.effectiveMonthlyPriceBsMinor)}/mes`;
-      showNotice(
-        planCode === "FREE_BO"
-          ? "Plan cambiado a Gratuito (Bs 0/mes) en 1 clic sin penalidad (Ley N° 453)."
-          : `${u.planTitleEs} conciliado (${priceMsg}, sin débito automático).`
-      );
       onAuthMeUpdated(
-        { ...authMe, subscription: u },
-        planCode === "FREE_BO"
-          ? "Volviste al Plan Gratuito (Bs 0/mes) conservando intactos tus datos."
-          : `${u.planTitleEs} activo (${priceMsg}).`
+        {
+          ...authMe,
+          subscription: {
+            ...sub,
+            planCode: "FREE_BO",
+            planTitleEs: "Plan Gratuito",
+            effectiveMonthlyPriceBsMinor: 0,
+            basePlanTurns: 25,
+            siatMonthlyCap: 15
+          }
+        },
+        "Suscripción cancelada en 1 clic: volviste al Plan Gratuito."
       );
       return;
     }
 
-    const baseMap: Record<
-      SubscriptionPlanCodeUi,
-      { title: string; founderPrice: number; regPrice: number; turns: number; siatCap: number }
-    > = {
-      FREE_BO: { title: "Plan Gratuito", founderPrice: 0, regPrice: 0, turns: 25, siatCap: 15 },
-      PERSONAL_F110: {
-        title: "Plan Personal & Form. 110",
-        founderPrice: 990,
-        regPrice: 1_900,
-        turns: 250,
-        siatCap: 9_999
+    if (!billingTermsChecked) {
+      showNotice("Confirma las Condiciones Comerciales en Bs (Ley N° 453) antes de generar el QR.", true);
+      return;
+    }
+    const skuCode: BillingSkuCodeUi =
+      planCode === "PERSONAL_F110" ? "PLAN_PERSONAL_F110" : "PLAN_NEGOCIO_GREMIAL";
+    await createSingleUseBillingQrOrder(skuCode);
+  }
+
+  async function handlePrepaid5BsPack() {
+    if (!authMe.authenticated || authMe.user?.isGuestDemo) {
+      setSection("auth");
+      showNotice("Inicia sesión con 'Continuar con Zensy' para generar el QR de recarga Bs 5.", true);
+      return;
+    }
+    if (!billingTermsChecked) {
+      showNotice("Confirma las Condiciones Comerciales en Bs (Ley N° 453) antes de recargar.", true);
+      return;
+    }
+    await createSingleUseBillingQrOrder("PACK_5BS");
+  }
+
+  async function createSingleUseBillingQrOrder(skuCode: BillingSkuCodeUi) {
+    if (apiBaseUrl !== undefined) {
+      const res = await callApiResult<BillingQrOrderUi>(
+        "/api/bolivia/v1/billing/create-qr-order",
+        "POST",
+        { skuCode, acceptBillingTerms: billingTermsChecked }
+      );
+      if (!res.ok) {
+        showNotice(`No se pudo emitir la orden QR $imple (${res.errorCode}).`, true);
+        return;
+      }
+      setPendingQrOrder(res.data);
+      showNotice(
+        `Orden ${res.data.orderId} generada por ${formatMoneyMinor(res.data.amountBsMinor)} (QR único sin débito automático).`
+      );
+      return;
+    }
+
+    const amountMap: Record<BillingSkuCodeUi, { title: string; minor: number }> = {
+      PLAN_PERSONAL_F110: {
+        title: "Plan Personal & Form. 110 (Mensual QR único)",
+        minor: hasFounderSlotsAvailable ? 990 : 1_900
       },
-      NEGOCIO_GREMIAL: {
-        title: "Plan Mi Negocio / Gremial Pro",
-        founderPrice: 2_500,
-        regPrice: 3_900,
-        turns: 600,
-        siatCap: 9_999
+      PLAN_NEGOCIO_GREMIAL: {
+        title: "Plan Mi Negocio / Gremial Pro (Mensual QR único)",
+        minor: hasFounderSlotsAvailable ? 2_500 : 3_900
+      },
+      PACK_5BS: {
+        title: "Recarga Suelta QR Bs 5,00 (+80 turnos / 60 días)",
+        minor: 500
       }
     };
-    const meta = baseMap[planCode];
+    const meta = amountMap[skuCode];
+    const oid = `ORD_${cryptoRandomHex(6).toUpperCase()}`;
+    const decAmt = `${Math.floor(meta.minor / 100)}.${String(meta.minor % 100).padStart(2, "0")}`;
+    const demoEmv = `00020101021226250009SIMPLE_BO0110401000202652044816530306854${String(decAmt.length).padStart(2, "0")}${decAmt}5802BO5923ZENSY ASISTENTE BOLIVIA6010SANTA CRUZ623505${String(oid.length).padStart(2, "0")}${oid}0815SIN DEBITO AUTO6304DEMO`;
+    setPendingQrOrder({
+      orderId: oid,
+      skuCode,
+      titleEs: meta.title,
+      amountBsMinor: meta.minor,
+      currency: "BOB",
+      emvcoQrPayload: demoEmv,
+      crc16Hex: "DEMO",
+      providerQrId: `QRC-BILL-${oid.slice(-8)}`,
+      status: "PENDING_PAYMENT",
+      expiresAtIso: new Date(Date.now() + 15 * 60_000).toISOString(),
+      sandboxSimulatorAvailable: true,
+      noAutoDebitNoticeEs:
+        "Cobro único por QR $imple en Bs (Ley N° 453). Jamás genera débito automático al mes siguiente."
+    });
+    showNotice(`Orden QR $imple ${oid} lista por ${formatMoneyMinor(meta.minor)} (sin débito automático).`);
+  }
+
+  async function handleCheckBillingOrderStatus() {
+    if (!pendingQrOrder) return;
+    if (apiBaseUrl === undefined) {
+      showNotice(`Orden ${pendingQrOrder.orderId}: estado ${pendingQrOrder.status}.`);
+      return;
+    }
+    const res = await callApiResult<{
+      order: BillingQrOrderUi;
+      subscription?: SubscriptionAndQuotaUi | null;
+    }>(`/api/bolivia/v1/billing/order-status?orderId=${encodeURIComponent(pendingQrOrder.orderId)}`, "GET");
+    if (!res.ok) {
+      showNotice(`No se pudo consultar la orden (${res.errorCode}).`, true);
+      return;
+    }
+    setPendingQrOrder(res.data.order);
+    if (res.data.order.status === "SETTLED" && res.data.subscription) {
+      showNotice(`¡Abono QR ${res.data.order.orderId} conciliado! Cuota actualizada al instante.`);
+      onAuthMeUpdated(
+        { ...authMe, subscription: res.data.subscription },
+        `${res.data.subscription.planTitleEs} actualizado tras conciliación QR $imple.`
+      );
+    } else {
+      showNotice(`Estado actual de ${res.data.order.orderId}: ${res.data.order.status}.`);
+    }
+  }
+
+  async function handleConfirmSandboxQrOrder() {
+    if (!pendingQrOrder) return;
+    if (apiBaseUrl !== undefined) {
+      const res = await callApiResult<{
+        order: BillingQrOrderUi;
+        subscription?: SubscriptionAndQuotaUi | null;
+      }>("/api/bolivia/v1/billing/sandbox-confirm-order", "POST", {
+        orderId: pendingQrOrder.orderId
+      });
+      if (!res.ok) {
+        showNotice(`No se pudo confirmar la orden en laboratorio (${res.errorCode}).`, true);
+        return;
+      }
+      setPendingQrOrder(res.data.order);
+      if (res.data.subscription) {
+        const u = res.data.subscription;
+        showNotice(
+          `Orden ${res.data.order.orderId} conciliada (sin débito automático): ${u.planTitleEs} · ${u.turnsRemaining} turnos disponibles.`
+        );
+        onAuthMeUpdated(
+          { ...authMe, subscription: u },
+          `${u.planTitleEs} conciliado vía QR $imple (${u.turnsRemaining} turnos disponibles).`
+        );
+      }
+      return;
+    }
+
+    const sku = pendingQrOrder.skuCode;
+    if (sku === "PACK_5BS") {
+      const nextPrepaid = sub.prepaidPackTurns + 80;
+      const total =
+        sub.basePlanTurns +
+        sub.zensyLinkedBonusTurns +
+        nextPrepaid +
+        sub.dataContributionBonusTurns +
+        sub.referralBonusTurns;
+      setPendingQrOrder({ ...pendingQrOrder, status: "SETTLED" });
+      onAuthMeUpdated(
+        {
+          ...authMe,
+          subscription: {
+            ...sub,
+            prepaidPackTurns: nextPrepaid,
+            totalEffectiveTurns: total,
+            turnsRemaining: Math.max(0, total - sub.turnsUsed)
+          }
+        },
+        "Recarga Suelta QR Bs 5,00 acreditada (+80 turnos válidos 60 días)."
+      );
+      return;
+    }
+
+    const planCode: SubscriptionPlanCodeUi =
+      sku === "PLAN_PERSONAL_F110" ? "PERSONAL_F110" : "NEGOCIO_GREMIAL";
+    const meta =
+      planCode === "PERSONAL_F110"
+        ? { title: "Plan Personal & Form. 110", founderPrice: 990, regPrice: 1_900, turns: 250, siatCap: 9_999 }
+        : { title: "Plan Mi Negocio / Gremial Pro", founderPrice: 2_500, regPrice: 3_900, turns: 600, siatCap: 9_999 };
     const effectivePrice = hasFounderSlotsAvailable ? meta.founderPrice : meta.regPrice;
     const total =
       meta.turns +
@@ -616,77 +825,23 @@ export const OperationalAuthBillingLegalModal: React.FC<OperationalAuthBillingLe
       sub.prepaidPackTurns +
       sub.dataContributionBonusTurns +
       sub.referralBonusTurns;
-    const nextSub: SubscriptionAndQuotaUi = {
-      ...sub,
-      planCode,
-      planTitleEs: meta.title,
-      effectiveMonthlyPriceBsMinor: effectivePrice,
-      founderSlotNumber:
-        planCode === "FREE_BO"
-          ? sub.founderSlotNumber
-          : sub.founderSlotNumber ?? (hasFounderSlotsAvailable ? 38 : null),
-      basePlanTurns: meta.turns,
-      siatMonthlyCap: meta.siatCap,
-      totalEffectiveTurns: total,
-      turnsRemaining: Math.max(0, total - sub.turnsUsed)
-    };
-    onAuthMeUpdated(
-      { ...authMe, subscription: nextSub },
-      planCode === "FREE_BO"
-        ? "Suscripción cancelada en 1 clic: volviste al Plan Gratuito."
-        : `${meta.title} activado (${formatMoneyMinor(effectivePrice)}/mes · sin cobro automático).`
-    );
-  }
-
-  async function handlePrepaid5BsPack() {
-    if (!authMe.authenticated || authMe.user?.isGuestDemo) {
-      setSection("auth");
-      showNotice("Inicia sesión con 'Continuar con Zensy' para acreditar tu recarga QR Bs 5.", true);
-      return;
-    }
-    if (!billingTermsChecked) {
-      showNotice("Confirma las Condiciones Comerciales en Bs (Ley N° 453) antes de recargar.", true);
-      return;
-    }
-    const simSettlementRef = `QR_CONCILIATED:PACK5BS_${cryptoRandomHex(6)}`;
-    if (apiBaseUrl !== undefined) {
-      const res = await callApiResult<SubscriptionAndQuotaUi>(
-        "/api/bolivia/v1/billing/prepaid-qr-pack",
-        "POST",
-        {
-          settlementReference: simSettlementRef,
-          acceptBillingTerms: billingTermsChecked
-        }
-      );
-      if (!res.ok) {
-        showNotice(`No se pudo acreditar la recarga QR (${res.errorCode}).`, true);
-        return;
-      }
-      showNotice("Recarga Suelta QR Bs 5,00 conciliada: +80 turnos válidos 60 días.");
-      onAuthMeUpdated(
-        { ...authMe, subscription: res.data },
-        "Recarga Suelta QR Bs 5,00 acreditada (+80 turnos IA sin renovación automática)."
-      );
-      return;
-    }
-    const nextPrepaid = sub.prepaidPackTurns + 80;
-    const total =
-      sub.basePlanTurns +
-      sub.zensyLinkedBonusTurns +
-      nextPrepaid +
-      sub.dataContributionBonusTurns +
-      sub.referralBonusTurns;
+    setPendingQrOrder({ ...pendingQrOrder, status: "SETTLED" });
     onAuthMeUpdated(
       {
         ...authMe,
         subscription: {
           ...sub,
-          prepaidPackTurns: nextPrepaid,
+          planCode,
+          planTitleEs: meta.title,
+          effectiveMonthlyPriceBsMinor: effectivePrice,
+          founderSlotNumber: sub.founderSlotNumber ?? (hasFounderSlotsAvailable ? 38 : null),
+          basePlanTurns: meta.turns,
+          siatMonthlyCap: meta.siatCap,
           totalEffectiveTurns: total,
           turnsRemaining: Math.max(0, total - sub.turnsUsed)
         }
       },
-      "Recarga Suelta QR Bs 5,00 acreditada (+80 turnos válidos 60 días)."
+      `${meta.title} activado vía QR $imple (${formatMoneyMinor(effectivePrice)}/mes · sin cobro automático).`
     );
   }
 
@@ -1124,14 +1279,30 @@ export const OperationalAuthBillingLegalModal: React.FC<OperationalAuthBillingLe
               }}
             >
               <h3 style={{ margin: "0 0 6px 0", fontSize: "15px" }}>
-                Acceso por código único a celular Bolivia (+591) o correo
+                Acceso por código único a correo electrónico o celular Bolivia (+591)
               </h3>
+              {authMe.emailOtpEnabled && (
+                <div
+                  data-testid="bolivia-otp-email-live-badge"
+                  style={{
+                    marginBottom: "8px",
+                    padding: "6px 10px",
+                    borderRadius: "8px",
+                    backgroundColor: colors.okBg,
+                    color: colors.okText,
+                    fontSize: "12px",
+                    fontWeight: 700
+                  }}
+                >
+                  Correo OTP en vivo activo: escribe tu correo electrónico para recibir tu código de 6 dígitos al instante.
+                </div>
+              )}
               <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginBottom: "8px" }}>
                 <input
                   type="text"
-                  aria-label="Celular +591 o correo electrónico"
+                  aria-label="Correo electrónico o celular +591"
                   data-testid="bolivia-otp-identifier-input"
-                  placeholder="+59170055443 o correo@dominio.bo"
+                  placeholder="tu-correo@dominio.com o +59170055443"
                   value={otpIdentifier}
                   onChange={(e) => setOtpIdentifier(e.target.value)}
                   style={{
@@ -1495,6 +1666,151 @@ export const OperationalAuthBillingLegalModal: React.FC<OperationalAuthBillingLe
                 </button>
               </div>
             </div>
+
+            {/* Active Single-Use QR $imple Billing Order Card (Phase 3 · Ley 453) */}
+            {pendingQrOrder && (
+              <div
+                data-testid="bolivia-billing-qr-order-card"
+                style={{
+                  backgroundColor: colors.solidMoneyBg,
+                  border: `2px solid ${colors.accent}`,
+                  borderRadius: "14px",
+                  padding: "14px",
+                  display: "grid",
+                  gap: "12px"
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "8px"
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: "11px", fontWeight: 800, color: colors.accent }}>
+                      ORDEN QR $IMPLE ÚNICA · {pendingQrOrder.orderId} · CRC-16{" "}
+                      <code>{pendingQrOrder.crc16Hex}</code>
+                    </div>
+                    <strong style={{ fontSize: "16px" }}>
+                      {pendingQrOrder.titleEs} — {formatMoneyMinor(pendingQrOrder.amountBsMinor)}
+                    </strong>
+                  </div>
+                  <span
+                    data-testid="bolivia-billing-qr-order-status"
+                    style={{
+                      padding: "4px 10px",
+                      borderRadius: "999px",
+                      fontSize: "12px",
+                      fontWeight: 800,
+                      backgroundColor:
+                        pendingQrOrder.status === "SETTLED" ? colors.okBg : colors.warnBg,
+                      color: pendingQrOrder.status === "SETTLED" ? colors.okText : colors.warnText
+                    }}
+                  >
+                    {pendingQrOrder.status === "SETTLED"
+                      ? "ABONO CONCILIADO ✓"
+                      : "PENDIENTE DE PAGO QR"}
+                  </span>
+                </div>
+                <div
+                  style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    gap: "14px",
+                    alignItems: "center"
+                  }}
+                >
+                  <SimpleQrSvg payload={pendingQrOrder.emvcoQrPayload} sizePx={164} />
+                  <div style={{ flex: "1 1 240px", display: "grid", gap: "8px", fontSize: "12px" }}>
+                    <div>{pendingQrOrder.noAutoDebitNoticeEs}</div>
+                    <div style={{ color: colors.muted }}>
+                      Proveedor QR: <code>{pendingQrOrder.providerQrId}</code> · Vence:{" "}
+                      <code>{pendingQrOrder.expiresAtIso.slice(0, 19).replace("T", " ")} UTC</code>
+                    </div>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+                      <button
+                        type="button"
+                        data-testid="bolivia-billing-copy-qr-btn"
+                        onClick={() => {
+                          void globalThis.navigator?.clipboard?.writeText(
+                            pendingQrOrder.emvcoQrPayload
+                          );
+                          showNotice("Cadena EMVCo QR $imple copiada al portapapeles.");
+                        }}
+                        style={{
+                          minHeight: "42px",
+                          padding: "8px 12px",
+                          borderRadius: "10px",
+                          border: `1px solid ${colors.border}`,
+                          backgroundColor: colors.panel,
+                          color: colors.text,
+                          fontWeight: 700,
+                          cursor: "pointer"
+                        }}
+                      >
+                        Copiar QR EMVCo
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="bolivia-billing-check-status-btn"
+                        onClick={() => void handleCheckBillingOrderStatus()}
+                        style={{
+                          minHeight: "42px",
+                          padding: "8px 12px",
+                          borderRadius: "10px",
+                          border: `1px solid ${colors.border}`,
+                          backgroundColor: colors.panel,
+                          color: colors.text,
+                          fontWeight: 700,
+                          cursor: "pointer"
+                        }}
+                      >
+                        Verificar Abono QR
+                      </button>
+                      {pendingQrOrder.status !== "SETTLED" &&
+                        pendingQrOrder.sandboxSimulatorAvailable !== false && (
+                          <button
+                            type="button"
+                            data-testid="bolivia-billing-sandbox-confirm-btn"
+                            onClick={() => void handleConfirmSandboxQrOrder()}
+                            style={{
+                              minHeight: "42px",
+                              padding: "8px 14px",
+                              borderRadius: "10px",
+                              border: "none",
+                              backgroundColor: colors.accent,
+                              color: colors.accentText,
+                              fontWeight: 800,
+                              cursor: "pointer"
+                            }}
+                          >
+                            Confirmar Abono QR (Laboratorio)
+                          </button>
+                        )}
+                      <button
+                        type="button"
+                        onClick={() => setPendingQrOrder(null)}
+                        style={{
+                          minHeight: "42px",
+                          padding: "8px 10px",
+                          borderRadius: "10px",
+                          border: `1px solid ${colors.border}`,
+                          backgroundColor: colors.panel,
+                          color: colors.muted,
+                          fontWeight: 700,
+                          cursor: "pointer"
+                        }}
+                      >
+                        Ocultar QR
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Prepaid QR Bs 5 Pack */}
             <div

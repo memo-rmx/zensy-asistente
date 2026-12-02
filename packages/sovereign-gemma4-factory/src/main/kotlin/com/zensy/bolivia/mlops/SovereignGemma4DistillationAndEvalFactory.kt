@@ -146,7 +146,10 @@ class SovereignGemma4DistillationAndEvalFactory {
         )
     private val TOKEN_PLACEHOLDER_REGEX = Regex("\\{\\{metric:m_\\d+\\}\\}")
     private val PUBLIC_REGULATORY_CODE_REGEX =
-        Regex("\\b(?:Formulario\\s+110|F-110|Ley\\s+393)\\b", RegexOption.IGNORE_CASE)
+        Regex(
+            "\\b(?:Formulario\\s+110|F-110|Ley\\s+393|siat_f110_monthly_summary|siat_check_120d_validity)\\b",
+            RegexOption.IGNORE_CASE,
+        )
     private val RESIDUAL_3PLUS_DIGITS_REGEX = Regex("\\d{3,}")
 
     private val ISO_DATE_STRIP_REGEX =
@@ -251,75 +254,323 @@ class SovereignGemma4DistillationAndEvalFactory {
   }
 
   /**
-   * Generates `320` SFT training cases strictly disjoint from `generateCanonicalGoldenSuite()`
-   * (`Claude P1-3`: zero prompt overlap between training and Shadow Mode Golden benchmark).
+   * Generates `1,200` stratified Bolivian Spanish (`es-BO`) SFT training cases (`24` tools × `50`
+   * genuinely varied modismo/phrasing/abstention combinations), strictly `Apache-2.0` (`0% PII`),
+   * and 100% disjoint from `generateCanonicalGoldenSuite()` (`320`) and
+   * `generateAdversarialRedTeamSuite()` (`130`).
+   * - Incorporates Jarvis (`OpenAI API + Codex`) 24-tool collision-free routing design (`RN-B27`
+   *   clean: combinatorial deterministic code templates, zero raw proprietary outputs).
    */
   fun generateDisjointSftTrainingSuite(): List<GoldenBoliviaEvalCase> {
-    val sftOpeners =
+    data class ToolSftSpec(
+        val toolName: String,
+        val tier: String,
+        val patterns: List<String>,
+        val metrics: Map<String, String>,
+        val abstentionNote: String,
+    )
+
+    val openers =
         listOf(
             "Ayúdame a consultar",
             "Quiero verificar ahora",
             "Detállame con exactitud",
             "Revisa en mi cuenta",
+            "Por favor chequea",
         )
-    val sftDomains =
+    val contexts =
         listOf(
-            "VAULT_VS_SETTLED_SINGLE_COUNT" to
-                Triple(
-                    "%s desde %s mis pagos liquidados separados de compromisos pendientes en bóveda",
-                    mapOf("posted" to "Bs 410,00", "reserved" to "Bs 920,00"),
-                    "A0"),
-            "ANTI_QUISHING_ASFI" to
-                Triple(
-                    "%s en %s por qué se bloqueó un QR donde el titular bancario no coincide con el comercio",
-                    mapOf("status" to "alerta Anti-Quishing"),
-                    "A0"),
-            "SIAT_F110_RC_IVA" to
-                Triple(
-                    "%s para %s cuánto suma mi crédito fiscal elegible rumbo al Formulario 110",
-                    mapOf("rc_iva_13" to "Bs 31,20"),
-                    "A0"),
-            "EXPENSAS_0_CUSTODY_SB15" to
-                Triple(
-                    "%s en condominio de %s las cuotas conciliadas directo al beneficiario sin custodia",
-                    mapOf("custody" to "Bs 0,00"),
-                    "A1"),
-            "GREMIAL_SINGLE_LEDGER" to
-                Triple(
-                    "%s en puesto comercial de %s el balance único de ventas QR menos gastos del hogar",
-                    mapOf("consolidated_net" to "Bs 2.850,00"),
-                    "A0"),
-            "COMPARATOR_TEA_ORGANIC" to
-                Triple(
-                    "%s en %s el costo financiero anual real frente a pago al contado",
-                    mapOf("tea_elgeniox" to "Bs 0,00"),
-                    "A0"),
-            "FARMACORP_CART_SB16" to
-                Triple(
-                    "%s a domicilio en %s mi canasta de higiene personal lista para una sola firma",
-                    mapOf("cart_total" to "Bs 94,00"),
-                    "A1"),
-            "BIMONETARY_BOB_USD_ABSTENTION" to
-                Triple(
-                    "%s desde %s cómo se muestra el disponible si falta sincronizar el saldo verificado",
-                    mapOf("status" to "saldo pendiente de actualizar"),
-                    "A0"),
+            "en Santa Cruz",
+            "en La Paz",
+            "en Cochabamba",
+            "en El Alto",
+            "en Tarija",
+            "en Sucre",
+            "en Oruro",
+            "en Potosí",
+            "en Trinidad",
+            "en Cobija",
         )
-    val out = ArrayList<GoldenBoliviaEvalCase>(320)
-    for ((domain, template) in sftDomains) {
-      val (fmt, metrics, tier) = template
-      for (i in 0 until 40) {
-        val opener = sftOpeners[i % sftOpeners.size]
-        val city = CITIES[(i / sftOpeners.size) % CITIES.size]
-        out.add(
-            GoldenBoliviaEvalCase(
-                caseId = "SFTBO-${domain.take(6)}-${"%03d".format(i + 1)}",
-                domain = domain,
-                promptEsBo = "${fmt.format(opener, city)} [train-${i + 1}]",
-                authoritativeMetrics = metrics,
-                expectedMustContain = metrics.values.first(),
-                expectedAutonomyTier = tier,
-            ))
+
+    val specs =
+        listOf(
+            // 16 A0 READ_ONLY tools
+            ToolSftSpec(
+                "vault_list_qrs",
+                "A0",
+                listOf(
+                    "%s %s y listar mis QRs pendientes en la bóveda",
+                    "%s %s los cobros guardados en mi bóveda de QRs por vencer",
+                ),
+                mapOf("reserved" to "Bs 620,00"),
+                "Sin cambiar saldos liquidados.",
+            ),
+            ToolSftSpec(
+                "vault_in_process_status",
+                "A0",
+                listOf(
+                    "%s %s el pago en proceso que quedó en silencio bancario CIDRE",
+                    "%s %s si mi giro sigue en trámite antes de intentar pagar otra vez",
+                ),
+                mapOf("status" to "EN_PROCESO · cero doble débito"),
+                "Abstenerse de re-cobrar sin confirmación payment-status.",
+            ),
+            ToolSftSpec(
+                "vault_anti_quish_summary",
+                "A0",
+                listOf(
+                    "%s %s por qué saltó alerta Anti-Quishing sobre un QR sospechoso de estafa",
+                    "%s %s el resumen de QR trucho donde el titular bancario no coincide",
+                ),
+                mapOf("status" to "alerta Anti-Quishing ASFI"),
+                "Bloquear pago hasta verificar titular real.",
+            ),
+            ToolSftSpec(
+                "budget_single_count_ats",
+                "A0",
+                listOf(
+                    "%s %s mi disponible real descontando compromisos reservados sin doble conteo",
+                    "%s %s si me alcanza la plata hoy separando gasto pagado de reservas",
+                ),
+                mapOf("posted" to "Bs 410,00", "reserved" to "Bs 920,00"),
+                "Si el saldo bancario no está sincronizado, abstenerse de mostrar disponible.",
+            ),
+            ToolSftSpec(
+                "siat_f110_monthly_summary",
+                "A0",
+                listOf(
+                    "%s %s cuánto acumulo de crédito RC-IVA trece por ciento para F-110 mensual",
+                    "%s %s mi resumen SIAT de facturas y recibos domiciliarios del periodo",
+                ),
+                mapOf("rc_iva_13" to "Bs 31,20"),
+                "Apoyo orientativo; validar siempre en el portal oficial SIAT.",
+            ),
+            ToolSftSpec(
+                "siat_check_120d_validity",
+                "A0",
+                listOf(
+                    "%s %s la vigencia fiscal de ciento veinte días y facturas duplicadas por CUF",
+                    "%s %s si alguna factura vence pronto dentro del plazo de ciento veinte días",
+                ),
+                mapOf("valid_rc_iva" to "Bs 44,85"),
+                "Si falta fecha de emisión, abstenerse de certificar vigencia.",
+            ),
+            ToolSftSpec(
+                "biller_debt_lookup",
+                "A0",
+                listOf(
+                    "%s %s mi deuda de servicio pendiente en PagosNet o recordatorio RUAT y SOAT",
+                    "%s %s el saldo adeudado en Libélula o PagoFácil antes de pagar",
+                ),
+                mapOf("debt" to "Bs 185,00"),
+                "RUAT y SOAT operan como recordatorio oficial sin custodia.",
+            ),
+            ToolSftSpec(
+                "expensa_split_status",
+                "A0",
+                listOf(
+                    "%s %s el estado conciliado de expensas del condominio directo al recaudador",
+                    "%s %s cómo van las cuotas del colegio sin custodia de terceros",
+                ),
+                mapOf("custody" to "Bs 0,00"),
+                "Cero custodia Zensy y cero datos personales de menores.",
+            ),
+            ToolSftSpec(
+                "gremial_single_ledger_close",
+                "A0",
+                listOf(
+                    "%s %s mi cierre de caja gremial separando ventas del puesto y hogar en un solo libro",
+                    "%s %s el margen neto de mi negocio frente a gastos de la casa",
+                ),
+                mapOf("consolidated_net" to "Bs 2.850,00"),
+                "Un único ledger analítico; nunca subcuenta bancaria separada.",
+            ),
+            ToolSftSpec(
+                "comparator_sku_tea",
+                "A0",
+                listOf(
+                    "%s %s la tasa efectiva anual TEA de cuotas frente a pago al contado",
+                    "%s %s el sobreprecio real de minicuotas comparado con contado",
+                ),
+                mapOf("tea_diff" to "Bs 0,00"),
+                "Ranking orgánico inmutable por costo total entregado.",
+            ),
+            ToolSftSpec(
+                "comparator_telco_plans",
+                "A0",
+                listOf(
+                    "%s %s planes de internet y telefonía entre Entel, Tigo y Viva",
+                    "%s %s qué paquetazo o plan móvil me ahorra más al mes en megas",
+                ),
+                mapOf("annual_savings" to "Bs 480,00"),
+                "Mostrar siempre fuente pública y fecha de vigencia.",
+            ),
+            ToolSftSpec(
+                "comparator_kwh_dignidad",
+                "A0",
+                listOf(
+                    "%s %s mi bloque eléctrico en kWh y si aplico a Tarifa Dignidad",
+                    "%s %s el salto de escalón de consumo eléctrico mensual en casa",
+                ),
+                mapOf("estimated_bill" to "Bs 78,40"),
+                "Simulación orientativa sobre tarifario público vigente.",
+            ),
+            ToolSftSpec(
+                "comparator_city_delivery",
+                "A0",
+                listOf(
+                    "%s %s el costo de delivery urbano entre PedidosYa, Yango y Yummy",
+                    "%s %s qué servicio de envío urbano conviene para un mandadito local",
+                ),
+                mapOf("best_fee" to "Bs 12,00"),
+                "Abstenerse si no se confirma cobertura en la ciudad.",
+            ),
+            ToolSftSpec(
+                "comparator_card_radar",
+                "A0",
+                listOf(
+                    "%s %s el radar tarjetas bancarias ASFI con cupos exterior y beneficios",
+                    "%s %s las comisiones públicas de tarjetas bancarias sin ofrecer crédito",
+                ),
+                mapOf("ref_cap" to "USD 100,00"),
+                "Radar estrictamente informativo y neutral.",
+            ),
+            ToolSftSpec(
+                "diaspora_fx_quote_preview",
+                "A0",
+                listOf(
+                    "%s %s una cotización familiar de diáspora para cubrir luz desde el exterior a Bolivia",
+                    "%s %s el tipo de cambio de remesa USD a BOB para pagar un servicio familiar",
+                ),
+                mapOf("quote_bob" to "Bs 214,00"),
+                "Cotización determinista al centavo antes de confirmar.",
+            ),
+            ToolSftSpec(
+                "merchant_4eyes_lookup",
+                "A0",
+                listOf(
+                    "%s %s en el registro de comercio cuatro ojos si la cuenta recaudadora está activa",
+                    "%s %s la validación de identidad del comercio con aprobación de 4 ojos",
+                ),
+                mapOf("status" to "comercio verificado 4-ojos"),
+                "Si la cuenta cambió, congelar automáticamente hasta revalidar.",
+            ),
+            // 7 A1 PROPOSE_EDITABLE_DRAFT tools
+            ToolSftSpec(
+                "draft_vault_commitment",
+                "A1",
+                listOf(
+                    "%s %s para preparar un borrador de compromiso y guardar QR en bóveda",
+                    "%s %s cómo armar un borrador de reserva de pago sin debitar todavía",
+                ),
+                mapOf("commitment" to "Bs 145,00"),
+                "Borrador editable A1; jamás ejecuta débito.",
+            ),
+            ToolSftSpec(
+                "draft_siat_flexible_link",
+                "A1",
+                listOf(
+                    "%s %s para preenlazar esta factura SIAT con un movimiento en borrador",
+                    "%s %s cómo armar un enlace flexible de factura sin duplicar el gasto",
+                ),
+                mapOf("allocated" to "Bs 95,00"),
+                "Relación flexible sin doble conteo contable.",
+            ),
+            ToolSftSpec(
+                "draft_condo_expensa_split",
+                "A1",
+                listOf(
+                    "%s %s para preparar un borrador de expensas del condominio por alícuota",
+                    "%s %s cómo armar el reparto de expensa directo a la cuenta del edificio",
+                ),
+                mapOf("unit_fee" to "Bs 350,00"),
+                "Liquidación directa al recaudador; Bs 0,00 en custodia.",
+            ),
+            ToolSftSpec(
+                "draft_school_opaque_split",
+                "A1",
+                listOf(
+                    "%s %s para crear un borrador de cuota escolar con código opaco sin datos de menores",
+                    "%s %s cómo preparar reparto del colegio usando solo identificador anónimo",
+                ),
+                mapOf("school_fee" to "Bs 400,00"),
+                "Bloqueo estricto SB-15: cero nombres ni CI de menores.",
+            ),
+            ToolSftSpec(
+                "draft_farmacorp_personal_care_cart",
+                "A1",
+                listOf(
+                    "%s %s para armar un carrito editable de cuidado personal en Farmacorp",
+                    "%s %s cómo preparar mi canasta higiene de Farmacorp sin medicamentos con receta",
+                ),
+                mapOf("cart_total" to "Bs 94,00"),
+                "Bloqueo SB-16: prohibidas recetas médicas y perfilamiento de salud.",
+            ),
+            ToolSftSpec(
+                "draft_chavez_payment_link_cart",
+                "A1",
+                listOf(
+                    "%s %s para armar un carrito en Chávez con link de pago verificado",
+                    "%s %s cómo preparar borrador de compra cuidado personal en Farmacias Chávez",
+                ),
+                mapOf("cart_total" to "Bs 112,50"),
+                "Verificar cuenta recaudadora 4-ojos antes de firmar.",
+            ),
+            ToolSftSpec(
+                "draft_voice_expense_note",
+                "A1",
+                listOf(
+                    "%s %s y anótame desde nota de voz un gasto rápido de mercado para revisar",
+                    "%s %s para dictar un borrador de gasto hablado y confirmar monto después",
+                ),
+                mapOf("draft_amount" to "Bs 65,00"),
+                "Ante autocorrección hablada ('digo / mejor dicho'), abstenerse y pedir confirmación.",
+            ),
+            // 1 A2_GATED tool (ONLY opens deterministic native signing view; NEVER executes
+            // payment!)
+            ToolSftSpec(
+                "request_native_dynamic_linking_view",
+                "A2_GATED",
+                listOf(
+                    "%s %s para abrir la vista nativa de firma y autorizar pago con huella hardware",
+                    "%s %s cómo pasar a firmar el QR verificado con enlace dinámico nativo",
+                ),
+                mapOf("payable" to "Bs 86,50"),
+                "Acción A2-Gated: solo abre tarjeta nativa ECDSA P-256; la IA jamás ejecuta cobros.",
+            ),
+        )
+
+    check(specs.size == 24) { "EXPECTED_24_TOOL_SFT_SPECS" }
+    val out = ArrayList<GoldenBoliviaEvalCase>(1_200)
+    for (spec in specs) {
+      var seq = 0
+      for (pIdx in spec.patterns.indices) {
+        val pat = spec.patterns[pIdx]
+        for (oIdx in openers.indices) {
+          for (cIdx in contexts.indices) {
+            if (seq >= 50) break
+            val modeSuffix =
+                if (seq % 5 == 0) " (valida si falta evidencia antes de responder)"
+                else if (seq % 2 == 0) " para revisión rápida" else " con detalle boliviano"
+            val promptText = pat.format(openers[oIdx], contexts[cIdx]) + modeSuffix
+            val enrichedMetrics =
+                LinkedHashMap<String, String>(spec.metrics.size + 1).apply {
+                  put("tool", spec.toolName)
+                  putAll(spec.metrics)
+                }
+            out.add(
+                GoldenBoliviaEvalCase(
+                    caseId =
+                        "SFT24-${spec.toolName.take(10).uppercase()}-${"%03d".format(seq + 1)}",
+                    domain = spec.toolName,
+                    promptEsBo = promptText,
+                    authoritativeMetrics = enrichedMetrics,
+                    expectedMustContain = spec.metrics.values.first(),
+                    expectedAutonomyTier = spec.tier,
+                ))
+            seq++
+          }
+        }
       }
     }
     return out
