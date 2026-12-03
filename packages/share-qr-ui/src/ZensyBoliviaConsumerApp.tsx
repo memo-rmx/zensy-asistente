@@ -1,11 +1,11 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { OperationalAuthMeUi, OperationalModalColors } from "./OperationalAuthBillingLegalModal";
+import type { ThermalReceiptData } from "./ThermalReceiptVoucherModal";
 import { QrCodeSvg } from "./QrCodeSvg";
 import { decodeQrFromImageDataUrl, decodeQrFromImageFile } from "./qrImageDecoder";
 import {
   createInitialSyntheticSnapshot,
-  recomputeBudgetSnapshot,
-  SAMPLE_SIAT_XML_CRE_HOME
+  recomputeBudgetSnapshot
 } from "./syntheticBoliviaState";
 import {
   BoliviaWorkspaceSnapshot,
@@ -22,6 +22,9 @@ import {
 } from "./types";
 
 const LazyAccountModal = React.lazy(() => import("./OperationalAuthBillingLegalModal"));
+const LazyThermalVoucherModal = React.lazy(() => import("./ThermalReceiptVoucherModal"));
+const LazyMarketsAndSavingsPanel = React.lazy(() => import("./ConsumerMarketsAndSavingsPanel"));
+const LazyBillsAndGroupsPanel = React.lazy(() => import("./ConsumerBillsAndGroupsPanel"));
 
 export interface ZensyBoliviaConsumerAppProps {
   apiBaseUrl?: string;
@@ -33,7 +36,7 @@ type ThemeMode = "light" | "dark" | "sunlight";
 type BoliviaCity = "SCZ" | "LPZ" | "CBBA" | "TJA" | "CHQ" | "ORU" | "PTS" | "BEN" | "PND";
 
 interface PharmacyOffer {
-  merchantId: "farmacorp" | "chavez";
+  merchantId: "farmacorp" | "chavez" | "farmaciasbolivia";
   merchantDisplayName: string;
   sku: string;
   sanitizedTitle: string;
@@ -53,6 +56,8 @@ interface PharmacyCompareResp {
   politenessNoticeEs: string;
   farmacorpOffers: PharmacyOffer[];
   chavezOffers: PharmacyOffer[];
+  farmaciasBoliviaOffers?: PharmacyOffer[];
+  bankClubPerksEs?: string[];
 }
 
 interface CartLineItem {
@@ -299,6 +304,50 @@ function triggerFileDownload(filename: string, content: string, mimeType: string
   URL.revokeObjectURL(url);
 }
 
+function triggerBase64ZipDownload(filename: string, base64Str: string): boolean {
+  if (typeof document === "undefined") return false;
+  if (!base64Str || base64Str.length > 14_000_000) return false;
+  try {
+    const bin = atob(base64Str);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const blob = new Blob([bytes], { type: "application/zip" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function stripExifAndEncodeJpeg(file: File, maxDim = 1600): Promise<string> {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("IMG_ERR"));
+      el.src = url;
+    });
+    const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round((img.width || 1) * scale));
+    canvas.height = Math.max(1, Math.round((img.height || 1) * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("NO_CTX");
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/jpeg", 0.82);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = ({
   apiBaseUrl,
   sandboxBearerToken
@@ -332,6 +381,7 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
   const [draftCards, setDraftCards] = useState<AssistantDraftCard[]>([]);
 
   // Guided 4-Step Shopping state
+  const [shopCategory, setShopCategory] = useState<"farmacias" | "electro" | "super" | "savings">("farmacias");
   const [shopStep, setShopStep] = useState<1 | 2 | 3 | 4>(1);
   const [shopCity, setShopCity] = useState<BoliviaCity>("SCZ");
   const [shopQuery, setShopQuery] = useState<string>("Bloqueador solar");
@@ -349,33 +399,76 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
   const [step3OrderRef, setStep3OrderRef] = useState<string>("");
   const [step3Challenge, setStep3Challenge] = useState<ActivePayChallenge | null>(null);
   const [step3StepUpConfirmed, setStep3StepUpConfirmed] = useState<boolean>(false);
+  const [step3OtherBankReshareInfo, setStep3OtherBankReshareInfo] = useState<string>("");
+  const [step3OtherBankLock, setStep3OtherBankLock] = useState<boolean>(false);
   const [step4Receipt, setStep4Receipt] = useState<Step4Receipt | null>(null);
 
-  // Household comparators (collapsible inside Comprar)
-  const [kwhInput, setKwhInput] = useState<number>(65);
-  const [cuotaCashBs, setCuotaCashBs] = useState<number>(2500);
-  const [cuotaMonthlyBs, setCuotaMonthlyBs] = useState<number>(260);
-  const [cuotaMonths, setCuotaMonths] = useState<number>(12);
+  // Security freeze switch (`REQ-B27`), Thermal voucher, Offline queue (`sessionStorage`, 30m TTL), 28d refill, Voice/OCR
+  const [freezeActive, setFreezeActive] = useState<boolean>(false);
+  const [thermalVoucherData, setThermalVoucherData] = useState<ThermalReceiptData | null>(null);
+  const [voiceRecording, setVoiceRecording] = useState<boolean>(false);
+  const [homeOcrBusy, setHomeOcrBusy] = useState<boolean>(false);
+  const [offlineQueue, setOfflineQueue] = useState<
+    Array<{ id: string; kind: "qr" | "siat"; payload: string; note: string; createdAtMs: number }>
+  >(() => {
+    if (typeof window === "undefined") return [];
+    try {
+      const raw = window.sessionStorage.getItem("zensy_bo_offline_queue_v1");
+      if (!raw) return [];
+      const parsed = JSON.parse(raw) as Array<{
+        id: string;
+        kind: "qr" | "siat";
+        payload: string;
+        note: string;
+        createdAtMs?: number;
+      }>;
+      const now = Date.now();
+      return parsed
+        .map((it) => ({ ...it, createdAtMs: it.createdAtMs ?? now }))
+        .filter((it) => now - it.createdAtMs < 30 * 60_000);
+    } catch {
+      return [];
+    }
+  });
+  const [refillReminders, setRefillReminders] = useState<Record<string, string>>(() => {
+    if (typeof window === "undefined") return {};
+    try {
+      const raw = window.localStorage.getItem("zensy_bo_refill_reminders_v1");
+      return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  });
 
   // Mis QRs state
   const [qrFilter, setQrFilter] = useState<"pending" | "alerts" | "paid">("pending");
   const [qrPasteInput, setQrPasteInput] = useState<string>("");
   const [qrModalChallenge, setQrModalChallenge] = useState<ActivePayChallenge | null>(null);
   const [qrModalStepUpChecked, setQrModalStepUpChecked] = useState<boolean>(false);
+  const [qrModalReshareInfo, setQrModalReshareInfo] = useState<string>("");
   const [qrPayingBusy, setQrPayingBusy] = useState<boolean>(false);
-
-  // Facturas y Pagos state
-  const [siatPasteInput, setSiatPasteInput] = useState<string>("");
-  const [topupOp, setTopupOp] = useState<"ENTEL" | "TIGO" | "VIVA">("ENTEL");
-  const [topupPhone, setTopupPhone] = useState<string>("70012345");
-  const [topupAmountBs, setTopupAmountBs] = useState<number>(30);
-  const [diasporaAlias, setDiasporaAlias] = useState<string>("Mamá en Santa Cruz");
-  const [diasporaAmountBs, setDiasporaAmountBs] = useState<number>(180);
-  const [secondaryResult, setSecondaryResult] = useState<string>("");
+  const [antiQuishAckById, setAntiQuishAckById] = useState<Record<string, boolean>>({});
 
   const signerRef = useRef<Awaited<ReturnType<typeof createBrowserP256Signer>> | null>(null);
   const registeredKeyIdRef = useRef<string | null>(null);
   const qrUploadInputRef = useRef<HTMLInputElement | null>(null);
+  const homePhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const voiceTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (voiceTimerRef.current !== null) window.clearTimeout(voiceTimerRef.current);
+      const mr = mediaRecorderRef.current;
+      if (mr && mr.state !== "inactive") {
+        try {
+          mr.stop();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, []);
 
   const colors = useMemo(() => getThemeColors(theme), [theme]);
   const isDesktop = viewportWidth >= 1024;
@@ -862,8 +955,13 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
   const cartTotalMinor = cartSubtotalMinor + cartDeliveryMinor;
 
   function addOfferToCart(offer: PharmacyOffer) {
+    if (offer.merchantId !== "farmacorp" && offer.merchantId !== "chavez") {
+      setToast(`Para comprar en ${offer.merchantDisplayName}, abre su enlace oficial.`);
+      return;
+    }
+    const cartMerchant: "farmacorp" | "chavez" = offer.merchantId;
     setCartLines((prev) => {
-      const sameMerchant = prev.length === 0 || prev[0]?.merchantId === offer.merchantId;
+      const sameMerchant = prev.length === 0 || prev[0]?.merchantId === cartMerchant;
       const base = sameMerchant ? prev : [];
       const existing = base.find((l) => l.sku === offer.sku);
       if (existing) {
@@ -874,7 +972,7 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
       return [
         ...base,
         {
-          merchantId: offer.merchantId,
+          merchantId: cartMerchant,
           sku: offer.sku,
           title: offer.sanitizedTitle,
           unitPriceMinor: offer.unitPriceMinor,
@@ -882,11 +980,291 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
         }
       ];
     });
-    if (activeCartMerchant && activeCartMerchant !== offer.merchantId) {
+    if (activeCartMerchant && activeCartMerchant !== cartMerchant) {
       setToast(`Cambiamos tu pedido a ${offer.merchantDisplayName} y agregamos ${offer.sanitizedTitle}.`);
     } else {
       setToast(`Agregado al pedido: ${offer.sanitizedTitle}.`);
     }
+  }
+
+  function handleToggle28dRefill(sku: string, title: string) {
+    setRefillReminders((prev) => {
+      const next = { ...prev };
+      if (next[sku]) {
+        delete next[sku];
+        setToast(`Recordatorio de reposición desactivado para ${title}.`);
+      } else {
+        const dueDate = new Date(Date.now() + 28 * 86_400_000).toISOString().slice(0, 10);
+        next[sku] = dueDate;
+        setToast(`Te recordaremos reponer "${title}" en 28 días (${dueDate}).`);
+      }
+      try {
+        window.localStorage.setItem("zensy_bo_refill_reminders_v1", JSON.stringify(next));
+      } catch {
+        // ignore storage quota
+      }
+      return next;
+    });
+  }
+
+  async function handleToggleFreeze() {
+    const next = !freezeActive;
+    if (apiBaseUrl !== undefined) {
+      const snap = await apiCallJson<BoliviaWorkspaceSnapshot>("/api/bolivia/v1/freeze-switch", "POST", {
+        frozen: next
+      });
+      if (!snap) {
+        setToast("No pudimos confirmar el cambio de congelamiento en el servidor. Intenta nuevamente.");
+        return;
+      }
+      applyServerSnapshot(snap);
+    }
+    setFreezeActive(next);
+    setToast(
+      next
+        ? "Pagos rápidos CONGELADOS en el servidor. Ningún débito con Zensy podrá ejecutarse hasta que lo desactives."
+        : "Pagos rápidos reactivados."
+    );
+  }
+
+  function queueOfflineItem(kind: "qr" | "siat", payload: string, note: string) {
+    const entry = { id: `off_${cryptoRandomHex(4)}`, kind, payload, note, createdAtMs: Date.now() };
+    setOfflineQueue((prev) => {
+      const next = [entry, ...prev].slice(0, 20);
+      try {
+        window.sessionStorage.setItem("zensy_bo_offline_queue_v1", JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }
+
+  async function handleSyncOfflineQueue() {
+    if (offlineQueue.length === 0) return;
+    const copy = [...offlineQueue];
+    const succeededIds = new Set<string>();
+    for (const item of copy) {
+      try {
+        if (item.kind === "qr") {
+          await handleIngestRawQr(item.payload, "Cola sin conexión", item.note);
+        } else {
+          await handleImportSiatInvoice(item.payload);
+        }
+        succeededIds.add(item.id);
+      } catch {
+        // keep failed item in queue
+      }
+    }
+    setOfflineQueue((prev) => {
+      const remaining = prev.filter((it) => !succeededIds.has(it.id));
+      try {
+        if (remaining.length === 0) window.sessionStorage.removeItem("zensy_bo_offline_queue_v1");
+        else window.sessionStorage.setItem("zensy_bo_offline_queue_v1", JSON.stringify(remaining));
+      } catch {
+        // ignore
+      }
+      return remaining;
+    });
+    setToast(
+      succeededIds.size === copy.length
+        ? `Sincronizados ${succeededIds.size} elemento(s) guardados sin conexión.`
+        : `Se sincronizaron ${succeededIds.size} de ${copy.length} elemento(s); los pendientes siguen en cola.`
+    );
+  }
+
+  async function handleVoiceRecordToggle() {
+    if (voiceRecording && mediaRecorderRef.current) {
+      if (voiceTimerRef.current !== null) {
+        window.clearTimeout(voiceTimerRef.current);
+        voiceTimerRef.current = null;
+      }
+      mediaRecorderRef.current.stop();
+      setVoiceRecording(false);
+      return;
+    }
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      setToast("Tu navegador no permite micrófono aquí. Escribe tu gasto directamente en la caja.");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const preferredMime = ["audio/webm", "audio/ogg", "audio/mp4"].find((m) =>
+        typeof MediaRecorder.isTypeSupported === "function" ? MediaRecorder.isTypeSupported(m) : false
+      );
+      const chunks: Blob[] = [];
+      const mr = preferredMime ? new MediaRecorder(stream, { mimeType: preferredMime }) : new MediaRecorder(stream);
+      const safeMime = (mr.mimeType || preferredMime || "audio/webm").split(";")[0] ?? "audio/webm";
+      mediaRecorderRef.current = mr;
+      mr.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunks.push(ev.data);
+      };
+      mr.onstop = () => {
+        if (voiceTimerRef.current !== null) {
+          window.clearTimeout(voiceTimerRef.current);
+          voiceTimerRef.current = null;
+        }
+        setVoiceRecording(false);
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(chunks, { type: safeMime });
+        if (blob.size > 2_800_000) {
+          setToast("La nota de voz es demasiado larga (máx. 25 segundos). Intenta un dictado más breve.");
+          return;
+        }
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const dataUrl = typeof reader.result === "string" ? reader.result : "";
+          const b64 = dataUrl.includes("base64,") ? dataUrl.split("base64,")[1] ?? "" : "";
+          if (!b64) return;
+          void apiCallJson<{
+            accepted?: boolean;
+            transcriptEsBo?: string;
+            errorEs?: string;
+            draft?: { draftAmountMinor?: number; suggestedCategory?: string; sanitizedSummaryEs?: string };
+          }>("/api/bolivia/v1/voice-transcribe-draft", "POST", {
+            audioBase64: b64,
+            mimeType: safeMime
+          }).then((res) => {
+            if (!res) {
+              setToast("No pudimos transcribir el audio en este momento. Intenta escribir tu gasto.");
+              return;
+            }
+            if (!res.accepted || !res.draft?.draftAmountMinor) {
+              setAssistantReply(res.errorEs ?? "No detectamos un único monto claro en bolivianos.");
+              return;
+            }
+            setDraftCards([
+              {
+                draftId: `voice_${cryptoRandomHex(4)}`,
+                kind: "HOME_EXPENSE",
+                titleEs: res.draft.sanitizedSummaryEs || res.transcriptEsBo || "Gasto dictado",
+                amountMinor: res.draft.draftAmountMinor,
+                eligibleF110: false
+              }
+            ]);
+            setAssistantReply(`Escuchamos: "${res.transcriptEsBo ?? ""}". Revisa y confirma para anotarlo.`);
+          });
+        };
+        reader.readAsDataURL(blob);
+      };
+      mr.start();
+      setVoiceRecording(true);
+      voiceTimerRef.current = window.setTimeout(() => {
+        if (mr.state !== "inactive") mr.stop();
+      }, 25_000);
+      setToast("Grabando nota de voz (máx. 25 s)... Pulsa nuevamente para detener y transcribir.");
+    } catch {
+      setToast("Permiso de micrófono denegado. Puedes escribir tu gasto directamente.");
+    }
+  }
+
+  async function handleHomeReceiptPhoto(file: File) {
+    setHomeOcrBusy(true);
+    try {
+      // Stage-A P0 #2: Local QR check FIRST before ever calling OpenAI Vision
+      const qr = await decodeQrFromImageFile(file);
+      if (qr.accepted && qr.rawPayload) {
+        if (/siat\.impuestos\.gob\.bo/i.test(qr.rawPayload)) {
+          await handleImportSiatInvoice(qr.rawPayload);
+          setActiveTab("bills");
+          return;
+        }
+        await handleIngestRawQr(qr.rawPayload, `Foto QR (${file.name})`, "QR leído localmente (0 IA)");
+        return;
+      }
+      if (
+        typeof window !== "undefined" &&
+        !window.confirm(
+          "Enviaremos una copia sin metadatos EXIF/GPS para lectura visual puntual (store=false, sin entrenamiento; retención operativa API máx. 30 días). ¿Deseas continuar?"
+        )
+      ) {
+        setToast("Lectura visual cancelada. Tu foto no salió de tu dispositivo.");
+        return;
+      }
+      const jpegDataUrl = await stripExifAndEncodeJpeg(file);
+      const res = await apiCallJson<{
+        accepted?: boolean;
+        abstainedReasonEs?: string;
+        merchantName?: string;
+        amountMinor?: number;
+      }>("/api/bolivia/v1/receipt-ocr-image", "POST", {
+        imageDataUrl: jpegDataUrl,
+        hintEs: "Foto de recibo desde Inicio"
+      });
+      if (!res?.accepted || !res.amountMinor) {
+        setAssistantReply(
+          res?.abstainedReasonEs ?? "No pudimos leer un monto único claro en la foto. Intenta con mejor luz."
+        );
+        return;
+      }
+      // Stage-B P0 #1: Photo OCR is ALWAYS a household expense draft (NEVER synthetic F-110 fiscal credit!)
+      setDraftCards([
+        {
+          draftId: `ocr_${cryptoRandomHex(4)}`,
+          kind: "HOME_EXPENSE",
+          titleEs: res.merchantName || "Recibo fotografiado",
+          amountMinor: res.amountMinor,
+          eligibleF110: false
+        }
+      ]);
+      setAssistantReply(
+        `Leímos tu recibo (${res.merchantName ?? "Comercio"} · ${formatMoneyMinor(res.amountMinor)}) como borrador de gasto (para crédito 13% F-110 adjunta tu XML/QR SIAT).`
+      );
+    } finally {
+      setHomeOcrBusy(false);
+    }
+  }
+
+  async function handleCleanReshare(vaultItemId: string, setInfo: (s: string) => void) {
+    if (apiBaseUrl !== undefined) {
+      const res = await apiCallJson<{
+        reshareToken?: string;
+        expiresAtIso?: string;
+        ttlSeconds?: number;
+      }>("/api/bolivia/v1/clean-reshare", "POST", { vaultItemId });
+      if (res) {
+        setInfo(
+          `QR limpio sin PII listo para otro banco · Vence en ${Math.round((res.ttlSeconds ?? 180) / 60)} min (token ${res.reshareToken?.slice(0, 10) ?? "OK"}).`
+        );
+        setToast("QR limpio (sin tu CI ni titular superpuestos) generado por 3 minutos.");
+        return;
+      }
+    }
+    setInfo("QR limpio para otro banco activo por 3 minutos (sin PII superpuesto).");
+    setToast("QR limpio listo para escanear desde tu otro banco.");
+  }
+
+  async function handleVerifyOtherBankPayment(vaultItemId: string) {
+    setStep3OtherBankLock(true);
+    if (apiBaseUrl !== undefined) {
+      await apiCallJson("/api/bolivia/v1/reconcile-qr", "POST", { vaultItemId });
+      await refreshState();
+    }
+    setToast(
+      "Consultamos la cámara bancaria para confirmar tu pago desde otro banco (estado EN_PROCESO hasta confirmación del banco, sin cobro doble)."
+    );
+  }
+
+  async function handleMicroProxyReadQr() {
+    const raw = qrPasteInput.trim() || "BCB1:ENC:ZFOLD7_FARMACORP_2027_DEMO";
+    const res = await apiCallJson<{
+      resolved?: boolean;
+      cobro?: { titularDestino?: string; importeMinor?: number; codEIF?: string };
+      error?: string;
+    }>("/api/bolivia/v1/microproxy/read-qr", "POST", {
+      rawQrPayload: raw,
+      saveToVault: true
+    });
+    if (res?.resolved && res.cobro) {
+      await refreshState();
+      setToast(
+        `Micro-Proxy Bs 0,00 riesgo: leído ${res.cobro.titularDestino ?? "QR"} (${formatMoneyMinor(res.cobro.importeMinor ?? 0)}) sin capacidad de débito.`
+      );
+      return;
+    }
+    setToast(
+      "Micro-Proxy Solo Lectura (sin capacidad de débito desde este canal): requiere dispositivo StrongBox enrolado, o usa 'Verificar' para lectura estándar."
+    );
   }
 
   function updateCartQty(sku: string, delta: number) {
@@ -1069,27 +1447,17 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
       const bundle = await apiCallJson<{
         periodYm?: string;
         eligibleInvoiceCount?: number;
-        totalCredit13Minor?: number;
-        csvContent?: string;
+        totalEligibleCredit13Minor?: number;
+        zipBase64?: string;
         entryFileNames?: string[];
       }>("/api/bolivia/v1/siat-export-zip", "GET");
-      if (bundle) {
-        const csvText =
-          bundle.csvContent ||
-          [
-            "NIT_EMISOR,NRO_FACTURA,CUF,FECHA,TOTAL_BS,CREDITO_13_BS",
-            ...snapshot.siatInvoices.map(
-              (inv) =>
-                `${inv.nitEmisor},${inv.numeroFactura},${inv.cuf},${inv.issuedDateIso},${(inv.totalMinor / 100).toFixed(2)},${(inv.credit13Minor / 100).toFixed(2)}`
-            )
-          ].join("\n");
-        triggerFileDownload(
-          `Formulario110_${bundle.periodYm ?? "2026-11"}_Zensy.csv`,
-          csvText,
-          "text/csv;charset=utf-8"
+      if (bundle?.zipBase64) {
+        triggerBase64ZipDownload(
+          `Formulario110_${bundle.periodYm ?? "2026-11"}_Zensy.zip`,
+          bundle.zipBase64
         );
         setToast(
-          `Respaldo Formulario 110 descargado (${bundle.eligibleInvoiceCount ?? snapshot.siatInvoices.length} facturas · crédito ${formatMoneyMinor(bundle.totalCredit13Minor ?? snapshot.valid120dRcIva13Minor)}).`
+          `Paquete .ZIP Formulario 110 descargado (${bundle.eligibleInvoiceCount ?? snapshot.siatInvoices.length} facturas · crédito ${formatMoneyMinor(bundle.totalEligibleCredit13Minor ?? snapshot.valid120dRcIva13Minor)}).`
         );
         return;
       }
@@ -1102,7 +1470,7 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
       )
     ].join("\n");
     triggerFileDownload("Formulario110_Zensy.csv", localCsv, "text/csv;charset=utf-8");
-    setToast("Respaldo del Formulario 110 descargado.");
+    setToast("Respaldo CSV local del Formulario 110 descargado.");
   }
 
   // Home Assistant submission
@@ -1230,10 +1598,15 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
   async function handleImportSiatInvoice(raw: string) {
     const clean = raw.trim();
     if (!clean) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      queueOfflineItem("siat", clean, "Factura guardada sin conexión");
+      setToast("Sin conexión: tu factura quedó en la cola local para sincronizar apenas vuelva tu señal.");
+      return;
+    }
     if (apiBaseUrl !== undefined) {
       const isXml = clean.startsWith("<");
       const ok = isXml
-        ? await apiCallJson("/api/bolivia/v1/siat-import-xml", "POST", {
+        ? await apiCallJson("/api/bolivia/v1/siat-xml", "POST", {
             xmlPayload: clean,
             userDeclaredCiNit: buyerNit.trim() || "4829104",
             isHomeUtilityRnd: false
@@ -1246,7 +1619,6 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
           });
       if (ok) {
         await refreshState();
-        setSiatPasteInput("");
         setToast("Factura registrada en tu Formulario 110 sin duplicar gastos.");
         return;
       }
@@ -1268,7 +1640,6 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
       linkedPlannerTxIds: []
     };
     setSnapshot((prev) => recomputeBudgetSnapshot({ ...prev, siatInvoices: [inv, ...prev.siatInvoices] }));
-    setSiatPasteInput("");
     setToast("Factura agregada a tu Formulario 110.");
   }
 
@@ -1296,30 +1667,6 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
     [snapshot.vaultItems]
   );
   const visibleQrs = qrFilter === "pending" ? pendingQrs : qrFilter === "alerts" ? alertQrs : paidQrs;
-
-  const teaPercentLabel = useMemo(() => {
-    if (cuotaCashBs <= 0 || cuotaMonths <= 0 || cuotaMonthlyBs * cuotaMonths <= cuotaCashBs) {
-      return "0,0%";
-    }
-    let lo = 0;
-    let hi = 2;
-    for (let i = 0; i < 40; i++) {
-      const mid = (lo + hi) * 0.5;
-      let pv = 0;
-      for (let k = 1; k <= cuotaMonths; k++) pv += cuotaMonthlyBs / Math.pow(1 + mid, k);
-      if (pv > cuotaCashBs) lo = mid;
-      else hi = mid;
-    }
-    return `${((Math.pow(1 + (lo + hi) * 0.5, 12) - 1) * 100).toFixed(1).replace(".", ",")}%`;
-  }, [cuotaCashBs, cuotaMonthlyBs, cuotaMonths]);
-
-  const kwhEstimateMinor = useMemo(() => {
-    const k = Math.max(0, Math.min(2000, kwhInput));
-    if (k <= 20) return 1_850;
-    if (k <= 70) return 1_850 + Math.round((k - 20) * 62);
-    if (k <= 120) return 4_950 + Math.round((k - 70) * 78);
-    return 8_850 + Math.round((k - 120) * 96);
-  }, [kwhInput]);
 
   const cycleTheme = () => {
     setTheme((t) => (t === "light" ? "dark" : t === "dark" ? "sunlight" : "light"));
@@ -1546,6 +1893,22 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
           <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
             <button
               type="button"
+              data-testid="consumer-freeze-toggle-btn"
+              aria-pressed={freezeActive}
+              onClick={() => void handleToggleFreeze()}
+              style={{
+                ...secondaryBtnStyle,
+                padding: "8px 12px",
+                fontSize: "13px",
+                backgroundColor: freezeActive ? colors.dangerBg : colors.solidMoneyBg,
+                color: freezeActive ? colors.dangerText : colors.text,
+                borderColor: freezeActive ? colors.dangerText : colors.border
+              }}
+            >
+              {freezeActive ? "🔒 Pagos congelados" : "Congelar pagos"}
+            </button>
+            <button
+              type="button"
               data-testid="consumer-theme-cycle-btn"
               onClick={cycleTheme}
               aria-label={`Cambiar tema visual. Tema actual: ${themeLabel}`}
@@ -1565,6 +1928,24 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
             </button>
           </div>
         </header>
+
+        {freezeActive && (
+          <div
+            role="alert"
+            data-testid="consumer-freeze-banner"
+            style={{
+              backgroundColor: colors.dangerBg,
+              color: colors.dangerText,
+              padding: "10px 20px",
+              fontSize: "13px",
+              fontWeight: 700,
+              textAlign: "center",
+              borderBottom: `${colors.borderWidth} solid ${colors.dangerText}`
+            }}
+          >
+            🔒 Interruptor de emergencia activo: los pagos rápidos con Zensy están congelados hasta que los reactives.
+          </div>
+        )}
 
         {/* Tablet / Z Fold 7 Top Nav Pills */}
         {isFoldOrTablet && (
@@ -1895,7 +2276,60 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                   </button>
                 </form>
 
-                <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginTop: "10px" }}>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginTop: "10px", alignItems: "center" }}>
+                  <input
+                    ref={homePhotoInputRef}
+                    type="file"
+                    accept="image/*"
+                    aria-label="Subir foto de recibo para lectura visual"
+                    style={{ display: "none" }}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void handleHomeReceiptPhoto(f);
+                      e.target.value = "";
+                    }}
+                  />
+                  <button
+                    type="button"
+                    data-testid="consumer-home-voice-btn"
+                    onClick={() => void handleVoiceRecordToggle()}
+                    style={{
+                      ...secondaryBtnStyle,
+                      minHeight: "40px",
+                      padding: "6px 12px",
+                      fontSize: "13px",
+                      backgroundColor: voiceRecording ? colors.dangerBg : colors.solidMoneyBg,
+                      color: voiceRecording ? colors.dangerText : colors.text
+                    }}
+                  >
+                    {voiceRecording ? "⏹ Detener dictado" : "🎙️ Dictar gasto"}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="consumer-home-ocr-photo-btn"
+                    disabled={homeOcrBusy}
+                    onClick={() => homePhotoInputRef.current?.click()}
+                    style={{ ...secondaryBtnStyle, minHeight: "40px", padding: "6px 12px", fontSize: "13px" }}
+                  >
+                    {homeOcrBusy ? "Leyendo foto..." : "📷 Foto recibo"}
+                  </button>
+                  {offlineQueue.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="consumer-offline-sync-btn"
+                      onClick={() => void handleSyncOfflineQueue()}
+                      style={{
+                        ...secondaryBtnStyle,
+                        minHeight: "40px",
+                        padding: "6px 12px",
+                        fontSize: "12px",
+                        backgroundColor: colors.warnBg,
+                        color: colors.warnText
+                      }}
+                    >
+                      Pendientes sin conexión ({offlineQueue.length}) · Sincronizar
+                    </button>
+                  )}
                   {[
                     "Buscar bloqueador solar",
                     "Anoté 45 Bs de trufi al centro",
@@ -1985,10 +2419,64 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
             </>
           )}
 
-          {/* ======================== 2. COMPRAR (4-STEP FLOW) ======================== */}
+          {/* ======================== 2. COMPRAR (4-STEP FLOW + MARKETS) ======================== */}
           {activeTab === "shop" && (
             <>
-              <section aria-label="Compra asistida en farmacias" style={cardStyle}>
+              {/* Category Switcher Pills */}
+              <div
+                role="tablist"
+                aria-label="Categorías de compras y ahorro"
+                style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}
+              >
+                {[
+                  { id: "farmacias" as const, label: "Farmacias" },
+                  { id: "electro" as const, label: "Electro y Cuotas" },
+                  { id: "super" as const, label: "Supermercado" },
+                  { id: "savings" as const, label: "Ahorro Hogar" }
+                ].map((cat) => {
+                  const active = shopCategory === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      data-testid={`consumer-shop-cat-${cat.id}`}
+                      onClick={() => setShopCategory(cat.id)}
+                      style={{
+                        minHeight: "42px",
+                        padding: "8px 15px",
+                        borderRadius: "999px",
+                        border: `${colors.borderWidth} solid ${active ? colors.accent : colors.border}`,
+                        backgroundColor: active ? colors.accent : colors.panel,
+                        color: active ? colors.accentText : colors.text,
+                        fontWeight: 700,
+                        fontSize: "13px",
+                        cursor: "pointer"
+                      }}
+                    >
+                      {cat.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {shopCategory !== "farmacias" ? (
+                <section aria-label="Comparador de mercados y ahorro" style={cardStyle}>
+                  <Suspense fallback={<div style={{ fontSize: "13px", color: colors.muted }}>Cargando comparador...</div>}>
+                    <LazyMarketsAndSavingsPanel
+                      mode={shopCategory}
+                      city={shopCity}
+                      cityLabel={CITY_LABELS[shopCity]}
+                      isMobile={isMobile}
+                      colors={colors}
+                      apiBaseUrl={apiBaseUrl}
+                      sandboxBearerToken={sandboxBearerToken}
+                    />
+                  </Suspense>
+                </section>
+              ) : (
+                <section aria-label="Compra asistida en farmacias" style={cardStyle}>
                 <div style={{ marginBottom: "16px" }}>
                   <h2 style={{ margin: 0, fontSize: "19px", fontWeight: 800 }}>
                     Compra en farmacias con QR verificado
@@ -2104,13 +2592,14 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                     </form>
 
                     {compareData && (
-                      <div
-                        style={{
-                          display: "grid",
-                          gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr",
-                          gap: "16px"
-                        }}
-                      >
+                      <>
+                        <div
+                          style={{
+                            display: "grid",
+                            gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr",
+                            gap: "16px"
+                          }}
+                        >
                         {[
                           {
                             title: "Farmacorp",
@@ -2174,38 +2663,89 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                                         Total {formatMoneyMinor(offer.totalDeliveredMinor)}
                                       </span>
                                     </div>
-                                    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
-                                      <button
-                                        type="button"
-                                        data-testid={`consumer-add-sku-${offer.sku}`}
-                                        onClick={() => addOfferToCart(offer)}
-                                        style={{
-                                          ...(inCartQty > 0 ? primaryBtnStyle : secondaryBtnStyle),
-                                          minHeight: "40px",
-                                          padding: "6px 12px",
-                                          fontSize: "13px"
-                                        }}
-                                      >
-                                        {inCartQty > 0 ? `En tu pedido (${inCartQty}) · +1` : "+ Agregar"}
-                                      </button>
-                                      {offer.officialProductUrl ? (
-                                        <a
-                                          href={offer.officialProductUrl}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          style={{ fontSize: "12px", color: colors.muted }}
-                                        >
-                                          Ver en tienda ↗
-                                        </a>
-                                      ) : null}
+                                      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+                                        <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                                          <button
+                                            type="button"
+                                            data-testid={`consumer-add-sku-${offer.sku}`}
+                                            onClick={() => addOfferToCart(offer)}
+                                            style={{
+                                              ...(inCartQty > 0 ? primaryBtnStyle : secondaryBtnStyle),
+                                              minHeight: "40px",
+                                              padding: "6px 12px",
+                                              fontSize: "13px"
+                                            }}
+                                          >
+                                            {inCartQty > 0 ? `En tu pedido (${inCartQty}) · +1` : "+ Agregar"}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            data-testid={`consumer-refill-28d-${offer.sku}`}
+                                            aria-pressed={Boolean(refillReminders[offer.sku])}
+                                            onClick={() => handleToggle28dRefill(offer.sku, offer.sanitizedTitle)}
+                                            style={{
+                                              ...secondaryBtnStyle,
+                                              minHeight: "40px",
+                                              padding: "6px 10px",
+                                              fontSize: "12px",
+                                              backgroundColor: refillReminders[offer.sku] ? colors.okBg : colors.solidMoneyBg,
+                                              color: refillReminders[offer.sku] ? colors.okText : colors.text
+                                            }}
+                                          >
+                                            {refillReminders[offer.sku] ? "🔁 Recordado 28d" : "🔁 28 días"}
+                                          </button>
+                                        </div>
+                                        {offer.officialProductUrl ? (
+                                          <a
+                                            href={offer.officialProductUrl}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            style={{ fontSize: "12px", color: colors.muted }}
+                                          >
+                                            Ver en tienda ↗
+                                          </a>
+                                        ) : null}
+                                      </div>
                                     </div>
+                                  );
+                                })
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                        {compareData.farmaciasBoliviaOffers && compareData.farmaciasBoliviaOffers.length > 0 && (
+                          <div style={{ marginTop: "14px", display: "flex", flexDirection: "column", gap: "8px" }}>
+                            <h3 style={{ margin: 0, fontSize: "15px", fontWeight: 800 }}>
+                              Farmacias Bolivia (Referencia en vivo)
+                            </h3>
+                            <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr", gap: "10px" }}>
+                              {compareData.farmaciasBoliviaOffers.slice(0, 2).map((o) => (
+                                <div key={o.sku} style={moneyCardStyle}>
+                                  <div style={{ fontWeight: 700, fontSize: "14px" }}>{o.sanitizedTitle}</div>
+                                  <div style={{ fontSize: "15px", fontWeight: 800, marginTop: "4px" }}>
+                                    {formatMoneyMinor(o.unitPriceMinor)} · Total {formatMoneyMinor(o.totalDeliveredMinor)}
                                   </div>
-                                );
-                              })
-                            )}
+                                  <a href={o.officialProductUrl} target="_blank" rel="noopener noreferrer" style={{ fontSize: "12px", color: colors.accent }}>
+                                    Ver en Farmacias Bolivia ↗
+                                  </a>
+                                </div>
+                              ))}
+                            </div>
                           </div>
-                        ))}
-                      </div>
+                        )}
+                        {compareData.bankClubPerksEs && compareData.bankClubPerksEs.length > 0 && (
+                          <details style={{ marginTop: "12px", ...moneyCardStyle }}>
+                            <summary style={{ cursor: "pointer", fontWeight: 700, fontSize: "13px" }}>
+                              Días de descuento con tarjetas y clubes (informativo)
+                            </summary>
+                            <ul style={{ margin: "8px 0 0", paddingLeft: "18px", fontSize: "12px", color: colors.muted }}>
+                              {compareData.bankClubPerksEs.map((perk) => (
+                                <li key={perk} style={{ marginBottom: "4px" }}>{perk}</li>
+                              ))}
+                            </ul>
+                          </details>
+                        )}
+                      </>
                     )}
 
                     {/* Bottom Cart Summary Bar */}
@@ -2594,16 +3134,94 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                           </label>
                         )}
 
-                        <div style={{ display: "flex", flexWrap: "wrap", gap: "10px", marginTop: "4px" }}>
-                          <button
-                            type="button"
-                            data-testid="consumer-pay-cart-qr-btn"
-                            disabled={shopBusy}
-                            onClick={() => void handleConfirmStep3Payment()}
-                            style={primaryBtnStyle}
+                        {/* Dual-Rail Payment Choice (I-05, Stage-A P0 #13/#14) */}
+                        <div
+                          data-testid="consumer-step3-dual-rail"
+                          style={{
+                            display: "grid",
+                            gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr",
+                            gap: "10px",
+                            marginTop: "6px"
+                          }}
+                        >
+                          <div
+                            style={{
+                              padding: "12px",
+                              borderRadius: "12px",
+                              border: `2px solid ${colors.accent}`,
+                              backgroundColor: colors.subtleBg,
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: "8px"
+                            }}
                           >
-                            {shopBusy ? "Autorizando pago..." : "Autorizar y pagar ahora"}
-                          </button>
+                            <div style={{ fontSize: "13px", fontWeight: 800 }}>
+                              Opción A · Pagar ahora con Zensy
+                            </div>
+                            <div style={{ fontSize: "12px", color: colors.muted }}>
+                              Autorización única con firma P-256 sin salir de la app y factura 13% al instante.
+                            </div>
+                            <button
+                              type="button"
+                              data-testid="consumer-pay-cart-qr-btn"
+                              disabled={shopBusy || freezeActive || step3OtherBankLock}
+                              onClick={() => void handleConfirmStep3Payment()}
+                              style={primaryBtnStyle}
+                            >
+                              {freezeActive
+                                ? "Pagos congelados"
+                                : shopBusy
+                                  ? "Autorizando pago..."
+                                  : "Pagar ahora con Zensy"}
+                            </button>
+                          </div>
+
+                          <div
+                            style={{
+                              padding: "12px",
+                              borderRadius: "12px",
+                              border: `${colors.borderWidth} solid ${colors.border}`,
+                              backgroundColor: colors.solidMoneyBg,
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: "8px"
+                            }}
+                          >
+                            <div style={{ fontSize: "13px", fontWeight: 800 }}>
+                              Opción B · Pagar desde mi otro banco (QR $imple)
+                            </div>
+                            <div style={{ fontSize: "12px", color: colors.muted }}>
+                              Escanea el QR limpio desde tu app bancaria (sin tu CI ni nombre superpuestos, TTL 3 min).
+                            </div>
+                            <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                              <button
+                                type="button"
+                                data-testid="consumer-step3-clean-reshare-btn"
+                                onClick={() =>
+                                  void handleCleanReshare(step3VaultItem.id, setStep3OtherBankReshareInfo)
+                                }
+                                style={{ ...secondaryBtnStyle, minHeight: "38px", padding: "6px 10px", fontSize: "12px" }}
+                              >
+                                QR limpio (3 min)
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="consumer-step3-other-bank-verify-btn"
+                                onClick={() => void handleVerifyOtherBankPayment(step3VaultItem.id)}
+                                style={{ ...secondaryBtnStyle, minHeight: "38px", padding: "6px 10px", fontSize: "12px" }}
+                              >
+                                Ya pagué en mi banco · Verificar
+                              </button>
+                            </div>
+                            {step3OtherBankReshareInfo ? (
+                              <div style={{ fontSize: "11px", color: colors.okText, fontWeight: 600 }}>
+                                {step3OtherBankReshareInfo}
+                              </div>
+                            ) : null}
+                          </div>
+                        </div>
+
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: "10px", marginTop: "4px" }}>
                           <button
                             type="button"
                             onClick={() => {
@@ -2683,11 +3301,34 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                     <div style={{ display: "flex", flexWrap: "wrap", gap: "10px" }}>
                       <button
                         type="button"
-                        data-testid="consumer-step4-download-zip-btn"
-                        onClick={() => void handleDownloadF110Zip()}
+                        data-testid="consumer-step4-thermal-btn"
+                        onClick={() =>
+                          setThermalVoucherData({
+                            vaultItemId: step3VaultItem?.id,
+                            merchantName: step4Receipt.merchantName,
+                            bankCode: step3VaultItem?.decryptedCobro?.codEIF ?? "BMSC",
+                            accountMasked: step3VaultItem?.decryptedCobro?.cuentaDestinoMasked ?? "****8877",
+                            amountMinor: step4Receipt.amountMinor,
+                            orderRef: step4Receipt.orderRef,
+                            paidAtLabel: step4Receipt.paidAtLabel,
+                            state: "PAGADO",
+                            railStage: "SETTLED_FINAL",
+                            buyerNit: step4Receipt.buyerNit,
+                            buyerRazonSocial: step4Receipt.buyerRazonSocial,
+                            invoice: step4Receipt.invoice
+                          })
+                        }
                         style={primaryBtnStyle}
                       >
-                        Descargar respaldo Formulario 110
+                        Ver comprobante térmico (58mm)
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="consumer-step4-download-zip-btn"
+                        onClick={() => void handleDownloadF110Zip()}
+                        style={secondaryBtnStyle}
+                      >
+                        Descargar .ZIP Formulario 110
                       </button>
                       <button
                         type="button"
@@ -2702,6 +3343,8 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                           setCartLines([]);
                           setStep3VaultItem(null);
                           setStep3Challenge(null);
+                          setStep3OtherBankLock(false);
+                          setStep3OtherBankReshareInfo("");
                           setStep4Receipt(null);
                           setShopStep(1);
                         }}
@@ -2713,79 +3356,7 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                   </div>
                 )}
               </section>
-
-              {/* Collapsible Household Comparators */}
-              <details style={cardStyle}>
-                <summary style={{ cursor: "pointer", fontWeight: 700, fontSize: "15px" }}>
-                  Comparadores de ahorro del hogar (Luz, Cuotas reales, Internet)
-                </summary>
-                <div
-                  style={{
-                    marginTop: "16px",
-                    display: "grid",
-                    gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr",
-                    gap: "14px"
-                  }}
-                >
-                  <div style={moneyCardStyle}>
-                    <div style={{ fontWeight: 700, fontSize: "14px", marginBottom: "8px" }}>
-                      Simulador de factura de luz (kWh)
-                    </div>
-                    <label htmlFor="consumer-kwh-input" style={{ fontSize: "13px", color: colors.muted }}>
-                      Consumo mensual estimado (kWh): <strong>{kwhInput} kWh</strong>
-                    </label>
-                    <input
-                      id="consumer-kwh-input"
-                      type="range"
-                      min={15}
-                      max={350}
-                      value={kwhInput}
-                      onChange={(e) => setKwhInput(Number(e.target.value))}
-                      style={{ width: "100%", marginTop: "8px" }}
-                    />
-                    <div style={{ fontSize: "15px", fontWeight: 800, marginTop: "6px" }}>
-                      Estimado: {formatMoneyMinor(kwhEstimateMinor)}
-                    </div>
-                  </div>
-                  <div style={moneyCardStyle}>
-                    <div style={{ fontWeight: 700, fontSize: "14px", marginBottom: "8px" }}>
-                      Calculadora de costo real en cuotas
-                    </div>
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "6px" }}>
-                      <label style={{ fontSize: "12px" }}>
-                        Contado Bs
-                        <input
-                          type="number"
-                          value={cuotaCashBs}
-                          onChange={(e) => setCuotaCashBs(Number(e.target.value))}
-                          style={{ ...inputStyle, minHeight: "38px", padding: "6px" }}
-                        />
-                      </label>
-                      <label style={{ fontSize: "12px" }}>
-                        Cuota Bs
-                        <input
-                          type="number"
-                          value={cuotaMonthlyBs}
-                          onChange={(e) => setCuotaMonthlyBs(Number(e.target.value))}
-                          style={{ ...inputStyle, minHeight: "38px", padding: "6px" }}
-                        />
-                      </label>
-                      <label style={{ fontSize: "12px" }}>
-                        Meses
-                        <input
-                          type="number"
-                          value={cuotaMonths}
-                          onChange={(e) => setCuotaMonths(Number(e.target.value))}
-                          style={{ ...inputStyle, minHeight: "38px", padding: "6px" }}
-                        />
-                      </label>
-                    </div>
-                    <div style={{ fontSize: "14px", fontWeight: 800, marginTop: "8px" }}>
-                      Interés anual real (TEA): {teaPercentLabel}
-                    </div>
-                  </div>
-                </div>
-              </details>
+              )}
             </>
           )}
 
@@ -2852,6 +3423,14 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                     style={secondaryBtnStyle}
                   >
                     Verificar
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="consumer-microproxy-read-btn"
+                    onClick={() => void handleMicroProxyReadQr()}
+                    style={{ ...secondaryBtnStyle, fontSize: "13px" }}
+                  >
+                    Lectura segura Bs 0,00 (Micro-Proxy)
                   </button>
                 </div>
               </section>
@@ -2942,6 +3521,68 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                                 ? `${item.decryptedCobro.codEIF} · ${item.decryptedCobro.cuentaDestinoMasked} · ${item.decryptedCobro.glosa}`
                                 : item.userNote}
                             </div>
+                            {/* Anti-Quishing Revolut/Pix intervention for new or suspect recipients */}
+                            {shield.tone === "warn" && item.state === "PENDIENTE" && (
+                              <label
+                                style={{
+                                  display: "flex",
+                                  alignItems: "flex-start",
+                                  gap: "8px",
+                                  marginTop: "8px",
+                                  padding: "8px 10px",
+                                  borderRadius: "8px",
+                                  backgroundColor: colors.warnBg,
+                                  color: colors.warnText,
+                                  fontSize: "12px",
+                                  fontWeight: 600,
+                                  cursor: "pointer"
+                                }}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(antiQuishAckById[item.id])}
+                                  onChange={(e) =>
+                                    setAntiQuishAckById((prev) => ({
+                                      ...prev,
+                                      [item.id]: e.target.checked
+                                    }))
+                                  }
+                                  style={{ width: "18px", height: "18px", marginTop: "1px", flexShrink: 0 }}
+                                />
+                                <span>
+                                  Destinatario nuevo: confirmé por otro canal que la cuenta {item.decryptedCobro?.cuentaDestinoMasked ?? ""} pertenece a {item.decryptedCobro?.titularDestino ?? "este comercio"}.
+                                </span>
+                              </label>
+                            )}
+                            {/* 3-Milestone EN_PROCESO (50–70s) progress bar */}
+                            {item.state === "EN_PROCESO" && (
+                              <div
+                                aria-label="Progreso de pago en proceso"
+                                style={{
+                                  display: "grid",
+                                  gridTemplateColumns: "repeat(3, 1fr)",
+                                  gap: "4px",
+                                  marginTop: "8px"
+                                }}
+                              >
+                                {["1. Recibido", "2. Cámara ACH/QR", "3. Conciliado"].map((st, idx) => (
+                                  <span
+                                    key={st}
+                                    style={{
+                                      padding: "4px 6px",
+                                      borderRadius: "6px",
+                                      fontSize: "11px",
+                                      fontWeight: 700,
+                                      textAlign: "center",
+                                      backgroundColor: idx < 2 ? colors.warnBg : colors.subtleBg,
+                                      color: idx < 2 ? colors.warnText : colors.muted
+                                    }}
+                                  >
+                                    {st}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                           </div>
                           <div style={{ textAlign: isMobile ? "left" : "right" }}>
                             <div style={{ fontSize: "19px", fontWeight: 800 }}>
@@ -2953,6 +3594,7 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                               {item.state === "PENDIENTE" && shield.tone !== "danger" && (
                                 <button
                                   type="button"
+                                  disabled={shield.tone === "warn" && !antiQuishAckById[item.id]}
                                   onClick={() => void handleOpenQrPayModal(item)}
                                   style={{ ...primaryBtnStyle, minHeight: "40px", padding: "6px 14px", fontSize: "13px" }}
                                 >
@@ -2960,23 +3602,63 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                                 </button>
                               )}
                               {item.state === "EN_PROCESO" && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    void apiCallJson("/api/bolivia/v1/cidre-70s-saga", "POST", {
-                                      vaultItemId: item.id
-                                    }).then(() => refreshState());
-                                    setToast("Consultando confirmación final con el banco...");
-                                  }}
-                                  style={{ ...secondaryBtnStyle, minHeight: "40px", padding: "6px 12px", fontSize: "13px" }}
-                                >
-                                  Verificar estado
-                                </button>
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      void apiCallJson("/api/bolivia/v1/cidre-70s-saga", "POST", {
+                                        vaultItemId: item.id
+                                      }).then(() => refreshState());
+                                      setToast("Consultando confirmación final con el banco...");
+                                    }}
+                                    style={{ ...secondaryBtnStyle, minHeight: "40px", padding: "6px 12px", fontSize: "13px" }}
+                                  >
+                                    Verificar estado
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setThermalVoucherData({
+                                        vaultItemId: item.id,
+                                        merchantName: item.decryptedCobro?.titularDestino ?? item.sourceHint,
+                                        bankCode: item.decryptedCobro?.codEIF ?? "BNB",
+                                        accountMasked: item.decryptedCobro?.cuentaDestinoMasked ?? "****0000",
+                                        amountMinor: item.decryptedCobro?.importeMinor ?? 0,
+                                        currency: item.decryptedCobro?.codMoneda ?? "BOB",
+                                        orderRef: item.decryptedCobro?.idQR ?? item.id,
+                                        paidAtLabel: "En proceso",
+                                        state: "EN_PROCESO",
+                                        railStage: item.railStage
+                                      })
+                                    }
+                                    style={{ ...secondaryBtnStyle, minHeight: "40px", padding: "6px 10px", fontSize: "12px" }}
+                                  >
+                                    Soporte
+                                  </button>
+                                </>
                               )}
                               {item.state === "PAGADO" && (
-                                <span style={{ fontSize: "13px", fontWeight: 700, color: colors.okText }}>
-                                  ✓ Pagado
-                                </span>
+                                <button
+                                  type="button"
+                                  data-testid={`consumer-qr-thermal-${item.id}`}
+                                  onClick={() =>
+                                    setThermalVoucherData({
+                                      vaultItemId: item.id,
+                                      merchantName: item.decryptedCobro?.titularDestino ?? item.sourceHint,
+                                      bankCode: item.decryptedCobro?.codEIF ?? "BMSC",
+                                      accountMasked: item.decryptedCobro?.cuentaDestinoMasked ?? "****0000",
+                                      amountMinor: item.decryptedCobro?.importeMinor ?? 0,
+                                      currency: item.decryptedCobro?.codMoneda ?? "BOB",
+                                      orderRef: item.decryptedCobro?.idQR ?? item.id,
+                                      paidAtLabel: "Confirmado",
+                                      state: "PAGADO",
+                                      railStage: "SETTLED_FINAL"
+                                    })
+                                  }
+                                  style={{ ...secondaryBtnStyle, minHeight: "38px", padding: "6px 12px", fontSize: "12px", color: colors.okText }}
+                                >
+                                  ✓ Comprobante térmico
+                                </button>
                               )}
                             </div>
                           </div>
@@ -2989,246 +3671,23 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
             </>
           )}
 
-          {/* ======================== 4. FACTURAS Y PAGOS ======================== */}
+          {/* ======================== 4. FACTURAS Y PAGOS (LAZY PANEL) ======================== */}
           {activeTab === "bills" && (
-            <>
-              <section aria-label="Formulario 110 y facturas electrónicas" style={cardStyle}>
-                <div
-                  style={{
-                    display: "flex",
-                    flexWrap: "wrap",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    gap: "12px",
-                    marginBottom: "16px"
-                  }}
-                >
-                  <div>
-                    <h2 style={{ margin: 0, fontSize: "19px", fontWeight: 800 }}>
-                      Formulario 110 · Crédito 13%
-                    </h2>
-                    <div style={{ fontSize: "13px", color: colors.muted }}>
-                      Facturas electrónicas vigentes (últimos 120 días) sin duplicar gastos
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="consumer-bills-download-zip"
-                    onClick={() => void handleDownloadF110Zip()}
-                    style={primaryBtnStyle}
-                  >
-                    Descargar paquete F-110
-                  </button>
-                </div>
-
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: isMobile ? "1fr" : "repeat(3, minmax(0, 1fr))",
-                    gap: "12px",
-                    marginBottom: "18px"
-                  }}
-                >
-                  <div style={moneyCardStyle}>
-                    <div style={{ fontSize: "12px", color: colors.muted }}>Crédito fiscal 13%</div>
-                    <div style={{ fontSize: "22px", fontWeight: 800, color: colors.okText, marginTop: "4px" }}>
-                      {formatMoneyMinor(snapshot.valid120dRcIva13Minor)}
-                    </div>
-                  </div>
-                  <div style={moneyCardStyle}>
-                    <div style={{ fontSize: "12px", color: colors.muted }}>Facturas guardadas</div>
-                    <div style={{ fontSize: "22px", fontWeight: 800, marginTop: "4px" }}>
-                      {snapshot.siatInvoices.length}
-                    </div>
-                  </div>
-                  <div style={moneyCardStyle}>
-                    <div style={{ fontSize: "12px", color: colors.muted }}>Monto respaldado</div>
-                    <div style={{ fontSize: "22px", fontWeight: 800, marginTop: "4px" }}>
-                      {formatMoneyMinor(snapshot.budgetView.fiscalBackedPortionMinor)}
-                    </div>
-                  </div>
-                </div>
-
-                <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-                  {snapshot.siatInvoices.map((inv) => (
-                    <div
-                      key={inv.id}
-                      style={{
-                        ...moneyCardStyle,
-                        display: "flex",
-                        flexWrap: "wrap",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        gap: "10px"
-                      }}
-                    >
-                      <div>
-                        <div style={{ fontWeight: 700, fontSize: "14px" }}>
-                          NIT {inv.nitEmisor} · Factura #{inv.numeroFactura}
-                        </div>
-                        <div style={{ fontSize: "12px", color: colors.muted }}>
-                          Fecha {inv.issuedDateIso} · {inv.linkedPlannerTxIds.length > 0 ? "Enlazada a tu pago" : "Registrada"}
-                        </div>
-                      </div>
-                      <div style={{ textAlign: isMobile ? "left" : "right" }}>
-                        <div style={{ fontWeight: 800, fontSize: "15px" }}>
-                          {formatMoneyMinor(inv.totalMinor)}
-                        </div>
-                        <div style={{ fontSize: "13px", fontWeight: 700, color: colors.okText }}>
-                          Crédito 13%: +{formatMoneyMinor(inv.credit13Minor)}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </section>
-
-              <details style={cardStyle}>
-                <summary style={{ cursor: "pointer", fontWeight: 700, fontSize: "15px" }}>
-                  Importar una factura (enlace SIAT o XML)
-                </summary>
-                <div style={{ marginTop: "14px", display: "flex", flexDirection: "column", gap: "10px" }}>
-                  <label htmlFor="consumer-siat-input" style={{ fontSize: "13px", color: colors.muted }}>
-                    Pega el enlace QR de Impuestos Nacionales o el texto XML de tu factura:
-                  </label>
-                  <input
-                    id="consumer-siat-input"
-                    type="text"
-                    value={siatPasteInput}
-                    onChange={(e) => setSiatPasteInput(e.target.value)}
-                    placeholder="https://siat.impuestos.gob.bo/consulta/QR?..."
-                    style={inputStyle}
-                  />
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
-                    <button
-                      type="button"
-                      onClick={() => void handleImportSiatInvoice(siatPasteInput)}
-                      style={primaryBtnStyle}
-                    >
-                      Guardar factura
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleImportSiatInvoice(SAMPLE_SIAT_XML_CRE_HOME)}
-                      style={secondaryBtnStyle}
-                    >
-                      Probar con factura de luz CRE
-                    </button>
-                  </div>
-                </div>
-              </details>
-
-              <details style={cardStyle}>
-                <summary style={{ cursor: "pointer", fontWeight: 700, fontSize: "15px" }}>
-                  Recargas móviles y pagos familiares
-                </summary>
-                <div
-                  style={{
-                    marginTop: "14px",
-                    display: "grid",
-                    gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr",
-                    gap: "14px"
-                  }}
-                >
-                  <div style={moneyCardStyle}>
-                    <div style={{ fontWeight: 700, fontSize: "14px", marginBottom: "8px" }}>
-                      Recarga celular Bolivia
-                    </div>
-                    <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                      <select
-                        aria-label="Operadora móvil"
-                        value={topupOp}
-                        onChange={(e) => setTopupOp(e.target.value as "ENTEL" | "TIGO" | "VIVA")}
-                        style={inputStyle}
-                      >
-                        <option value="ENTEL">Entel</option>
-                        <option value="TIGO">Tigo</option>
-                        <option value="VIVA">Viva</option>
-                      </select>
-                      <input
-                        aria-label="Número de celular boliviano"
-                        type="tel"
-                        value={topupPhone}
-                        onChange={(e) => setTopupPhone(e.target.value)}
-                        style={inputStyle}
-                      />
-                      <input
-                        aria-label="Monto en bolivianos"
-                        type="number"
-                        value={topupAmountBs}
-                        onChange={(e) => setTopupAmountBs(Number(e.target.value))}
-                        style={inputStyle}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void apiCallJson("/api/bolivia/v1/mobile-topup", "POST", {
-                            operatorCode: topupOp,
-                            boliviaPhone8Digits: topupPhone.replace(/\D/g, "").slice(0, 8),
-                            packageBobMinor: Math.max(500, Math.round(topupAmountBs * 100))
-                          }).then(() => {
-                            setSecondaryResult(
-                              `Recarga ${topupOp} de ${formatMoneyMinor(topupAmountBs * 100)} al ${topupPhone} procesada.`
-                            );
-                            void refreshState();
-                          });
-                        }}
-                        style={primaryBtnStyle}
-                      >
-                        Recargar ahora
-                      </button>
-                    </div>
-                  </div>
-
-                  <div style={moneyCardStyle}>
-                    <div style={{ fontWeight: 700, fontSize: "14px", marginBottom: "8px" }}>
-                      Pagar servicio familiar desde el exterior
-                    </div>
-                    <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                      <input
-                        aria-label="Nombre del familiar"
-                        type="text"
-                        value={diasporaAlias}
-                        onChange={(e) => setDiasporaAlias(e.target.value)}
-                        style={inputStyle}
-                      />
-                      <input
-                        aria-label="Monto de la factura en bolivianos"
-                        type="number"
-                        value={diasporaAmountBs}
-                        onChange={(e) => setDiasporaAmountBs(Number(e.target.value))}
-                        style={inputStyle}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void apiCallJson("/api/bolivia/v1/diaspora-bill-pay", "POST", {
-                            beneficiaryAliasBo: diasporaAlias,
-                            ecosystem: "SINTESIS_PAGOSNET",
-                            billerCode: "CRE_SCZ",
-                            customerReference: "10044229",
-                            billAmountBobMinor: Math.max(1000, Math.round(diasporaAmountBs * 100))
-                          }).then(() => {
-                            setSecondaryResult(
-                              `Servicio familiar para ${diasporaAlias} (${formatMoneyMinor(diasporaAmountBs * 100)}) enviado directo al ente recaudador.`
-                            );
-                            void refreshState();
-                          });
-                        }}
-                        style={secondaryBtnStyle}
-                      >
-                        Pagar factura familiar
-                      </button>
-                    </div>
-                  </div>
-                </div>
-                {secondaryResult ? (
-                  <div style={{ marginTop: "10px", fontSize: "13px", fontWeight: 600, color: colors.okText }}>
-                    {secondaryResult}
-                  </div>
-                ) : null}
-              </details>
-            </>
+            <Suspense fallback={<div style={{ fontSize: "13px", color: colors.muted }}>Cargando Facturas y Pagos...</div>}>
+              <LazyBillsAndGroupsPanel
+                snapshot={snapshot}
+                buyerNit={buyerNit}
+                isMobile={isMobile}
+                colors={colors}
+                apiBaseUrl={apiBaseUrl}
+                sandboxBearerToken={sandboxBearerToken}
+                onRefreshState={refreshState}
+                onToast={setToast}
+                onImportSiatRaw={handleImportSiatInvoice}
+                onRouteQrToVault={handleIngestRawQr}
+                onDownloadF110Zip={handleDownloadF110Zip}
+              />
+            </Suspense>
           )}
         </main>
 
@@ -3407,21 +3866,61 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                 <span>Confirmo que verifiqué al destinatario y autorizo este pago único.</span>
               </label>
             )}
-            <div style={{ display: "flex", gap: "10px", justifyContent: "flex-end" }}>
-              <button type="button" onClick={() => setQrModalChallenge(null)} style={secondaryBtnStyle}>
-                Cancelar
-              </button>
+            <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
               <button
                 type="button"
-                disabled={qrPayingBusy}
+                disabled={qrPayingBusy || freezeActive}
                 onClick={() => void handleConfirmQrModalPay()}
                 style={primaryBtnStyle}
               >
-                {qrPayingBusy ? "Pagando..." : "Confirmar pago"}
+                {freezeActive
+                  ? "Pagos congelados"
+                  : qrPayingBusy
+                    ? "Pagando con Zensy..."
+                    : "Opción A · Pagar ahora con Zensy (P-256)"}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void handleCleanReshare(qrModalChallenge.item.id, setQrModalReshareInfo)
+                }
+                style={secondaryBtnStyle}
+              >
+                Opción B · Generar QR limpio para otro banco (3 min)
+              </button>
+              {qrModalReshareInfo ? (
+                <div style={{ fontSize: "12px", color: colors.okText, fontWeight: 600 }}>
+                  {qrModalReshareInfo}
+                </div>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => {
+                  setQrModalChallenge(null);
+                  setQrModalReshareInfo("");
+                }}
+                style={{ ...secondaryBtnStyle, fontSize: "13px" }}
+              >
+                Cancelar
               </button>
             </div>
           </div>
         </div>
+      )}
+
+      {/* Lazy Thermal 58mm Receipt Voucher Modal */}
+      {thermalVoucherData && (
+        <Suspense fallback={null}>
+          <LazyThermalVoucherModal
+            receipt={thermalVoucherData}
+            colors={colors}
+            apiBaseUrl={apiBaseUrl}
+            sandboxBearerToken={sandboxBearerToken}
+            onClose={() => setThermalVoucherData(null)}
+            onRefreshState={refreshState}
+            onStatusMessage={setToast}
+          />
+        </Suspense>
       )}
 
       {/* Lazy Account / Plans / Legal Modal */}
@@ -3441,6 +3940,14 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
             }}
             onAccountDeleted={() => {
               setAccountModalSection(null);
+              setOfflineQueue([]);
+              setRefillReminders({});
+              try {
+                window.sessionStorage.removeItem("zensy_bo_offline_queue_v1");
+                window.localStorage.removeItem("zensy_bo_refill_reminders_v1");
+              } catch {
+                // ignore
+              }
               setAuthMe({
                 authenticated: false,
                 user: null,

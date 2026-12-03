@@ -61,6 +61,8 @@ import com.zensy.bolivia.ports.VaultState
 import com.zensy.bolivia.whatsapp.ScopedWhatsAppMeta2026BridgeEngine
 import com.zensy.bolivia.whatsapp.ScopedWhatsAppTurnReply
 import com.zensy.bolivia.whatsapp.SignedNativeAppDeepLink
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.security.KeyPair
 import java.sql.DriverManager
 import java.time.Clock
@@ -161,6 +163,10 @@ class BoliviaAiWorkspaceService(
     private val diasporaEngine: DiasporaQuoteAndBillPort = DeterministicDiasporaBillEngine(),
     private val topUpEngine: MobileTopUpB2BPort = AuthorizedBoliviaMobileTopUpEngine(),
     private val catalogPort: CommerceCatalogPort = ChavezAndFarmacorpCatalogAdapter(),
+    val multimodalAdapter: OpenAiZeroRetentionMultimodalAdapter =
+        OpenAiZeroRetentionMultimodalAdapter(),
+    val multiMarketComparator: PoliteBoliviaMultiMarketComparator =
+        PoliteBoliviaMultiMarketComparator(),
     private val clock: Clock = Clock.systemUTC(),
     jdbcUrl: String =
         System.getenv("BOLIVIA_JDBC_URL")?.trim()?.takeIf { it.isNotEmpty() }
@@ -1216,9 +1222,10 @@ class BoliviaAiWorkspaceService(
             prev.fiscalState != "ANULADA_O_RECTIFICADA") {
           return voidOrRectifySiatInvoice(userId, prev.id)
         }
-        if (prev.fiscalState == "PENDIENTE_MONTO") {
+        if (prev.fiscalState == "PENDIENTE_MONTO" || prev.fiscalState == "CAPTURADA_DECLARADA") {
           val upgraded = parsed.copy(id = prev.id)
           list[existingIdx] = upgraded
+          sqlRepo.upsertSiatInvoice(upgraded)
           return upgraded
         }
         return prev
@@ -1270,6 +1277,68 @@ class BoliviaAiWorkspaceService(
       return link
     }
   }
+
+  fun confirmPendingSiatQrAmount(
+      userId: UserId,
+      invoiceId: String,
+      declaredTotalMinor: Long,
+  ): SiatInvoiceRecord {
+    ensurePersona(userId)
+    require(declaredTotalMinor in 100L..50_000_000L) { "SIAT_DECLARED_AMOUNT_OUT_OF_RANGE" }
+    synchronized(lockFor(userId)) {
+      val invoices = siatByUser.getValue(userId.value)
+      val idx = invoices.indexOfFirst { it.id == invoiceId }
+      if (idx < 0) throw NoSuchElementException("NOT_FOUND")
+      val prev = invoices[idx]
+      require(prev.fiscalState == "PENDIENTE_MONTO") {
+        "SIAT_INVOICE_NOT_PENDING_AMOUNT:${prev.fiscalState}"
+      }
+      val credit13Minor =
+          BigDecimal(declaredTotalMinor)
+              .multiply(BigDecimal(13))
+              .divide(BigDecimal(100), 0, RoundingMode.HALF_EVEN)
+              .longValueExact()
+      val updated =
+          prev.copy(
+              totalMinor = declaredTotalMinor,
+              rcIvaBaseMinor = declaredTotalMinor,
+              credit13Minor = credit13Minor,
+              fiscalState = "CAPTURADA_DECLARADA",
+              buyerEligibleF110 = prev.within120Days && prev.buyerEligibleF110,
+          )
+      invoices[idx] = updated
+      sqlRepo.upsertSiatInvoice(updated)
+      return updated
+    }
+  }
+
+  fun ingestMultimodalReceiptImage(
+      userId: UserId,
+      imageDataUrl: String,
+      hintEs: String = "",
+  ): MultimodalReceiptOcrResponseDto {
+    ensurePersona(userId)
+    return multimodalAdapter.extractReceiptFromImageDataUrl(userId, imageDataUrl, hintEs)
+  }
+
+  fun transcribeAndDraftVoiceAudio(
+      userId: UserId,
+      audioBase64: String,
+      mimeType: String,
+  ): MultimodalVoiceDraftResponseDto {
+    ensurePersona(userId)
+    return multimodalAdapter.transcribeShortVoiceNoteEsBo(audioBase64, mimeType, voiceEngine)
+  }
+
+  fun compareElectroLiveAndTea(
+      city: BoliviaCityCode,
+      query: String,
+  ): ElectroMultiStoreComparisonDto = multiMarketComparator.compareElectroLiveAndTea(city, query)
+
+  fun compareSupermarketBasket(
+      city: BoliviaCityCode,
+      query: String,
+  ): SupermarketComparisonDto = multiMarketComparator.compareSupermarketBasket(city, query)
 
   fun voidOrRectifySiatInvoice(userId: UserId, invoiceId: String): SiatInvoiceRecord {
     ensurePersona(userId)

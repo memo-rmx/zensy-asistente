@@ -207,8 +207,26 @@ data class ReceiptOcrHttpReq(
 )
 
 @Serializable
+data class ReceiptOcrImageHttpReq(
+    val imageDataUrl: String,
+    val hintEs: String = "",
+)
+
+@Serializable
 data class VoiceDraftHttpReq(
     val transcriptEsBo: String,
+)
+
+@Serializable
+data class VoiceTranscribeDraftHttpReq(
+    val audioBase64: String,
+    val mimeType: String = "audio/webm",
+)
+
+@Serializable
+data class SiatConfirmQrAmountHttpReq(
+    val invoiceId: String,
+    val declaredTotalMinor: Long,
 )
 
 @Serializable
@@ -406,28 +424,30 @@ class BoliviaAiHttpBridgeServer(
 
   private fun clientRateKey(ex: HttpExchange, scope: String): String {
     val fwd =
-        ex.requestHeaders
-            .getFirst("X-Forwarded-For")
-            ?.split(',')
-            ?.firstOrNull()
-            ?.trim()
-            ?.take(64)
-            .orEmpty()
+        if (allowCloudRunHostPattern) {
+          // On Cloud Run / GFE, the trusted client IP is appended at the right edge of
+          // X-Forwarded-For
+          ex.requestHeaders
+              .getFirst("X-Forwarded-For")
+              ?.split(',')
+              ?.lastOrNull()
+              ?.trim()
+              ?.take(64)
+              .orEmpty()
+        } else {
+          ""
+        }
     val ip = fwd.ifEmpty { ex.remoteAddress?.address?.hostAddress.orEmpty().ifEmpty { "unknown" } }
     return "$scope:$ip"
   }
 
-  private fun allowPublicRateLimit(
-      ex: HttpExchange,
-      scope: String,
-      maxCalls: Int,
-      windowMs: Long,
-  ): Boolean {
+  private fun allowKeyedRateLimit(key: String, maxCalls: Int, windowMs: Long): Boolean {
     val now = System.currentTimeMillis()
     if (publicEndpointRateBuckets.size > 2_048) {
-      publicEndpointRateBuckets.clear()
+      publicEndpointRateBuckets.entries.removeIf { (_, q) ->
+        synchronized(q) { q.isEmpty() || now - q.last() > windowMs }
+      }
     }
-    val key = clientRateKey(ex, scope)
     val q = publicEndpointRateBuckets.computeIfAbsent(key) { ArrayDeque() }
     synchronized(q) {
       while (q.isNotEmpty() && now - q.first() > windowMs) {
@@ -438,6 +458,13 @@ class BoliviaAiHttpBridgeServer(
       return true
     }
   }
+
+  private fun allowPublicRateLimit(
+      ex: HttpExchange,
+      scope: String,
+      maxCalls: Int,
+      windowMs: Long,
+  ): Boolean = allowKeyedRateLimit(clientRateKey(ex, scope), maxCalls, windowMs)
 
   companion object {
     private const val MAX_REQUEST_BYTES = 32 * 1024
@@ -830,6 +857,68 @@ class BoliviaAiHttpBridgeServer(
             ex, 200, json.encodeToString(service.comparePersonalCareAcrossPharmacies(city, q)))
       } catch (e: Exception) {
         respondJson(ex, 400, """{"error":${json.encodeToString(sanitizeErrorCode(e))}}""")
+      }
+    }
+    srv.createContext("/api/bolivia/v1/catalog/electro-compare") { ex ->
+      if (!allowPublicRateLimit(ex, "electro_cmp", maxCalls = 20, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
+      handlePublicGet(ex) {
+        val params = parseQueryParams(ex)
+        val city =
+            runCatching { BoliviaCityCode.valueOf(params["city"]?.trim()?.uppercase().orEmpty()) }
+                .getOrDefault(BoliviaCityCode.SCZ)
+        val q = params["q"].orEmpty()
+        json.encodeToString(service.compareElectroLiveAndTea(city, q))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/catalog/supermarket-compare") { ex ->
+      if (!allowPublicRateLimit(ex, "super_cmp", maxCalls = 20, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
+      handlePublicGet(ex) {
+        val params = parseQueryParams(ex)
+        val city =
+            runCatching { BoliviaCityCode.valueOf(params["city"]?.trim()?.uppercase().orEmpty()) }
+                .getOrDefault(BoliviaCityCode.SCZ)
+        val q = params["q"].orEmpty()
+        json.encodeToString(service.compareSupermarketBasket(city, q))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/receipt-ocr-image") { ex ->
+      if (!allowPublicRateLimit(ex, "ocr_img", maxCalls = 10, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
+      handlePost(ex, maxBytes = 5_500_000) { uid, body ->
+        if (!allowKeyedRateLimit("ocr_user:${uid.value}", maxCalls = 8, windowMs = 60_000L)) {
+          throw SecurityException("RATE_LIMIT_EXCEEDED")
+        }
+        val req = json.decodeFromString<ReceiptOcrImageHttpReq>(body)
+        json.encodeToString(service.ingestMultimodalReceiptImage(uid, req.imageDataUrl, req.hintEs))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/voice-transcribe-draft") { ex ->
+      if (!allowPublicRateLimit(ex, "voice_tr", maxCalls = 10, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
+      handlePost(ex, maxBytes = 4_500_000) { uid, body ->
+        if (!allowKeyedRateLimit("voice_user:${uid.value}", maxCalls = 8, windowMs = 60_000L)) {
+          throw SecurityException("RATE_LIMIT_EXCEEDED")
+        }
+        val req = json.decodeFromString<VoiceTranscribeDraftHttpReq>(body)
+        json.encodeToString(
+            service.transcribeAndDraftVoiceAudio(uid, req.audioBase64, req.mimeType))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/siat-confirm-qr-amount") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<SiatConfirmQrAmountHttpReq>(body)
+        json.encodeToString(
+            service.confirmPendingSiatQrAmount(uid, req.invoiceId, req.declaredTotalMinor))
       }
     }
     srv.createContext("/api/bolivia/v1/cart-expiry-action") { ex ->
@@ -1488,7 +1577,7 @@ class BoliviaAiHttpBridgeServer(
     }
     ex.responseHeaders.set(
         "Content-Security-Policy",
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'",
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'",
     )
     if (servingIndex) {
       val hasActiveOpSession =
@@ -1520,17 +1609,32 @@ class BoliviaAiHttpBridgeServer(
     }
   }
 
-  private fun readBoundedBody(ex: HttpExchange): String {
-    val buf = ByteArray(MAX_REQUEST_BYTES + 1)
+  private fun parseQueryParams(ex: HttpExchange): Map<String, String> =
+      ex.requestURI.rawQuery
+          .orEmpty()
+          .split('&')
+          .filter { it.isNotEmpty() }
+          .mapNotNull { kv ->
+            val idx = kv.indexOf('=')
+            if (idx <= 0) null
+            else
+                java.net.URLDecoder.decode(kv.substring(0, idx), StandardCharsets.UTF_8) to
+                    java.net.URLDecoder.decode(kv.substring(idx + 1), StandardCharsets.UTF_8)
+          }
+          .toMap()
+
+  private fun readBoundedBody(ex: HttpExchange, maxBytes: Int = MAX_REQUEST_BYTES): String {
+    val cap = maxBytes.coerceIn(1_024, 6_000_000)
+    val buf = ByteArray(cap + 1)
     var total = 0
     ex.requestBody.use { stream ->
-      while (total <= MAX_REQUEST_BYTES) {
+      while (total <= cap) {
         val read = stream.read(buf, total, buf.size - total)
         if (read < 0) break
         total += read
       }
     }
-    require(total <= MAX_REQUEST_BYTES) { "PAYLOAD_TOO_LARGE" }
+    require(total <= cap) { "PAYLOAD_TOO_LARGE" }
     return String(buf, 0, total, StandardCharsets.UTF_8)
   }
 
@@ -1550,9 +1654,17 @@ class BoliviaAiHttpBridgeServer(
     try {
       respondJson(ex, 200, block())
     } catch (se: SecurityException) {
-      respondJson(ex, 403, """{"error":${json.encodeToString(sanitizeErrorCode(se))}}""")
+      val code = sanitizeErrorCode(se)
+      respondJson(
+          ex,
+          if (code == "RATE_LIMIT_EXCEEDED") 429 else 403,
+          """{"error":${json.encodeToString(code)}}""")
     } catch (e: Exception) {
-      respondJson(ex, 400, """{"error":${json.encodeToString(sanitizeErrorCode(e))}}""")
+      val code = sanitizeErrorCode(e)
+      respondJson(
+          ex,
+          if (code == "PAYLOAD_TOO_LARGE") 413 else 400,
+          """{"error":${json.encodeToString(code)}}""")
     }
   }
 
@@ -1592,9 +1704,17 @@ class BoliviaAiHttpBridgeServer(
       val body = readBoundedBody(ex)
       respondJson(ex, 200, block(body))
     } catch (se: SecurityException) {
-      respondJson(ex, 403, """{"error":${json.encodeToString(sanitizeErrorCode(se))}}""")
+      val code = sanitizeErrorCode(se)
+      respondJson(
+          ex,
+          if (code == "RATE_LIMIT_EXCEEDED") 429 else 403,
+          """{"error":${json.encodeToString(code)}}""")
     } catch (e: Exception) {
-      respondJson(ex, 400, """{"error":${json.encodeToString(sanitizeErrorCode(e))}}""")
+      val code = sanitizeErrorCode(e)
+      respondJson(
+          ex,
+          if (code == "PAYLOAD_TOO_LARGE") 413 else 400,
+          """{"error":${json.encodeToString(code)}}""")
     }
   }
 
@@ -1621,13 +1741,25 @@ class BoliviaAiHttpBridgeServer(
     } catch (_: NoSuchElementException) {
       respondJson(ex, 404, """{"error":"NOT_FOUND"}""")
     } catch (se: SecurityException) {
-      respondJson(ex, 403, """{"error":${json.encodeToString(sanitizeErrorCode(se))}}""")
+      val code = sanitizeErrorCode(se)
+      respondJson(
+          ex,
+          if (code == "RATE_LIMIT_EXCEEDED") 429 else 403,
+          """{"error":${json.encodeToString(code)}}""")
     } catch (e: Exception) {
-      respondJson(ex, 400, """{"error":${json.encodeToString(sanitizeErrorCode(e))}}""")
+      val code = sanitizeErrorCode(e)
+      respondJson(
+          ex,
+          if (code == "PAYLOAD_TOO_LARGE") 413 else 400,
+          """{"error":${json.encodeToString(code)}}""")
     }
   }
 
-  private fun handlePost(ex: HttpExchange, block: (UserId, String) -> String) {
+  private fun handlePost(
+      ex: HttpExchange,
+      maxBytes: Int = MAX_REQUEST_BYTES,
+      block: (UserId, String) -> String,
+  ) {
     if (!isAllowedHost(ex)) {
       respondJson(ex, 403, """{"error":"FORBIDDEN_HOST"}""")
       return
@@ -1651,14 +1783,22 @@ class BoliviaAiHttpBridgeServer(
       return
     }
     try {
-      val body = readBoundedBody(ex)
+      val body = readBoundedBody(ex, maxBytes)
       respondJson(ex, 200, block(uid, body))
     } catch (_: NoSuchElementException) {
       respondJson(ex, 404, """{"error":"NOT_FOUND"}""")
     } catch (se: SecurityException) {
-      respondJson(ex, 403, """{"error":${json.encodeToString(sanitizeErrorCode(se))}}""")
+      val code = sanitizeErrorCode(se)
+      respondJson(
+          ex,
+          if (code == "RATE_LIMIT_EXCEEDED") 429 else 403,
+          """{"error":${json.encodeToString(code)}}""")
     } catch (e: Exception) {
-      respondJson(ex, 400, """{"error":${json.encodeToString(sanitizeErrorCode(e))}}""")
+      val code = sanitizeErrorCode(e)
+      respondJson(
+          ex,
+          if (code == "PAYLOAD_TOO_LARGE") 413 else 400,
+          """{"error":${json.encodeToString(code)}}""")
     }
   }
 

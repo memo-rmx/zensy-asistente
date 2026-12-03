@@ -197,7 +197,7 @@ class BoliviaAiServiceAndHttpBridgeTest {
           .statusCode() shouldBe 204
       post("/api/bolivia/v1/share-qr", """{bad_json""").statusCode() shouldBe 400
       post("/api/bolivia/v1/share-qr", """{"rawPayload":"${"x".repeat(40_000)}"}""")
-          .statusCode() shouldBe 400
+          .statusCode() shouldBe 413
       // text/plain CSRF attempt -> 415 (`Claude P1 #9`)
       post("/api/bolivia/v1/share-qr", """{"rawPayload":"X"}""", contentType = "text/plain")
           .statusCode() shouldBe 415
@@ -3120,6 +3120,387 @@ class BoliviaAiServiceAndHttpBridgeTest {
       chInv.totalMinor shouldBe chHandoff.cart.totalWithDeliveryMinor
       afterCh.siatLinks.any { it.invoiceId == chInv.id && it.linkKind == "FULL_1_1" } shouldBe true
     } finally {
+      svc.sqlRepo.close()
+    }
+  }
+
+  @Test
+  fun `v15 OpenAI multimodal vision OCR, voice transcription, SIAT 2x1, and polite live multi-market comparators`() {
+    val sawStoreFalse = java.util.concurrent.atomic.AtomicBoolean(false)
+    val responsesReply =
+        java.util.concurrent.atomic.AtomicReference(
+            """{"output_text":"{\"abstain\":false,\"multipleAmountsDetected\":false,\"merchantName\":\"CRE R.L.\",\"nitEmisor\":\"1028113024\",\"numeroFactura\":\"55421\",\"totalRawText\":\"Bs 142,50\",\"totalBs\":\"142.50\",\"issuedDateIso\":\"2026-11-26\",\"isHomeUtility\":true,\"confidenceBps\":9500}"}""")
+    val audioReply =
+        java.util.concurrent.atomic.AtomicReference(
+            """{"text":"Gaste cincuenta pesos en trufi al centro"}""")
+    val hitsDismac = java.util.concurrent.atomic.AtomicInteger(0)
+    val hitsTienda = java.util.concurrent.atomic.AtomicInteger(0)
+    val hitsFidalga = java.util.concurrent.atomic.AtomicInteger(0)
+    val hitsFb = java.util.concurrent.atomic.AtomicInteger(0)
+
+    val mockUpstream =
+        com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+    mockUpstream.createContext("/v1/responses") { ex ->
+      val body = ex.requestBody.readBytes().toString(java.nio.charset.StandardCharsets.UTF_8)
+      if (body.contains("\"store\":false")) sawStoreFalse.set(true)
+      val out = responsesReply.get().toByteArray(java.nio.charset.StandardCharsets.UTF_8)
+      ex.responseHeaders.set("Content-Type", "application/json")
+      ex.sendResponseHeaders(200, out.size.toLong())
+      ex.responseBody.use { it.write(out) }
+    }
+    mockUpstream.createContext("/v1/audio/transcriptions") { ex ->
+      ex.requestBody.readBytes()
+      val out = audioReply.get().toByteArray(java.nio.charset.StandardCharsets.UTF_8)
+      ex.responseHeaders.set("Content-Type", "application/json")
+      ex.sendResponseHeaders(200, out.size.toLong())
+      ex.responseBody.use { it.write(out) }
+    }
+    mockUpstream.createContext("/dismac/graphql") { ex ->
+      hitsDismac.incrementAndGet()
+      val out =
+          """{"data":{"products":{"items":[{"name":"Licuadora Oster 600W","sku":"OST-600","url_key":"licuadora-oster-600w","price_range":{"minimum_price":{"final_price":{"value":549.0,"currency":"BOB"}}}},{"name":"Item USD Bloqueado","sku":"USD-1","url_key":"usd-item","price_range":{"minimum_price":{"final_price":{"value":99.0,"currency":"USD"}}}}]}}}"""
+              .toByteArray(java.nio.charset.StandardCharsets.UTF_8)
+      ex.responseHeaders.set("Content-Type", "application/json")
+      ex.sendResponseHeaders(200, out.size.toLong())
+      ex.responseBody.use { it.write(out) }
+    }
+    mockUpstream.createContext("/tiendaamiga/graphql") { ex ->
+      hitsTienda.incrementAndGet()
+      val out =
+          """{"data":{"products":{"items":[{"name":"Licuadora Philips 700W","sku":"PHI-700","url_key":"licuadora-philips-700w","price_range":{"minimum_price":{"final_price":{"value":519.5,"currency":"BOB"}}}}]}}}"""
+              .toByteArray(java.nio.charset.StandardCharsets.UTF_8)
+      ex.responseHeaders.set("Content-Type", "application/json")
+      ex.sendResponseHeaders(200, out.size.toLong())
+      ex.responseBody.use { it.write(out) }
+    }
+    mockUpstream.createContext("/fidalga/suggest.json") { ex ->
+      hitsFidalga.incrementAndGet()
+      val out =
+          """{"resources":{"results":{"products":[{"title":"Leche PIL Entera 946ml","handle":"leche-pil-946","price":"7.50","available":true}]}}}"""
+              .toByteArray(java.nio.charset.StandardCharsets.UTF_8)
+      ex.responseHeaders.set("Content-Type", "application/json")
+      ex.sendResponseHeaders(200, out.size.toLong())
+      ex.responseBody.use { it.write(out) }
+    }
+    mockUpstream.createContext("/fb/products") { ex ->
+      hitsFb.incrementAndGet()
+      val out =
+          """[{"name":"Aspirina 500mg Caja","sku":"ASP500","is_in_stock":true,"permalink":"https://farmaciasbolivia.com.bo/producto/aspirina","prices":{"price":"850","currency_code":"BOB","currency_minor_unit":2}}]"""
+              .toByteArray(java.nio.charset.StandardCharsets.UTF_8)
+      ex.responseHeaders.set("Content-Type", "application/json")
+      ex.sendResponseHeaders(200, out.size.toLong())
+      ex.responseBody.use { it.write(out) }
+    }
+    mockUpstream.start()
+    val mockPort = mockUpstream.address.port
+
+    val adapter =
+        OpenAiZeroRetentionMultimodalAdapter(
+            apiKey = "sk-test-loopback-only",
+            responsesUrl = "http://127.0.0.1:$mockPort/v1/responses",
+            transcriptionsUrl = "http://127.0.0.1:$mockPort/v1/audio/transcriptions",
+        )
+    val multiMkt =
+        PoliteBoliviaMultiMarketComparator(
+            enableLiveMarkets = true,
+            dismacGraphQlUrl = "http://127.0.0.1:$mockPort/dismac/graphql",
+            tiendaAmigaGraphQlUrl = "http://127.0.0.1:$mockPort/tiendaamiga/graphql",
+            fidalgaSuggestUrl = "http://127.0.0.1:$mockPort/fidalga/suggest.json",
+        )
+    val pharmAdapter =
+        ChavezAndFarmacorpCatalogAdapter(
+            enableLiveFarmacorpShopify = true,
+            farmacorpSuggestUrl = "http://127.0.0.1:$mockPort/fidalga/suggest.json",
+            enableLiveChavezWeb = false,
+            farmaciasBoliviaWcUrl = "http://127.0.0.1:$mockPort/fb/products",
+        )
+    val svc =
+        BoliviaAiWorkspaceService(
+            catalogPort = pharmAdapter,
+            multimodalAdapter = adapter,
+            multiMarketComparator = multiMkt,
+        )
+    val bridge = BoliviaAiHttpBridgeServer(service = svc, port = 0)
+    val port =
+        try {
+          bridge.start()
+        } catch (_: java.net.SocketException) {
+          Thread.sleep(300)
+          bridge.start()
+        }
+    val client = HttpClient.newHttpClient()
+    val uid = UserId("persona_elena_scz")
+
+    try {
+      // Valid PNG magic bytes (> 64 bytes)
+      val validPng = ByteArray(96)
+      validPng[0] = 0x89.toByte()
+      validPng[1] = 0x50
+      validPng[2] = 0x4E
+      validPng[3] = 0x47
+      val pngDataUrl =
+          "data:image/png;base64," + java.util.Base64.getEncoder().encodeToString(validPng)
+
+      val okOcr = svc.ingestMultimodalReceiptImage(uid, pngDataUrl, "Factura luz")
+      okOcr.accepted shouldBe true
+      sawStoreFalse.get() shouldBe true
+      okOcr.amountMinor shouldBe 14_250L
+      okOcr.nitEmisor shouldBe "1028113024"
+      okOcr.isHomeUtility shouldBe true
+      okOcr.docKind shouldBe "UTILITY_HOME_OCR_DRAFT_A1"
+
+      // Duplicate image blocked safely
+      val dupOcr = svc.ingestMultimodalReceiptImage(uid, pngDataUrl, "Factura luz")
+      dupOcr.accepted shouldBe false
+      dupOcr.docKind shouldBe "DUPLICATE_RECEIPT_DRAFT"
+
+      // Fake magic bytes rejected BEFORE hitting OpenAI
+      val fakePng =
+          "data:image/png;base64," +
+              java.util.Base64.getEncoder().encodeToString(ByteArray(96) { 0x41 })
+      val badMagic = svc.ingestMultimodalReceiptImage(uid, fakePng)
+      badMagic.accepted shouldBe false
+      badMagic.abstainedReasonEs!! shouldContain "firma binaria"
+
+      // Multiple amounts / ambiguous receipt abstains cleanly
+      val validJpg = ByteArray(96)
+      validJpg[0] = 0xFF.toByte()
+      validJpg[1] = 0xD8.toByte()
+      validJpg[2] = 0xFF.toByte()
+      val jpgDataUrl =
+          "data:image/jpeg;base64," + java.util.Base64.getEncoder().encodeToString(validJpg)
+      responsesReply.set(
+          """{"output_text":"{\"abstain\":false,\"multipleAmountsDetected\":true,\"merchantName\":\"Tienda\",\"totalRawText\":\"Bs 100\",\"confidenceBps\":9100}"}""")
+      val ambigOcr = svc.ingestMultimodalReceiptImage(uid, jpgDataUrl)
+      ambigOcr.accepted shouldBe false
+
+      // Valid WAV magic bytes -> Spanish word amount ("cincuenta pesos") parsed as Bs 50.00
+      // TRANSPORTE
+      val validWav = ByteArray(128)
+      validWav[0] = 'R'.code.toByte()
+      validWav[1] = 'I'.code.toByte()
+      validWav[2] = 'F'.code.toByte()
+      validWav[3] = 'F'.code.toByte()
+      validWav[8] = 'W'.code.toByte()
+      validWav[9] = 'A'.code.toByte()
+      validWav[10] = 'V'.code.toByte()
+      validWav[11] = 'E'.code.toByte()
+      val wavB64 = java.util.Base64.getEncoder().encodeToString(validWav)
+
+      val okVoice = svc.transcribeAndDraftVoiceAudio(uid, wavB64, "audio/wav")
+      okVoice.accepted shouldBe true
+      okVoice.draft!!.draftAmountMinor shouldBe 5_000L
+      okVoice.draft!!.suggestedCategory shouldBe "TRANSPORTE"
+
+      // USD currency explicitly blocked (Stage-A P0 #7)
+      audioReply.set("""{"text":"Pague 50 dolares en la tienda"}""")
+      val usdVoice = svc.transcribeAndDraftVoiceAudio(uid, wavB64, "audio/wav")
+      usdVoice.accepted shouldBe false
+      usdVoice.draft!!.rejectionCode shouldBe "VOICE_USD_CURRENCY_BLOCKED_ONLY_BOB"
+
+      // Spoken correction ("digo") rejected safely
+      audioReply.set("""{"text":"Gaste 35 digo 45 Bs en mercado"}""")
+      val corrVoice = svc.transcribeAndDraftVoiceAudio(uid, wavB64, "audio/wav")
+      corrVoice.accepted shouldBe false
+      corrVoice.draft!!.rejectionCode shouldBe "AMBIGUOUS_SPOKEN_CORRECTION_CONFIRM_AMOUNT"
+
+      // Fake audio magic bytes rejected + cover WebM/OGG/MP4/MP3 magic bytes & HTTP endpoints
+      val fakeWav = java.util.Base64.getEncoder().encodeToString(ByteArray(128) { 0x42 })
+      val badAudio = svc.transcribeAndDraftVoiceAudio(uid, fakeWav, "audio/wav")
+      badAudio.accepted shouldBe false
+      svc.transcribeAndDraftVoiceAudio(uid, fakeWav, "audio/flac").accepted shouldBe false
+
+      val webm = ByteArray(128)
+      webm[0] = 0x1A
+      webm[1] = 0x45
+      webm[2] = 0xDF.toByte()
+      webm[3] = 0xA3.toByte()
+      audioReply.set("""{"text":"Pague 25 Bs de pan en mercado"}""")
+      val webmRes =
+          svc.transcribeAndDraftVoiceAudio(
+              uid, java.util.Base64.getEncoder().encodeToString(webm), "audio/webm")
+      webmRes.accepted shouldBe true
+      webmRes.draft!!.suggestedCategory shouldBe "ALIMENTACION"
+
+      val ogg = ByteArray(128)
+      ogg[0] = 'O'.code.toByte()
+      ogg[1] = 'g'.code.toByte()
+      ogg[2] = 'g'.code.toByte()
+      ogg[3] = 'S'.code.toByte()
+      audioReply.set("""{"text":"Pague 80 Bs de luz"}""")
+      svc.transcribeAndDraftVoiceAudio(
+              uid, java.util.Base64.getEncoder().encodeToString(ogg), "audio/ogg")
+          .accepted shouldBe true
+
+      val mp4 = ByteArray(128)
+      mp4[4] = 'f'.code.toByte()
+      mp4[5] = 't'.code.toByte()
+      mp4[6] = 'y'.code.toByte()
+      mp4[7] = 'p'.code.toByte()
+      audioReply.set("""{"text":"Cuota pasanaku 100 Bs"}""")
+      svc.transcribeAndDraftVoiceAudio(
+              uid, java.util.Base64.getEncoder().encodeToString(mp4), "audio/mp4")
+          .accepted shouldBe true
+
+      val mp3 = ByteArray(128)
+      mp3[0] = 'I'.code.toByte()
+      mp3[1] = 'D'.code.toByte()
+      mp3[2] = '3'.code.toByte()
+      audioReply.set("""{"text":"Gaste 15 Bs en cafe"}""")
+      svc.transcribeAndDraftVoiceAudio(
+              uid, java.util.Base64.getEncoder().encodeToString(mp3), "audio/mpeg")
+          .accepted shouldBe true
+
+      // WebP magic bytes + Responses API nested output[] format + Bolivian 1.250,50 parsing +
+      // unconfigured adapter
+      val webp = ByteArray(96)
+      webp[0] = 'R'.code.toByte()
+      webp[1] = 'I'.code.toByte()
+      webp[2] = 'F'.code.toByte()
+      webp[3] = 'F'.code.toByte()
+      webp[8] = 'W'.code.toByte()
+      webp[9] = 'E'.code.toByte()
+      webp[10] = 'B'.code.toByte()
+      webp[11] = 'P'.code.toByte()
+      responsesReply.set(
+          """{"output":[{"content":[{"text":"{\"abstain\":false,\"multipleAmountsDetected\":false,\"merchantName\":\"Farmacorp\",\"nitEmisor\":\"1028395027\",\"numeroFactura\":\"901\",\"totalRawText\":\"1.250,50\",\"issuedDateIso\":\"bad\",\"isHomeUtility\":false,\"confidenceBps\":9100}"}]}]}""")
+      val webpRes =
+          svc.ingestMultimodalReceiptImage(
+              uid, "data:image/webp;base64," + java.util.Base64.getEncoder().encodeToString(webp))
+      webpRes.accepted shouldBe true
+      webpRes.amountMinor shouldBe 125_050L
+
+      val unconf = OpenAiZeroRetentionMultimodalAdapter(apiKey = "")
+      unconf.isConfigured() shouldBe false
+      unconf
+          .extractReceiptFromImageDataUrl(
+              uid,
+              "data:image/png;base64," + java.util.Base64.getEncoder().encodeToString(validPng))
+          .accepted shouldBe false
+      unconf
+          .transcribeShortVoiceNoteEsBo(wavB64, "audio/wav", PrivateVoiceExpenseDraftEngine())
+          .accepted shouldBe false
+
+      // 2x1 SIAT QR URL without amount -> PENDIENTE_MONTO -> confirmPendingSiatQrAmount via HTTP ->
+      // CAPTURADA + real PKZIP
+      val siatUrl =
+          "https://siat.impuestos.gob.bo/consulta/QR?nit=1028395027&cuf=ABCDEF1234567890ABCDEF1234567890ABCD1234&numero=8891&t=2"
+      val pending =
+          svc.importSiatDocument(
+              uid,
+              siatUrl,
+              declaredTotalMinor = 0L,
+              issuedDateIso = "2026-11-26",
+              linkedTxId = null)
+      pending.fiscalState shouldBe "PENDIENTE_MONTO"
+      pending.credit13Minor shouldBe 0L
+
+      val confirmHttp =
+          client.send(
+              HttpRequest.newBuilder(
+                      URI("http://127.0.0.1:$port/api/bolivia/v1/siat-confirm-qr-amount"))
+                  .header("Authorization", "Bearer ${bridge.sandboxSessionToken}")
+                  .header("Content-Type", "application/json")
+                  .POST(
+                      HttpRequest.BodyPublishers.ofString(
+                          """{"invoiceId":"${pending.id}","declaredTotalMinor":10000}"""))
+                  .build(),
+              HttpResponse.BodyHandlers.ofString(),
+          )
+      confirmHttp.statusCode() shouldBe 200
+      confirmHttp.body() shouldContain "\"credit13Minor\":1300"
+
+      val voiceHttp =
+          client.send(
+              HttpRequest.newBuilder(
+                      URI("http://127.0.0.1:$port/api/bolivia/v1/voice-transcribe-draft"))
+                  .header("Authorization", "Bearer ${bridge.sandboxSessionToken}")
+                  .header("Content-Type", "application/json")
+                  .POST(
+                      HttpRequest.BodyPublishers.ofString(
+                          """{"audioBase64":"$wavB64","mimeType":"audio/wav"}"""))
+                  .build(),
+              HttpResponse.BodyHandlers.ofString(),
+          )
+      voiceHttp.statusCode() shouldBe 200
+      voiceHttp.body() shouldContain "\"accepted\":true"
+
+      val zipBundle = svc.exportF110ZipBundle(uid, "2026-11")
+      zipBundle.zipBase64.startsWith("UEsDB") shouldBe true
+
+      val httpResp =
+          client.send(
+              HttpRequest.newBuilder(URI("http://127.0.0.1:$port/api/bolivia/v1/receipt-ocr-image"))
+                  .header("Authorization", "Bearer ${bridge.sandboxSessionToken}")
+                  .header("Content-Type", "application/json")
+                  .POST(
+                      HttpRequest.BodyPublishers.ofString(
+                          """{"imageDataUrl":"$fakePng","hintEs":"test"}"""))
+                  .build(),
+              HttpResponse.BodyHandlers.ofString(),
+          )
+      httpResp.statusCode() shouldBe 200
+      httpResp.body() shouldContain "\"accepted\":false"
+
+      // 1. Electro live GraphQL (Dismac + Tienda Amiga) -> USD filtered out, 2nd call cached
+      val electro1 = svc.compareElectroLiveAndTea(BoliviaCityCode.SCZ, "licuadora")
+      electro1.dismacOffers.size shouldBe 1
+      electro1.dismacOffers.first().cashPriceMinor shouldBe 54_900L
+      (electro1.dismacOffers.first().sampleImplicitTeaBps > 0) shouldBe true
+      electro1.tiendaAmigaOffers.size shouldBe 1
+      electro1.tiendaAmigaOffers.first().cashPriceMinor shouldBe 51_950L
+      electro1.referenceOffers.size shouldBe 2
+      electro1.cacheHit shouldBe false
+
+      val electro2 = svc.compareElectroLiveAndTea(BoliviaCityCode.LPZ, "licuadora")
+      electro2.cacheHit shouldBe true
+      hitsDismac.get() shouldBe 1
+      hitsTienda.get() shouldBe 1
+
+      // 2. Supermarket live Fidalga Shopify -> 2nd call cached
+      val super1 = svc.compareSupermarketBasket(BoliviaCityCode.SCZ, "leche")
+      super1.fidalgaOffers.size shouldBe 1
+      super1.fidalgaOffers.first().unitPriceMinor shouldBe 750L
+      super1.cacheHit shouldBe false
+
+      val super2 = svc.compareSupermarketBasket(BoliviaCityCode.CBBA, "leche")
+      super2.cacheHit shouldBe true
+      hitsFidalga.get() shouldBe 1
+
+      // 3. Farmacias Bolivia WC + bankClubPerksEs
+      val pharm = svc.comparePersonalCareAcrossPharmacies(BoliviaCityCode.SCZ, "aspirina")
+      pharm.farmaciasBoliviaOffers.size shouldBe 1
+      pharm.farmaciasBoliviaOffers.first().unitPriceMinor shouldBe 850L
+      (pharm.bankClubPerksEs.size > 1) shouldBe true
+      hitsFb.get() shouldBe 1
+
+      // 4. HTTP GET /catalog/electro-compare & /catalog/supermarket-compare
+      val electroHttp =
+          client.send(
+              HttpRequest.newBuilder(
+                      URI(
+                          "http://127.0.0.1:$port/api/bolivia/v1/catalog/electro-compare?city=SCZ&q=licuadora"))
+                  .GET()
+                  .build(),
+              HttpResponse.BodyHandlers.ofString(),
+          )
+      electroHttp.statusCode() shouldBe 200
+      electroHttp.body() shouldContain "Licuadora Oster 600W"
+
+      val superHttp =
+          client.send(
+              HttpRequest.newBuilder(
+                      URI(
+                          "http://127.0.0.1:$port/api/bolivia/v1/catalog/supermarket-compare?city=SCZ&q=leche"))
+                  .GET()
+                  .build(),
+              HttpResponse.BodyHandlers.ofString(),
+          )
+      superHttp.statusCode() shouldBe 200
+      superHttp.body() shouldContain "Leche PIL Entera 946ml"
+    } finally {
+      bridge.stop()
+      mockUpstream.stop(0)
       svc.sqlRepo.close()
     }
   }

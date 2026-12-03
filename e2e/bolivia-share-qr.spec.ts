@@ -11,13 +11,33 @@ test.describe("Zensy Asistente Bolivia — Dual Experience (/ Consumer UX Final 
     await expect(page.getByTestId("zensy-consumer-app-root")).toBeVisible();
     await expect(page.getByTestId("consumer-kpi-available")).toBeVisible();
     await expect(page.getByTestId("consumer-open-lab-link")).toHaveAttribute("href", "/lab");
+    // Verify emergency freeze switch toggle on/off (`REQ-B27`)
+    await page.getByTestId("consumer-freeze-toggle-btn").click();
+    await expect(page.getByTestId("consumer-freeze-banner")).toBeVisible();
+    await page.getByTestId("consumer-freeze-toggle-btn").click();
     expect(
       (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
         .violations
     ).toEqual([]);
 
-    // Step 1: Navigate to Comprar -> Search "Bloqueador solar" -> Add Farmacorp sunscreen -> Step 2
+    // Step 1: Navigate to Comprar -> verify Electro, Supermercado & Ahorro Hogar lazy panels + Axe -> Farmacias
     await page.getByTestId("consumer-nav-shop").click();
+    await page.getByTestId("consumer-shop-cat-electro").click();
+    await expect(page.getByTestId("consumer-electro-panel")).toBeVisible();
+    expect(
+      (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
+        .violations
+    ).toEqual([]);
+    await page.getByTestId("consumer-shop-cat-super").click();
+    await expect(page.getByTestId("consumer-supermarket-panel")).toBeVisible();
+    await page.getByTestId("consumer-shop-cat-savings").click();
+    await expect(page.getByTestId("consumer-delivery-markup-alert")).toBeVisible();
+    expect(
+      (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
+        .violations
+    ).toEqual([]);
+    await page.getByTestId("consumer-shop-cat-farmacias").click();
+
     await expect(page.getByTestId("consumer-shop-step-1")).toBeVisible();
     await page.getByTestId("consumer-shop-search-input").fill("Bloqueador solar");
     await page.getByTestId("consumer-shop-search-btn").click();
@@ -42,9 +62,11 @@ test.describe("Zensy Asistente Bolivia — Dual Experience (/ Consumer UX Final 
     await page.getByTestId("consumer-cart-razon-input").fill("Elena Rojas");
     await page.getByTestId("consumer-generate-cart-qr-btn").click();
 
-    // Step 3: Verified Simple QR SVG + Escudo Bancario -> Authorize & Pay with P-256
+    // Step 3: Verified Simple QR SVG + Dual-Rail Choice (I-05) -> Authorize & Pay with P-256
     await expect(page.getByTestId("consumer-shop-step-3")).toBeVisible();
     await expect(page.getByTestId("consumer-verified-qr-svg")).toBeVisible();
+    await expect(page.getByTestId("consumer-step3-dual-rail")).toBeVisible();
+    await expect(page.getByTestId("consumer-step3-clean-reshare-btn")).toBeVisible();
     expect(
       (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
         .violations
@@ -55,19 +77,34 @@ test.describe("Zensy Asistente Bolivia — Dual Experience (/ Consumer UX Final 
     }
     await page.getByTestId("consumer-pay-cart-qr-btn").click();
 
-    // Step 4: Paid Receipt + Auto-issued 13% SIAT Invoice + F-110 download
+    // Step 4: Paid Receipt + 58mm Thermal Voucher Modal + Auto-issued 13% SIAT Invoice + F-110 download
     await expect(page.getByTestId("consumer-shop-step-4")).toBeVisible();
     await expect(page.getByTestId("consumer-step4-invoice-card")).toContainText("13%");
     await expect(page.getByTestId("consumer-step4-download-zip-btn")).toBeVisible();
+    await page.getByTestId("consumer-step4-thermal-btn").click();
+    await expect(page.getByTestId("consumer-thermal-voucher-modal")).toBeVisible();
     expect(
       (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
         .violations
     ).toEqual([]);
+    await page.getByTestId("consumer-thermal-close-btn").click();
 
-    // Verify Facturas y Pagos and Mis QRs on Z Fold 7 Unfolded (884x1008)
+    // Verify Facturas y Pagos (Form. 110 + Servicios/RUAT/SOAT + Expensas/Colegio/Amigos) on Z Fold 7 Unfolded (884x1008)
     await page.setViewportSize({ width: 884, height: 1008 });
     await page.getByTestId("consumer-nav-bills").click();
     await expect(page.getByTestId("consumer-bills-download-zip")).toBeVisible();
+    expect(
+      (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
+        .violations
+    ).toEqual([]);
+    await page.getByTestId("consumer-bills-subtab-services").click();
+    await expect(page.getByTestId("consumer-bills-services-panel")).toBeVisible();
+    expect(
+      (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
+        .violations
+    ).toEqual([]);
+    await page.getByTestId("consumer-bills-subtab-groups").click();
+    await expect(page.getByTestId("consumer-bills-groups-panel")).toBeVisible();
     expect(
       (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
         .violations

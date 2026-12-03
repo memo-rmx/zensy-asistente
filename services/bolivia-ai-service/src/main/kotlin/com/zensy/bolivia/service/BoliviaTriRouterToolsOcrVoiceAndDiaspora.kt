@@ -50,6 +50,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -488,10 +489,32 @@ class PrivateVoiceExpenseDraftEngine {
   companion object {
     private val MONEY_MATCH =
         Regex(
-            "(?:Bs\\.?|BOB)?\\s*(\\d{1,6}(?:[.,]\\d{1,2})?)\\s*(?:Bs\\.?|bolivianos?)?",
+            "(?:Bs\\.?|BOB)?\\s*(\\d{1,6}(?:[.,]\\d{1,2})?)\\s*(?:Bs\\.?|bolivianos?|pesos?)?",
             RegexOption.IGNORE_CASE)
+    private val USD_CURRENCY_BLOCK =
+        Regex("(\\\$us|\\busd\\b|d[oó]lar(?:es)?|us\\$)", RegexOption.IGNORE_CASE)
     private val SPOKEN_CORRECTION =
         Regex("\\b(digo|mejor\\s+dicho|perd[oó]n|no\\s+espera)\\b", RegexOption.IGNORE_CASE)
+    private val SPANISH_NUMBER_WORDS: Map<String, Long> =
+        mapOf(
+            "cinco" to 500L,
+            "diez" to 1_000L,
+            "quince" to 1_500L,
+            "veinte" to 2_000L,
+            "veinticinco" to 2_500L,
+            "treinta" to 3_000L,
+            "cuarenta" to 4_000L,
+            "cincuenta" to 5_000L,
+            "sesenta" to 6_000L,
+            "setenta" to 7_000L,
+            "ochenta" to 8_000L,
+            "noventa" to 9_000L,
+            "cien" to 10_000L,
+            "ciento" to 10_000L,
+            "doscientos" to 20_000L,
+            "trescientos" to 30_000L,
+            "quinientos" to 50_000L,
+        )
   }
 
   fun parseShortVoiceTranscript(transcriptEsBo: String): VoiceExpenseDraftResult {
@@ -504,6 +527,15 @@ class PrivateVoiceExpenseDraftEngine {
           sanitizedSummaryEs = "Nota de voz fuera del límite permitido (4..240 caracteres).",
       )
     }
+    if (USD_CURRENCY_BLOCK.containsMatchIn(clean)) {
+      return VoiceExpenseDraftResult(
+          acceptedAsEditableDraft = false,
+          rejectionCode = "VOICE_USD_CURRENCY_BLOCKED_ONLY_BOB",
+          suggestedCategory = "REQUIERE_CONFIRMACION",
+          sanitizedSummaryEs =
+              "Detectamos moneda en dólares (USD/\$us). Dicta el monto exacto en bolivianos (Bs) para crear tu borrador.",
+      )
+    }
     if (SPOKEN_CORRECTION.containsMatchIn(clean)) {
       return VoiceExpenseDraftResult(
           acceptedAsEditableDraft = false,
@@ -513,7 +545,7 @@ class PrivateVoiceExpenseDraftEngine {
               "Detectamos una corrección hablada; confirma el monto exacto antes de guardar el borrador.",
       )
     }
-    val numbers =
+    val numericAmounts =
         Regex("\\b\\d{1,6}(?:[.,]\\d{1,2})?\\b")
             .findAll(clean)
             .map {
@@ -524,6 +556,15 @@ class PrivateVoiceExpenseDraftEngine {
             }
             .filter { it > 0L }
             .toList()
+    val numbers =
+        if (numericAmounts.isNotEmpty()) {
+          numericAmounts
+        } else {
+          Regex("\\b[a-záéíóúñ]+\\b", RegexOption.IGNORE_CASE)
+              .findAll(clean.lowercase())
+              .mapNotNull { SPANISH_NUMBER_WORDS[it.value] }
+              .toList()
+        }
     if (numbers.size != 1) {
       return VoiceExpenseDraftResult(
           acceptedAsEditableDraft = false,
@@ -536,11 +577,15 @@ class PrivateVoiceExpenseDraftEngine {
     val lower = clean.lowercase()
     val category =
         when {
-          lower.contains("taxi") || lower.contains("trufi") || lower.contains("transporte") ->
-              "TRANSPORTE"
+          lower.contains("taxi") ||
+              lower.contains("trufi") ||
+              lower.contains("micro") ||
+              lower.contains("transporte") -> "TRANSPORTE"
           lower.contains("luz") || lower.contains("agua") || lower.contains("internet") ->
               "SERVICIOS_HOGAR"
-          lower.contains("mercado") || lower.contains("almuerzo") -> "ALIMENTACION"
+          lower.contains("mercado") || lower.contains("almuerzo") || lower.contains("pan") ->
+              "ALIMENTACION"
+          lower.contains("pasanaku") || lower.contains("cuota") -> "GRUPOS_PASANAKU"
           else -> "GASTO_COTIDIANO"
         }
     return VoiceExpenseDraftResult(
@@ -682,6 +727,8 @@ data class PersonalCareMultiPharmacyComparisonDto(
     val chavezOffers: List<PharmacyComparedOfferDto>,
     val organicBestTotalOffers: List<PharmacyComparedOfferDto>,
     val politenessNoticeEs: String,
+    val farmaciasBoliviaOffers: List<PharmacyComparedOfferDto> = emptyList(),
+    val bankClubPerksEs: List<String> = emptyList(),
 )
 
 /**
@@ -713,6 +760,9 @@ class ChavezAndFarmacorpCatalogAdapter(
         System.getenv("BOLIVIA_CHAVEZ_PARTNER_FEED_URL")?.trim().orEmpty(),
     private val chavezPartnerToken: String =
         System.getenv("BOLIVIA_CHAVEZ_PARTNER_TOKEN")?.trim().orEmpty(),
+    private val farmaciasBoliviaWcUrl: String =
+        System.getenv("BOLIVIA_FARMACIASBOLIVIA_WC_URL")?.trim()?.ifEmpty { null }
+            ?: "https://farmaciasbolivia.com.bo/wp-json/wc/store/v1/products",
     private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) : CommerceCatalogPort {
   companion object {
@@ -756,13 +806,18 @@ class ChavezAndFarmacorpCatalogAdapter(
 
   private val json = Json { ignoreUnknownKeys = true }
   private val httpClient: HttpClient by lazy {
-    HttpClient.newBuilder().connectTimeout(Duration.ofMillis(2_500L)).build()
+    HttpClient.newBuilder()
+        .connectTimeout(Duration.ofMillis(2_500L))
+        .followRedirects(HttpClient.Redirect.NEVER)
+        .build()
   }
   private val liveCache = ConcurrentHashMap<String, CachedExternalSearch>()
   private val outboundTimestampsFc = ArrayDeque<Long>()
   private val outboundTimestampsCh = ArrayDeque<Long>()
+  private val outboundTimestampsFb = ArrayDeque<Long>()
   private val farmacorpCircuitOpenUntilMs = AtomicLong(0L)
   private val chavezCircuitOpenUntilMs = AtomicLong(0L)
+  private val farmaciasBoliviaCircuitOpenUntilMs = AtomicLong(0L)
   private val discoveredSafeSkus = ConcurrentHashMap<String, CommerceCatalogItemDto>()
 
   private val curatedItems =
@@ -895,9 +950,26 @@ class ChavezAndFarmacorpCatalogAdapter(
     return expanded
   }
 
-  private fun isAllowedCatalogEndpoint(url: String): Boolean =
-      url.startsWith("https://") ||
-          (System.getenv("K_SERVICE").isNullOrBlank() && url.startsWith("http://127.0.0.1:"))
+  private fun isAllowedCatalogEndpoint(url: String): Boolean {
+    val uri = runCatching { URI.create(url) }.getOrNull() ?: return false
+    val host = uri.host?.lowercase().orEmpty()
+    val allowedHosts = buildSet {
+      add("farmacorp.com")
+      add("www.farmacorp.com")
+      add("www.farmaciaschavez.com.bo")
+      add("farmaciaschavez.com.bo")
+      add("farmaciasbolivia.com.bo")
+      add("www.farmaciasbolivia.com.bo")
+      if (chavezPartnerFeedUrl.startsWith("https://")) {
+        runCatching { URI.create(chavezPartnerFeedUrl).host?.lowercase() }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?.let { add(it) }
+      }
+    }
+    if (uri.scheme == "https" && host in allowedHosts) return true
+    return System.getenv("K_SERVICE").isNullOrBlank() && uri.scheme == "http" && host == "127.0.0.1"
+  }
 
   private fun tryAcquirePoliteOutboundSlot(bucket: ArrayDeque<Long>, nowMs: Long): Boolean =
       synchronized(bucket) {
@@ -1367,6 +1439,113 @@ class ChavezAndFarmacorpCatalogAdapter(
     )
   }
 
+  private fun queryPoliteFarmaciasBoliviaWc(
+      cleanQuery: String,
+      city: BoliviaCityCode,
+  ): Pair<List<PharmacyComparedOfferDto>, Boolean> {
+    val nowMs = clockMs()
+    // Zero health profiling: cache key has NO userId
+    val cacheKey = "fb:" + foldAsciiLower(cleanQuery).replace(Regex("\\s+"), " ").trim()
+    val delivery = deliveryFeeFor("farmacorp", city)
+    liveCache[cacheKey]?.let { cached ->
+      if (nowMs - cached.fetchedAtMs < CACHE_TTL_MS) {
+        val repriced =
+            cached.offers.map {
+              it.copy(
+                  deliveryFeeMinor = delivery,
+                  totalDeliveredMinor = Math.addExact(it.unitPriceMinor, delivery),
+              )
+            }
+        return repriced to true
+      }
+      liveCache.remove(cacheKey)
+    }
+    if (!enableLiveFarmacorpShopify ||
+        !isAllowedCatalogEndpoint(farmaciasBoliviaWcUrl) ||
+        nowMs < farmaciasBoliviaCircuitOpenUntilMs.get() ||
+        !tryAcquirePoliteOutboundSlot(outboundTimestampsFb, nowMs)) {
+      return emptyList<PharmacyComparedOfferDto>() to false
+    }
+    val sep = if (farmaciasBoliviaWcUrl.contains('?')) "&" else "?"
+    val fullUrl =
+        "$farmaciasBoliviaWcUrl${sep}search=${URLEncoder.encode(cleanQuery, StandardCharsets.UTF_8)}&per_page=4"
+    return runCatching {
+          val req =
+              HttpRequest.newBuilder(URI.create(fullUrl))
+                  .timeout(Duration.ofMillis(3_500L))
+                  .header("User-Agent", POLITE_UA)
+                  .header("Accept", "application/json")
+                  .GET()
+                  .build()
+          val resp =
+              httpClient.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+          if (resp.statusCode() == 429 || resp.statusCode() == 403 || resp.statusCode() >= 500) {
+            farmaciasBoliviaCircuitOpenUntilMs.set(nowMs + CIRCUIT_COOLDOWN_MS)
+            return@runCatching emptyList<PharmacyComparedOfferDto>() to false
+          }
+          if (resp.statusCode() !in 200..299 || resp.body().length > 524_288) {
+            return@runCatching emptyList<PharmacyComparedOfferDto>() to false
+          }
+          val arr =
+              json.parseToJsonElement(resp.body()) as? JsonArray
+                  ?: return@runCatching emptyList<PharmacyComparedOfferDto>() to false
+          val offers =
+              arr.take(4).mapNotNull { el ->
+                val o = el as? JsonObject ?: return@mapNotNull null
+                val title =
+                    UntrustedTextSanitizer.sanitizeForDisplay(
+                            o["name"]?.jsonPrimitive?.contentOrNull.orEmpty())
+                        .take(110)
+                        .trim()
+                val prices = o["prices"] as? JsonObject ?: return@mapNotNull null
+                val curr = prices["currency_code"]?.jsonPrimitive?.contentOrNull?.uppercase()
+                if (curr != null && curr != "BOB") return@mapNotNull null
+                val minorUnit = prices["currency_minor_unit"]?.jsonPrimitive?.intOrNull ?: 2
+                val rawMinor =
+                    prices["price"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+                        ?: return@mapNotNull null
+                val priceMinor =
+                    when (minorUnit) {
+                      2 -> rawMinor
+                      0 -> rawMinor * 100L
+                      else -> rawMinor
+                    }
+                if (title.length < 3 || priceMinor !in 1L..50_000_000L) return@mapNotNull null
+                val skuRaw =
+                    o["sku"]
+                        ?.jsonPrimitive
+                        ?.contentOrNull
+                        ?.replace(Regex("[^A-Za-z0-9_\\-]"), "")
+                        ?.take(16)
+                        ?.ifEmpty { null } ?: Sha256Hex.of(title).take(8).uppercase()
+                val permalink =
+                    o["permalink"]?.jsonPrimitive?.contentOrNull?.takeIf {
+                      it.startsWith("https://farmaciasbolivia.com.bo/")
+                    } ?: "https://farmaciasbolivia.com.bo/"
+                PharmacyComparedOfferDto(
+                    merchantId = "farmaciasbolivia",
+                    merchantDisplayName = "Farmacias Bolivia",
+                    sku = "FB-WC-$skuRaw",
+                    ean13 = "7770003000000",
+                    sanitizedTitle = title,
+                    unitPriceMinor = priceMinor,
+                    deliveryFeeMinor = delivery,
+                    totalDeliveredMinor = Math.addExact(priceMinor, delivery),
+                    available = o["is_in_stock"]?.jsonPrimitive?.booleanOrNull ?: true,
+                    dataSourceBadgeEs = "Web Pública Farmacias Bolivia · Cache 30m",
+                    officialProductUrl = permalink,
+                    safetyCategory = ProductSafetyCategory.WELLNESS_OTC_SAFE,
+                )
+              }
+          if (offers.isNotEmpty()) {
+            if (liveCache.size >= MAX_CACHE_ENTRIES) liveCache.clear()
+            liveCache[cacheKey] = CachedExternalSearch(nowMs, offers, 0)
+          }
+          offers to false
+        }
+        .getOrElse { emptyList<PharmacyComparedOfferDto>() to false }
+  }
+
   fun compareAcrossPharmacies(
       city: BoliviaCityCode,
       rawQuery: String,
@@ -1397,17 +1576,25 @@ class ChavezAndFarmacorpCatalogAdapter(
                   .sortedBy { it.totalDeliveredMinor }
         }
 
-    val organic = (fcOffers + chOffers).sortedBy { it.totalDeliveredMinor }
+    val (fbOffers, fbCacheHit) = queryPoliteFarmaciasBoliviaWc(effectiveQ, city)
+    val organic = (fcOffers + chOffers + fbOffers).sortedBy { it.totalDeliveredMinor }
     return PersonalCareMultiPharmacyComparisonDto(
         query = effectiveQ,
         city = city,
-        cacheHit = fcCacheHit || chCacheHit,
+        cacheHit = fcCacheHit || chCacheHit || fbCacheHit,
         blockedRxCount = 0,
         farmacorpOffers = fcOffers,
         chavezOffers = chOffers,
         organicBestTotalOffers = organic,
         politenessNoticeEs =
-            "Consulta gentil bajo demanda (0 tokens IA, caché 30 min, máx. 6 req/min por farmacia) reflejando el catálogo público de Farmacorp y Farmacias Chávez.",
+            "Consulta gentil bajo demanda (0 tokens IA, caché 30 min, máx. 6 req/min por farmacia) reflejando el catálogo público de Farmacorp, Farmacias Chávez y Farmacias Bolivia. Precios referenciales sujetos a confirmación en tienda.",
+        farmaciasBoliviaOffers = fbOffers,
+        bankClubPerksEs =
+            listOf(
+                "Farmacorp · Farmaclub + Miércoles / Jueves con tarjetas BCP/BNB (verifica promos vigentes en caja)",
+                "Farmacias Chávez · Días de descuento Salud Club y alianzas Banco Ganadero / Mercantil",
+                "Farmacias Bolivia · Promociones de fin de mes en dermocosmética y bienestar (referencial)",
+            ),
     )
   }
 }
