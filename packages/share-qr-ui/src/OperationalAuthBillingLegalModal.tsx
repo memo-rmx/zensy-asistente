@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from "react";
-import qrcode from "qrcode-generator";
+import React, { useState } from "react";
+import { QrCodeSvg } from "./QrCodeSvg";
 import { createBrowserP256Signer, cryptoRandomHex, formatMoneyMinor } from "./types";
 
 export type BillingSkuCodeUi = "PLAN_PERSONAL_F110" | "PLAN_NEGOCIO_GREMIAL" | "PACK_5BS";
@@ -20,50 +20,14 @@ export interface BillingQrOrderUi {
   noAutoDebitNoticeEs: string;
 }
 
-const SimpleQrSvg: React.FC<{ payload: string; sizePx?: number }> = ({ payload, sizePx = 176 }) => {
-  const modules = useMemo(() => {
-    try {
-      const qr = qrcode(0, "M");
-      qr.addData(payload);
-      qr.make();
-      const count = qr.getModuleCount();
-      const rects: Array<{ x: number; y: number }> = [];
-      for (let r = 0; r < count; r++) {
-        for (let c = 0; c < count; c++) {
-          if (qr.isDark(r, c)) rects.push({ x: c, y: r });
-        }
-      }
-      return { count, rects };
-    } catch {
-      return { count: 21, rects: [] };
-    }
-  }, [payload]);
-
-  // ISO/IEC 18004 standard 4-module quiet zone for reliable Bolivian bank QR scanners (Codex P2-3)
-  const pad = 4;
-  const vb = modules.count + pad * 2;
-  return (
-    <svg
-      role="img"
-      aria-label="Código QR Simple Bolivia para pago único sin débito automático"
-      data-testid="bolivia-billing-qr-svg"
-      width={sizePx}
-      height={sizePx}
-      viewBox={`0 0 ${vb} ${vb}`}
-      style={{
-        display: "block",
-        backgroundColor: "#FFFFFF",
-        borderRadius: "10px",
-        border: "1px solid #CBD5E1"
-      }}
-    >
-      <rect x={0} y={0} width={vb} height={vb} fill="#FFFFFF" />
-      {modules.rects.map((cell, idx) => (
-        <rect key={idx} x={cell.x + pad} y={cell.y + pad} width={1} height={1} fill="#0F172A" />
-      ))}
-    </svg>
-  );
-};
+const SimpleQrSvg: React.FC<{ payload: string; sizePx?: number }> = ({ payload, sizePx = 176 }) => (
+  <QrCodeSvg
+    payload={payload}
+    sizePx={sizePx}
+    ariaLabel="Código QR Simple Bolivia para pago único sin débito automático"
+    testId="bolivia-billing-qr-svg"
+  />
+);
 
 export type SubscriptionPlanCodeUi = "FREE_BO" | "PERSONAL_F110" | "NEGOCIO_GREMIAL";
 

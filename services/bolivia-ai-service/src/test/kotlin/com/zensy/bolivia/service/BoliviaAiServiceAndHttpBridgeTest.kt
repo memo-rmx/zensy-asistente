@@ -2993,4 +2993,83 @@ class BoliviaAiServiceAndHttpBridgeTest {
       svc.sqlRepo.close()
     }
   }
+
+  @Test
+  fun `paying Farmacorp or Chavez cart QR honors buyerNit, city shipping, and auto-links 13 percent SIAT invoice`() {
+    val svc = BoliviaAiWorkspaceService()
+    try {
+      val uid = UserId("persona_closed_loop_bo")
+      val initialSnap = svc.snapshot(uid)
+      val initialSiatCount = initialSnap.siatInvoices.size
+      val initialPosted = initialSnap.budgetView.postedExpensesMinor
+
+      // Invalid NIT rejected cleanly
+      shouldThrow<IllegalArgumentException> {
+        svc.buildAndVerifyFarmacorpCartQr(
+            userId = uid,
+            city = BoliviaCityCode.SCZ,
+            quantitiesBySku = mapOf("FC-SUN-50" to 1),
+            buyerRazonSocial = "Elena Rojas",
+            buyerNitOverride = "ABC-INVALID",
+        )
+      }
+
+      // 1. Farmacorp cart with explicit buyerNit -> pay -> auto-issued & FULL_1_1-linked 13% SIAT
+      val (fcHandoff, fcVault) =
+          svc.buildAndVerifyFarmacorpCartQr(
+              userId = uid,
+              city = BoliviaCityCode.SCZ,
+              quantitiesBySku = mapOf("FC-SUN-50" to 1),
+              buyerRazonSocial = "Elena Rojas",
+              buyerNitOverride = "7654321",
+          )
+      fcHandoff.cart.buyerNit shouldBe "7654321"
+      val demoKeyId = initialSnap.defaultDemoDeviceKeyId
+      val fcCh = svc.createDynamicLinkingChallenge(uid, fcVault.id, demoKeyId)
+      val (_, fcSig) = svc.signWithDemoHardwareKey(uid, fcCh.canonicalJson)
+      val fcPaid = svc.authorizeAndPay(uid, fcVault.id, fcCh.challengeId, demoKeyId, fcSig)
+      fcPaid.state shouldBe VaultState.PAGADO
+
+      val afterFc = svc.snapshot(uid)
+      afterFc.siatInvoices.size shouldBe (initialSiatCount + 1)
+      afterFc.budgetView.postedExpensesMinor shouldBe
+          (initialPosted + fcHandoff.cart.totalWithDeliveryMinor)
+      val fcInv = afterFc.siatInvoices.first()
+      fcInv.nitEmisor shouldBe "1028395027"
+      fcInv.totalMinor shouldBe fcHandoff.cart.totalWithDeliveryMinor
+      fcInv.credit13Minor shouldBe
+          java.math
+              .BigDecimal(fcHandoff.cart.totalWithDeliveryMinor)
+              .multiply(java.math.BigDecimal(13))
+              .divide(java.math.BigDecimal(100), 0, java.math.RoundingMode.HALF_EVEN)
+              .toLong()
+      afterFc.siatLinks.any { it.invoiceId == fcInv.id && it.linkKind == "FULL_1_1" } shouldBe true
+
+      // 2. Chavez cart in Tarija (non-eje troncal => Bs 16.00 shipping) with explicit buyerNit ->
+      // pay -> auto-linked Chavez SIAT invoice
+      val (chHandoff, chVault) =
+          svc.buildAndVerifyChavezPaymentLinkQr(
+              userId = uid,
+              city = BoliviaCityCode.TJA,
+              quantitiesBySku = mapOf("CH-SUN-50" to 1),
+              buyerRazonSocial = "Elena Rojas",
+              buyerNitOverride = "8899001",
+          )
+      chHandoff.cart.deliveryFeeMinor shouldBe 1_600L
+      chHandoff.cart.buyerNit shouldBe "8899001"
+      val chCh = svc.createDynamicLinkingChallenge(uid, chVault.id, demoKeyId)
+      val (_, chSig) = svc.signWithDemoHardwareKey(uid, chCh.canonicalJson)
+      val chPaid = svc.authorizeAndPay(uid, chVault.id, chCh.challengeId, demoKeyId, chSig)
+      chPaid.state shouldBe VaultState.PAGADO
+
+      val afterCh = svc.snapshot(uid)
+      afterCh.siatInvoices.size shouldBe (initialSiatCount + 2)
+      val chInv = afterCh.siatInvoices.first()
+      chInv.nitEmisor shouldBe "1025678029"
+      chInv.totalMinor shouldBe chHandoff.cart.totalWithDeliveryMinor
+      afterCh.siatLinks.any { it.invoiceId == chInv.id && it.linkKind == "FULL_1_1" } shouldBe true
+    } finally {
+      svc.sqlRepo.close()
+    }
+  }
 }

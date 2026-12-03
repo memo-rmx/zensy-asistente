@@ -2,11 +2,99 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import qrcode from "qrcode-generator";
 
-test.describe("Zensy Asistente Bolivia — 100% PRD E2E, Degraded QR Decode & WCAG 2.2 AA (1440px/390px/320px/200%)", () => {
-  test("passes WCAG 2.2 AA Axe across all 8 tabs (1440px, 390px, 320px, 200% zoom), decodes degraded JPEG QR offline (<200ms), and verifies Chávez Instaleap, Diaspora & Voice Draft", async ({
+test.describe("Zensy Asistente Bolivia — Dual Experience (/ Consumer UX Final + /lab QA Console) & WCAG 2.2 AA", () => {
+  test("UX/UI Final (/) executes complete 4-step Bloqueador solar -> NIT -> Verified QR SVG -> P-256 Pay -> Receipt + Factura 110 with 0 Axe WCAG 2.2 AA violations across Desktop, Z Fold 7, Dark Mobile & 320px/200% Sunlight", async ({
     page
   }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto("/");
+    await expect(page.getByTestId("zensy-consumer-app-root")).toBeVisible();
+    await expect(page.getByTestId("consumer-kpi-available")).toBeVisible();
+    await expect(page.getByTestId("consumer-open-lab-link")).toHaveAttribute("href", "/lab");
+    expect(
+      (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
+        .violations
+    ).toEqual([]);
+
+    // Step 1: Navigate to Comprar -> Search "Bloqueador solar" -> Add Farmacorp sunscreen -> Step 2
+    await page.getByTestId("consumer-nav-shop").click();
+    await expect(page.getByTestId("consumer-shop-step-1")).toBeVisible();
+    await page.getByTestId("consumer-shop-search-input").fill("Bloqueador solar");
+    await page.getByTestId("consumer-shop-search-btn").click();
+    await expect(page.getByTestId("consumer-add-sku-FC-SUN-50")).toBeVisible();
+    await page.getByTestId("consumer-add-sku-FC-SUN-50").click();
+    await expect(page.getByTestId("consumer-cart-summary-bar")).toBeVisible();
+    await page.getByTestId("consumer-shop-next-step2").click();
+
+    // Step 2: Fill NIT & Razon Social -> Generate Verified QR
+    await expect(page.getByTestId("consumer-shop-step-2")).toBeVisible();
+    await page.getByTestId("consumer-cart-nit-input").fill("7654321");
+    await page.getByTestId("consumer-cart-razon-input").fill("Elena Rojas");
+    await page.getByTestId("consumer-generate-cart-qr-btn").click();
+
+    // Step 3: Verified Simple QR SVG + Escudo Bancario -> Authorize & Pay with P-256
+    await expect(page.getByTestId("consumer-shop-step-3")).toBeVisible();
+    await expect(page.getByTestId("consumer-verified-qr-svg")).toBeVisible();
+    expect(
+      (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
+        .violations
+    ).toEqual([]);
+    const stepUpBox = page.getByTestId("consumer-stepup-confirm-checkbox");
+    if (await stepUpBox.isVisible()) {
+      await stepUpBox.check();
+    }
+    await page.getByTestId("consumer-pay-cart-qr-btn").click();
+
+    // Step 4: Paid Receipt + Auto-issued 13% SIAT Invoice + F-110 download
+    await expect(page.getByTestId("consumer-shop-step-4")).toBeVisible();
+    await expect(page.getByTestId("consumer-step4-invoice-card")).toContainText("13%");
+    await expect(page.getByTestId("consumer-step4-download-zip-btn")).toBeVisible();
+    expect(
+      (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
+        .violations
+    ).toEqual([]);
+
+    // Verify Facturas y Pagos and Mis QRs on Z Fold 7 Unfolded (884x1008)
+    await page.setViewportSize({ width: 884, height: 1008 });
+    await page.getByTestId("consumer-nav-bills").click();
+    await expect(page.getByTestId("consumer-bills-download-zip")).toBeVisible();
+    expect(
+      (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
+        .violations
+    ).toEqual([]);
+
+    // Mobile Dark Mode (390x844) on Mis QRs
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByTestId("consumer-theme-cycle-btn").click(); // -> Dark
+    await page.getByTestId("consumer-nav-qrs").click();
+    await expect(page.getByTestId("consumer-qr-upload-btn")).toBeVisible();
+    expect(
+      (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
+        .violations
+    ).toEqual([]);
+
+    // Ultra-compact 320px + 200% zoom + Sunlight Contrast (>= 7:1) on Inicio
+    await page.setViewportSize({ width: 320, height: 760 });
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "200%";
+    });
+    await page.getByTestId("consumer-theme-cycle-btn").click(); // -> Sunlight
+    await page.getByTestId("consumer-nav-home").click();
+    const overflow320 = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflow320).toBeLessThanOrEqual(2);
+    expect(
+      (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
+        .violations
+    ).toEqual([]);
+  });
+
+  test("Consola Lab (/lab) passes WCAG 2.2 AA Axe across all 8 tabs (1440px, 390px, 320px, 200% zoom), decodes degraded JPEG QR offline (<200ms), and verifies Chávez Instaleap, Diaspora & Voice Draft", async ({
+    page
+  }) => {
+    await page.goto("/lab");
+    await expect(page.getByTestId("bolivia-back-to-final-ux-link")).toHaveAttribute("href", "/");
     await expect(page.getByTestId("bolivia-product-title")).toHaveText("Zensy Asistente Bolivia");
 
     // 0. Samsung Galaxy Z Fold 7 Unfolded (884x1008) Dual-Pane + Cover (412x915) WCAG 2.2 AA

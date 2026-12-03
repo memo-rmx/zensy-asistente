@@ -2282,6 +2282,26 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
         </div>
 
         <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
+          <a
+            href="/"
+            data-testid="bolivia-back-to-final-ux-link"
+            style={{
+              minHeight: "44px",
+              padding: "8px 12px",
+              borderRadius: "10px",
+              border: `1px solid ${colors.border}`,
+              backgroundColor: colors.solidMoneyBg,
+              color: colors.text,
+              fontWeight: 800,
+              fontSize: "13px",
+              textDecoration: "none",
+              display: "inline-flex",
+              alignItems: "center"
+            }}
+          >
+            ← Ver UX/UI Final
+          </a>
+
           <button
             type="button"
             data-testid="bolivia-open-auth-btn"

@@ -247,6 +247,9 @@ public final class ZFold7MainActivity extends Activity {
       return new WebResourceResponse(
           "text/plain", "UTF-8", 403, "Forbidden", Collections.emptyMap(), null);
     }
+    if (!rel.contains(".")) {
+      rel = "index.html";
+    }
     String assetPath = "public/" + rel;
     try {
       InputStream in = getAssets().open(assetPath);

@@ -162,6 +162,7 @@ data class FarmacorpCartHttpReq(
     val city: BoliviaCityCode = BoliviaCityCode.SCZ,
     val quantitiesBySku: Map<String, Int>,
     val buyerRazonSocial: String,
+    val buyerNit: String = "",
 )
 
 @Serializable
@@ -665,7 +666,7 @@ class BoliviaAiHttpBridgeServer(
         val req = json.decodeFromString<FarmacorpCartHttpReq>(body)
         val (handoff, vaultItem) =
             service.buildAndVerifyFarmacorpCartQr(
-                uid, req.city, req.quantitiesBySku, req.buyerRazonSocial)
+                uid, req.city, req.quantitiesBySku, req.buyerRazonSocial, req.buyerNit)
         json.encodeToString(FarmacorpCartHttpResp(handoff, vaultItem))
       }
     }
@@ -774,7 +775,7 @@ class BoliviaAiHttpBridgeServer(
         val req = json.decodeFromString<FarmacorpCartHttpReq>(body)
         val (handoff, vaultItem) =
             service.buildAndVerifyChavezPaymentLinkQr(
-                uid, req.city, req.quantitiesBySku, req.buyerRazonSocial)
+                uid, req.city, req.quantitiesBySku, req.buyerRazonSocial, req.buyerNit)
         json.encodeToString(FarmacorpCartHttpResp(handoff, vaultItem))
       }
     }

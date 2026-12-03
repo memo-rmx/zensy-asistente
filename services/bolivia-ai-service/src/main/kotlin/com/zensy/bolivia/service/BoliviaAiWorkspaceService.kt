@@ -1008,6 +1008,54 @@ class BoliviaAiWorkspaceService(
               .getValue(userId.value)
               .add(
                   "${cobroToPay.codEIF.uppercase()}:${cobroToPay.cuentaDestino}:${cobroToPay.ciDestinatario}")
+          val cartMeta = cartMetaByVaultId[vaultItemId]
+          if (cartMeta != null && cobroToPay.importeMinor > 0L) {
+            runCatching {
+              val emitterNit =
+                  when (cartMeta.merchantId.lowercase()) {
+                    "chavez" -> "1025678029"
+                    else -> "1028395027"
+                  }
+              val cufHex =
+                  Sha256Hex.of("SIAT_PARTNER:$txCode:${cobroToPay.idQR}:${cartMeta.buyerNit}")
+                      .uppercase()
+                      .take(56)
+              val invoiceNum =
+                  (Math.floorMod(Sha256Hex.of(cufHex).take(8).toLong(16), 899_999L) + 100_000L)
+              val amountDecimal =
+                  "${cobroToPay.importeMinor / 100}.${(cobroToPay.importeMinor % 100).toString().padStart(2, '0')}"
+              val partnerXml =
+                  """
+                  <facturaElectronicaCompraVenta>
+                    <cabecera>
+                      <nitEmisor>$emitterNit</nitEmisor>
+                      <numeroFactura>$invoiceNum</numeroFactura>
+                      <cuf>$cufHex</cuf>
+                      <fechaEmision>${REFERENCE_DATE_ISO}T15:30:00</fechaEmision>
+                      <numeroDocumento>${cartMeta.buyerNit}</numeroDocumento>
+                      <montoTotal>$amountDecimal</montoTotal>
+                      <montoTotalSujetoIva>$amountDecimal</montoTotalSujetoIva>
+                      <codigoEstado>690</codigoEstado>
+                    </cabecera>
+                  </facturaElectronicaCompraVenta>
+                  """
+                      .trimIndent()
+              val autoInv =
+                  importSiatXml(
+                      userId = userId,
+                      xmlPayload = partnerXml,
+                      userDeclaredCiNit = cartMeta.buyerNit,
+                      isHomeUtilityRnd = false,
+                  )
+              linkSiatFlexible(
+                  userId = userId,
+                  invoiceId = autoInv.id,
+                  plannerTxId = ledgerTxId,
+                  allocatedMinor = cobroToPay.importeMinor,
+                  linkKind = "FULL_1_1",
+              )
+            }
+          }
         }
       }
       return updated
@@ -1396,9 +1444,18 @@ class BoliviaAiWorkspaceService(
       city: BoliviaCityCode,
       quantitiesBySku: Map<String, Int>,
       buyerRazonSocial: String,
+      buyerNitOverride: String = "",
   ): Pair<VerifiedAssistedCartQrHandoff, VaultQrItem> {
     ensurePersona(userId)
-    val userNit = userCiByUser.getOrDefault(userId.value, DEFAULT_USER_CI_NIT)
+    val cleanNitOverride = buyerNitOverride.trim()
+    val userNit =
+        if (cleanNitOverride.isNotEmpty()) {
+          require(cleanNitOverride.matches(Regex("^\\d{4,16}$"))) { "INVALID_BUYER_NIT" }
+          userCiByUser[userId.value] = cleanNitOverride
+          cleanNitOverride
+        } else {
+          userCiByUser.getOrDefault(userId.value, DEFAULT_USER_CI_NIT)
+        }
     val dynamicFarmacorpItems =
         (catalogPort as? ChavezAndFarmacorpCatalogAdapter)
             ?.allEligibleCatalogItemsForMerchant("farmacorp")
@@ -1918,6 +1975,7 @@ class BoliviaAiWorkspaceService(
       city: BoliviaCityCode,
       quantitiesBySku: Map<String, Int>,
       buyerRazonSocial: String,
+      buyerNitOverride: String = "",
   ): Pair<VerifiedAssistedCartQrHandoff, VaultQrItem> {
     ensurePersona(userId)
     require(quantitiesBySku.isNotEmpty() && quantitiesBySku.values.all { it in 1..10 }) {
@@ -1941,9 +1999,23 @@ class BoliviaAiWorkspaceService(
         }
     val subtotal = lines.sumOf { it.lineSubtotalMinor }
     require(subtotal >= 3_000L) { "CHAVEZ_MINIMUM_ORDER_30_BS" }
-    val shipping = 1_200L
+    val shipping =
+        when (city) {
+          BoliviaCityCode.SCZ,
+          BoliviaCityCode.LPZ,
+          BoliviaCityCode.CBBA -> 1_200L
+          else -> 1_600L
+        }
     val total = Math.addExact(subtotal, shipping)
-    val userNit = userCiByUser.getOrDefault(userId.value, DEFAULT_USER_CI_NIT)
+    val cleanNitOverride = buyerNitOverride.trim()
+    val userNit =
+        if (cleanNitOverride.isNotEmpty()) {
+          require(cleanNitOverride.matches(Regex("^\\d{4,16}$"))) { "INVALID_BUYER_NIT" }
+          userCiByUser[userId.value] = cleanNitOverride
+          cleanNitOverride
+        } else {
+          userCiByUser.getOrDefault(userId.value, DEFAULT_USER_CI_NIT)
+        }
     val cart =
         com.zensy.bolivia.comparator.EditableAssistedCart(
             cartId = "cart_chv_${UUID.randomUUID().toString().take(8)}",
