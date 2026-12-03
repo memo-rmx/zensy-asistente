@@ -778,6 +778,42 @@ class BoliviaAiHttpBridgeServer(
         json.encodeToString(FarmacorpCartHttpResp(handoff, vaultItem))
       }
     }
+    srv.createContext("/api/bolivia/v1/catalog/personal-care-compare") { ex ->
+      if (!isAllowedHost(ex)) {
+        respondJson(ex, 403, """{"error":"FORBIDDEN_HOST"}""")
+        return@createContext
+      }
+      if (ex.requestMethod != "GET") {
+        respondJson(ex, 405, """{"error":"METHOD_NOT_ALLOWED"}""")
+        return@createContext
+      }
+      if (!allowPublicRateLimit(ex, "catalog_cmp", maxCalls = 20, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
+      try {
+        val params =
+            ex.requestURI.rawQuery
+                .orEmpty()
+                .split('&')
+                .mapNotNull { kv ->
+                  val idx = kv.indexOf('=')
+                  if (idx <= 0) null
+                  else
+                      java.net.URLDecoder.decode(kv.substring(0, idx), StandardCharsets.UTF_8) to
+                          java.net.URLDecoder.decode(kv.substring(idx + 1), StandardCharsets.UTF_8)
+                }
+                .toMap()
+        val rawCity = params["city"]?.trim()?.uppercase().orEmpty()
+        val city =
+            runCatching { BoliviaCityCode.valueOf(rawCity) }.getOrDefault(BoliviaCityCode.SCZ)
+        val q = params["q"].orEmpty()
+        respondJson(
+            ex, 200, json.encodeToString(service.comparePersonalCareAcrossPharmacies(city, q)))
+      } catch (e: Exception) {
+        respondJson(ex, 400, """{"error":${json.encodeToString(sanitizeErrorCode(e))}}""")
+      }
+    }
     srv.createContext("/api/bolivia/v1/cart-expiry-action") { ex ->
       handlePost(ex) { uid, body ->
         val req = json.decodeFromString<CartExpiryActionHttpReq>(body)

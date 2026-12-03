@@ -99,6 +99,45 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
   const [cartVitQty, setCartVitQty] = useState<number>(1);
   const [cartCity, setCartCity] = useState<"SCZ" | "LPZ" | "CBBA">("SCZ");
   const [cartBuyerNit, setCartBuyerNit] = useState<string>("4829104");
+  const [pharmacyQuery, setPharmacyQuery] = useState<string>("Bloqueador solar");
+  const [pharmacySearching, setPharmacySearching] = useState<boolean>(false);
+  const [pharmacyCompare, setPharmacyCompare] = useState<{
+    query: string;
+    city: string;
+    cacheHit: boolean;
+    blockedRxCount: number;
+    politenessNoticeEs: string;
+    farmacorpOffers: Array<{
+      merchantId: "farmacorp" | "chavez";
+      merchantDisplayName: string;
+      sku: string;
+      sanitizedTitle: string;
+      unitPriceMinor: number;
+      deliveryFeeMinor: number;
+      totalDeliveredMinor: number;
+      available: boolean;
+      dataSourceBadgeEs: string;
+      officialProductUrl: string;
+    }>;
+    chavezOffers: Array<{
+      merchantId: "farmacorp" | "chavez";
+      merchantDisplayName: string;
+      sku: string;
+      sanitizedTitle: string;
+      unitPriceMinor: number;
+      deliveryFeeMinor: number;
+      totalDeliveredMinor: number;
+      available: boolean;
+      dataSourceBadgeEs: string;
+      officialProductUrl: string;
+    }>;
+  } | null>(null);
+  const [selectedCartPrimary, setSelectedCartPrimary] = useState<{
+    merchantId: "farmacorp" | "chavez";
+    sku: string;
+    title: string;
+    unitPriceMinor: number;
+  } | null>(null);
   const [diasporaResult, setDiasporaResult] = useState<string>("");
   const [topupOperator, setTopupOperator] = useState<"ENTEL" | "TIGO" | "VIVA">("ENTEL");
   const [topupPhone, setTopupPhone] = useState<string>("70012345");
@@ -1600,6 +1639,142 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
     );
   }
 
+  async function handlePharmacyCompareSearch(overrideQuery?: string) {
+    const q = (overrideQuery ?? pharmacyQuery).trim() || "Bloqueador solar";
+    if (overrideQuery !== undefined) setPharmacyQuery(q);
+    if (apiBaseUrl !== undefined) {
+      setPharmacySearching(true);
+      try {
+        const res = await fetch(
+          `${apiBaseUrl}/api/bolivia/v1/catalog/personal-care-compare?city=${encodeURIComponent(cartCity)}&q=${encodeURIComponent(q)}`,
+          { credentials: "same-origin" }
+        );
+        if (res.ok) {
+          const data = await res.json();
+          setPharmacyCompare(data);
+          setStatusBanner(
+            `Comparativa "${q}" lista (${data.farmacorpOffers?.length ?? 0} Farmacorp · ${data.chavezOffers?.length ?? 0} Chávez · ${data.cacheHit ? "Caché 30m: 0 llamadas externas" : "Consulta gentil 0 tokens IA"}).`
+          );
+          return;
+        }
+      } catch {
+        // Fallback to local curated catalog below
+      } finally {
+        setPharmacySearching(false);
+      }
+    }
+    const low = q.toLowerCase();
+    if (/receta|antibiot|amoxicil|clonazepam|insulina|controlad/i.test(low)) {
+      setPharmacyCompare({
+        query: q,
+        city: cartCity,
+        cacheHit: false,
+        blockedRxCount: 1,
+        politenessNoticeEs:
+          "Bloqueado por SB-16 (Privacidad Clínica): solo comparamos cuidado personal y bienestar OTC.",
+        farmacorpOffers: [],
+        chavezOffers: []
+      });
+      return;
+    }
+    const localItems = [
+      {
+        merchantId: "farmacorp" as const,
+        merchantDisplayName: "Farmacorp S.A.",
+        sku: "FC-SUN-50",
+        sanitizedTitle: "Protector Solar Facial FPS 50+ Toque Seco 50ml",
+        unitPriceMinor: 8_650,
+        deliveryFeeMinor: 1_000,
+        totalDeliveredMinor: 9_650,
+        available: true,
+        dataSourceBadgeEs: "Catálogo Referencial Lab",
+        officialProductUrl: `https://farmacorp.com/search?q=${encodeURIComponent(q)}`,
+        tags: "bloqueador protector pantalla solar fps sun"
+      },
+      {
+        merchantId: "farmacorp" as const,
+        merchantDisplayName: "Farmacorp S.A.",
+        sku: "FC-SUN-80",
+        sanitizedTitle: "Bloqueador Solar Solaris FPS 80+ Spray 100ml",
+        unitPriceMinor: 14_450,
+        deliveryFeeMinor: 1_000,
+        totalDeliveredMinor: 15_450,
+        available: true,
+        dataSourceBadgeEs: "Catálogo Referencial Lab",
+        officialProductUrl: "https://farmacorp.com/products/7770108105046",
+        tags: "bloqueador protector pantalla solar fps solaris spray"
+      },
+      {
+        merchantId: "farmacorp" as const,
+        merchantDisplayName: "Farmacorp S.A.",
+        sku: "FC-VITC-30",
+        sanitizedTitle: "Suplemento Vitamina C + Zinc Efervescente 30 comp",
+        unitPriceMinor: 3_200,
+        deliveryFeeMinor: 1_000,
+        totalDeliveredMinor: 4_200,
+        available: true,
+        dataSourceBadgeEs: "Catálogo Referencial Lab",
+        officialProductUrl: `https://farmacorp.com/search?q=${encodeURIComponent(q)}`,
+        tags: "vitamina zinc inmune suplemento"
+      },
+      {
+        merchantId: "chavez" as const,
+        merchantDisplayName: "Farmacias Chávez S.A.",
+        sku: "CH-SUN-50",
+        sanitizedTitle: "Bloqueador Solar Facial FPS 50+ Toque Seco 50ml",
+        unitPriceMinor: 7_950,
+        deliveryFeeMinor: 1_200,
+        totalDeliveredMinor: 9_150,
+        available: true,
+        dataSourceBadgeEs: "Catálogo Referencial Lab · 0 Scraping",
+        officialProductUrl: "https://www.farmaciaschavez.com.bo",
+        tags: "bloqueador protector pantalla solar fps sun"
+      },
+      {
+        merchantId: "chavez" as const,
+        merchantDisplayName: "Farmacias Chávez S.A.",
+        sku: "CH-SUN-80",
+        sanitizedTitle: "Bloqueador Solar Corporal Spray FPS 80+ 120ml",
+        unitPriceMinor: 13_800,
+        deliveryFeeMinor: 1_200,
+        totalDeliveredMinor: 15_000,
+        available: true,
+        dataSourceBadgeEs: "Catálogo Referencial Lab · 0 Scraping",
+        officialProductUrl: "https://www.farmaciaschavez.com.bo",
+        tags: "bloqueador protector pantalla solar fps spray"
+      },
+      {
+        merchantId: "chavez" as const,
+        merchantDisplayName: "Farmacias Chávez S.A.",
+        sku: "CH-VITC-30",
+        sanitizedTitle: "Suplemento Vitamina C + Zinc Efervescente 30 comp",
+        unitPriceMinor: 3_100,
+        deliveryFeeMinor: 1_200,
+        totalDeliveredMinor: 4_300,
+        available: true,
+        dataSourceBadgeEs: "Catálogo Referencial Lab · 0 Scraping",
+        officialProductUrl: "https://www.farmaciaschavez.com.bo",
+        tags: "vitamina zinc inmune suplemento"
+      }
+    ];
+    const terms = low.split(/\s+/).filter((t) => t.length >= 3);
+    const matched = localItems.filter(
+      (i) =>
+        terms.length === 0 ||
+        terms.some((t) => i.tags.includes(t) || i.sanitizedTitle.toLowerCase().includes(t))
+    );
+    setPharmacyCompare({
+      query: q,
+      city: cartCity,
+      cacheHit: false,
+      blockedRxCount: 0,
+      politenessNoticeEs:
+        "Consulta local instantánea 0 tokens IA (en Cloud Run usa Shopify público oficial de Farmacorp con caché 30m y catálogo referencial 0-scraping para Chávez).",
+      farmacorpOffers: matched.filter((m) => m.merchantId === "farmacorp"),
+      chavezOffers: matched.filter((m) => m.merchantId === "chavez")
+    });
+  }
+
   function handleGenerateFarmacorpPartnerQr(includeBlockedRx = false) {
     if (includeBlockedRx) {
       setStatusBanner(
@@ -1614,7 +1789,15 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
     }
     const safeSun = Math.min(10, Math.max(0, Math.trunc(cartSunQty)));
     const safeVit = Math.min(10, Math.max(0, Math.trunc(cartVitQty)));
-    const unitFirst = cartMerchant === "chavez" ? 7_400 : 8_650;
+    const activeDyn =
+      selectedCartPrimary && selectedCartPrimary.merchantId === cartMerchant
+        ? selectedCartPrimary
+        : null;
+    const unitFirst = activeDyn
+      ? activeDyn.unitPriceMinor
+      : cartMerchant === "chavez"
+        ? 7_950
+        : 8_650;
     const unitSecond = cartMerchant === "chavez" ? 2_800 : 3_200;
     const subtotalMinor = safeSun * unitFirst + safeVit * unitSecond;
     if (subtotalMinor < 3_000) {
@@ -1628,9 +1811,11 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
       const endpoint = isChavez
         ? "/api/bolivia/v1/chavez-cart-qr"
         : "/api/bolivia/v1/farmacorp-cart-qr";
-      const skus = isChavez
-        ? { "CH-DERM-01": safeSun, "CH-HYDR-02": safeVit }
-        : { "FC-SUN-50": safeSun, "FC-VITC-30": safeVit };
+      const primarySku = activeDyn ? activeDyn.sku : isChavez ? "CH-SUN-50" : "FC-SUN-50";
+      const secondarySku = isChavez ? "CH-HYDR-02" : "FC-VITC-30";
+      const skus: Record<string, number> = {};
+      if (safeSun > 0) skus[primarySku] = safeSun;
+      if (safeVit > 0) skus[secondarySku] = safeVit;
       void apiCallJson<{
         handoff?: { partnerOrderId?: string; confirmedTotalMinor?: number };
         vaultItem?: VaultQrItem;
@@ -4125,6 +4310,176 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
       {activeTab === "comparator" && (
         <main style={{ display: "grid", gap: "16px" }}>
           <section
+            aria-label="Buscador gentil comparativo Farmacorp vs Farmacias Chávez"
+            data-testid="bolivia-pharmacy-compare-card"
+            style={{
+              backgroundColor: colors.panel,
+              border: `1px solid ${colors.border}`,
+              borderRadius: "16px",
+              padding: "16px"
+            }}
+          >
+            <h2 style={{ marginTop: 0, fontSize: "18px" }}>
+              Buscador Gentil: Farmacorp vs. Farmacias Chávez (Cuidado Personal · 0 Tokens IA · Cache 30m)
+            </h2>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginBottom: "10px" }}>
+              <input
+                type="text"
+                aria-label="Buscar producto de cuidado personal en Farmacorp y Farmacias Chávez"
+                data-testid="bolivia-pharmacy-search-input"
+                value={pharmacyQuery}
+                onChange={(e) => setPharmacyQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void handlePharmacyCompareSearch();
+                }}
+                placeholder="Ej: Bloqueador solar, Vitamina C, Gel limpiador..."
+                style={{
+                  flex: "1 1 220px",
+                  padding: "9px 12px",
+                  borderRadius: "10px",
+                  border: `1px solid ${colors.border}`,
+                  backgroundColor: colors.solidMoneyBg,
+                  color: colors.text
+                }}
+              />
+              <button
+                type="button"
+                data-testid="bolivia-pharmacy-search-btn"
+                disabled={pharmacySearching}
+                onClick={() => void handlePharmacyCompareSearch()}
+                style={{
+                  padding: "9px 14px",
+                  borderRadius: "10px",
+                  border: "none",
+                  backgroundColor: colors.accent,
+                  color: colors.accentText,
+                  fontWeight: 800,
+                  cursor: "pointer"
+                }}
+              >
+                {pharmacySearching ? "Buscando..." : "Comparar Farmacorp y Chávez"}
+              </button>
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", marginBottom: "10px" }}>
+              {["Bloqueador solar", "Vitamina C", "Gel limpiador", "Sales hidratación"].map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  onClick={() => void handlePharmacyCompareSearch(chip)}
+                  style={{
+                    padding: "5px 10px",
+                    borderRadius: "999px",
+                    border: `1px solid ${colors.border}`,
+                    backgroundColor: colors.solidMoneyBg,
+                    color: colors.text,
+                    fontSize: "12px",
+                    fontWeight: 700,
+                    cursor: "pointer"
+                  }}
+                >
+                  {chip}
+                </button>
+              ))}
+            </div>
+            {pharmacyCompare && (
+              <div style={{ display: "grid", gap: "10px" }}>
+                <div style={{ fontSize: "12px", color: colors.muted }}>
+                  {pharmacyCompare.politenessNoticeEs}
+                  {pharmacyCompare.cacheHit ? " (Respuesta servida desde caché local: 0 peticiones externas)." : ""}
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "10px" }}>
+                  {[
+                    { title: "Farmacorp S.A.", list: pharmacyCompare.farmacorpOffers, tid: "bolivia-offers-farmacorp" },
+                    { title: "Farmacias Chávez S.A.", list: pharmacyCompare.chavezOffers, tid: "bolivia-offers-chavez" }
+                  ].map((col) => (
+                    <div
+                      key={col.tid}
+                      data-testid={col.tid}
+                      style={{
+                        backgroundColor: colors.solidMoneyBg,
+                        border: `1px solid ${colors.border}`,
+                        borderRadius: "12px",
+                        padding: "12px",
+                        display: "grid",
+                        gap: "8px"
+                      }}
+                    >
+                      <strong>{col.title} ({col.list.length})</strong>
+                      {col.list.length === 0 ? (
+                        <div style={{ fontSize: "12px", color: colors.muted }}>
+                          Sin coincidencias elegibles (0 medicamentos con receta RX).
+                        </div>
+                      ) : (
+                        col.list.slice(0, 4).map((o) => (
+                          <div
+                            key={`${o.merchantId}-${o.sku}`}
+                            style={{
+                              backgroundColor: colors.panel,
+                              border: `1px solid ${colors.border}`,
+                              borderRadius: "10px",
+                              padding: "8px",
+                              fontSize: "12px",
+                              display: "grid",
+                              gap: "4px"
+                            }}
+                          >
+                            <strong>{o.sanitizedTitle}</strong>
+                            <div>
+                              Precio: <strong>{formatMoneyMinor(o.unitPriceMinor)}</strong> · Envío {cartCity}:{" "}
+                              {formatMoneyMinor(o.deliveryFeeMinor)} · Total:{" "}
+                              <strong>{formatMoneyMinor(o.totalDeliveredMinor)}</strong>
+                            </div>
+                            <div style={{ color: colors.muted }}>{o.dataSourceBadgeEs}</div>
+                            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginTop: "4px" }}>
+                              <button
+                                type="button"
+                                data-testid={`bolivia-pick-offer-${o.merchantId}`}
+                                onClick={() => {
+                                  setCartMerchant(o.merchantId);
+                                  setSelectedCartPrimary({
+                                    merchantId: o.merchantId,
+                                    sku: o.sku,
+                                    title: o.sanitizedTitle,
+                                    unitPriceMinor: o.unitPriceMinor
+                                  });
+                                  setCartSunQty(1);
+                                  setActiveTab("cart");
+                                  setStatusBanner(
+                                    `Seleccionado ${o.sanitizedTitle} (${formatMoneyMinor(o.unitPriceMinor)}) en ${o.merchantDisplayName} listo para generar Simple QR.`
+                                  );
+                                }}
+                                style={{
+                                  padding: "5px 10px",
+                                  borderRadius: "8px",
+                                  border: "none",
+                                  backgroundColor: colors.accent,
+                                  color: colors.accentText,
+                                  fontWeight: 700,
+                                  cursor: "pointer"
+                                }}
+                              >
+                                Usar en Carrito QR
+                              </button>
+                              <a
+                                href={o.officialProductUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                style={{ color: colors.text, fontWeight: 700, alignSelf: "center" }}
+                              >
+                                Ver en tienda ↗
+                              </a>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </section>
+
+          <section
             aria-label="Comparador transparente de internet hogar y desenmascarador de cuotas TEA"
             style={{
               backgroundColor: colors.panel,
@@ -4265,6 +4620,27 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
           <h2 style={{ marginTop: 0, fontSize: "18px" }}>
             Carrito Editable Asistido Partner (Farmacorp Shopify &amp; Farmacias Chávez Instaleap · 0 Recetas RX SB-16)
           </h2>
+          <div style={{ marginBottom: "10px" }}>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab("comparator");
+                void handlePharmacyCompareSearch();
+              }}
+              style={{
+                padding: "7px 12px",
+                borderRadius: "10px",
+                border: `1px solid ${colors.border}`,
+                backgroundColor: colors.solidMoneyBg,
+                color: colors.text,
+                fontSize: "13px",
+                fontWeight: 700,
+                cursor: "pointer"
+              }}
+            >
+              Buscar y comparar «{pharmacyQuery}» en Farmacorp vs. Chávez (0 tokens IA) →
+            </button>
+          </div>
           <p style={{ fontSize: "13px", color: colors.muted }}>
             Prepara tu pedido editable (mínimo Bs 30,00 · cobertura urbana), verifica el Simple QR
             contra el registro 4-ojos de{" "}
@@ -4315,9 +4691,11 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
             >
               <div>
                 <strong>
-                  {cartMerchant === "chavez"
-                    ? "Gel Limpiador Dermocosmético (CH-DERM-01) — Bs 74,00 c/u"
-                    : "Protector Solar Facial FPS 50+ (FC-SUN-50) — Bs 86,50 c/u"}
+                  {selectedCartPrimary && selectedCartPrimary.merchantId === cartMerchant
+                    ? `${selectedCartPrimary.title} (${selectedCartPrimary.sku}) — ${formatMoneyMinor(selectedCartPrimary.unitPriceMinor)} c/u`
+                    : cartMerchant === "chavez"
+                      ? "Bloqueador Solar Facial FPS 50+ Toque Seco (CH-SUN-50) — Bs 79,50 c/u"
+                      : "Protector Solar Facial FPS 50+ (FC-SUN-50) — Bs 86,50 c/u"}
                 </strong>
               </div>
               <input
@@ -4422,7 +4800,12 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
             <strong data-testid="bolivia-cart-total">
               Total confirmado c/envío:{" "}
               {formatMoneyMinor(
-                cartSunQty * (cartMerchant === "chavez" ? 7_400 : 8_650) +
+                cartSunQty *
+                  (selectedCartPrimary && selectedCartPrimary.merchantId === cartMerchant
+                    ? selectedCartPrimary.unitPriceMinor
+                    : cartMerchant === "chavez"
+                      ? 7_950
+                      : 8_650) +
                   cartVitQty * (cartMerchant === "chavez" ? 2_800 : 3_200) +
                   (cartMerchant === "chavez" ? 1_200 : 1_000)
               )}

@@ -25,19 +25,33 @@ import com.zensy.bolivia.ports.UserId
 import java.io.ByteArrayOutputStream
 import java.math.BigDecimal
 import java.math.RoundingMode
+import java.net.URI
+import java.net.URLEncoder
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
 import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
+import java.text.Normalizer
+import java.time.Duration
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 // ============================================================================
 // PRD §5.2 & KB-12: 24 Typed Agent Tools (16 A0 + 7 A1 + 1 A2-Gated) + ResilientTriRouter
@@ -227,7 +241,11 @@ object BoliviaAgentToolRegistry {
       WORD_CHAVEZ_RE.containsMatchIn(p) &&
           (p.contains("carrito") || p.contains("link") || hasDraftVerb || p.contains("chávez")) ->
           byName("draft_chavez_payment_link_cart")
-      (p.contains("carrito") || (WORD_FARMACORP_RE.containsMatchIn(p) && hasDraftVerb)) ->
+      (p.contains("carrito") ||
+          p.contains("bloqueador") ||
+          p.contains("protector solar") ||
+          p.contains("pantalla solar") ||
+          (WORD_FARMACORP_RE.containsMatchIn(p) && hasDraftVerb)) ->
           byName("draft_farmacorp_personal_care_cart")
       WORD_VOZ_RE.containsMatchIn(p) -> byName("draft_voice_expense_note")
       hasDraftVerb && (p.contains("colegio") || p.contains("escolar") || p.contains("alu-")) ->
@@ -638,28 +656,169 @@ class AuthorizedBoliviaMobileTopUpEngine : MobileTopUpB2BPort {
   }
 }
 
+@Serializable
+data class PharmacyComparedOfferDto(
+    val merchantId: String,
+    val merchantDisplayName: String,
+    val sku: String,
+    val ean13: String,
+    val sanitizedTitle: String,
+    val unitPriceMinor: Long,
+    val deliveryFeeMinor: Long,
+    val totalDeliveredMinor: Long,
+    val available: Boolean,
+    val dataSourceBadgeEs: String,
+    val officialProductUrl: String,
+    val safetyCategory: ProductSafetyCategory,
+)
+
+@Serializable
+data class PersonalCareMultiPharmacyComparisonDto(
+    val query: String,
+    val city: BoliviaCityCode,
+    val cacheHit: Boolean,
+    val blockedRxCount: Int,
+    val farmacorpOffers: List<PharmacyComparedOfferDto>,
+    val chavezOffers: List<PharmacyComparedOfferDto>,
+    val organicBestTotalOffers: List<PharmacyComparedOfferDto>,
+    val politenessNoticeEs: String,
+)
+
 /**
- * REQ-B53 + KB-06: `Farmacias Chávez` (`Instaleap` `PAYMENT_LINK` -> Verified Simple QR) & Catalog.
+ * REQ-B41, REQ-B53 & KB-06 (`SB-11` Anti-Bot Ético + `SB-16` 0 Recetas RX):
+ * - Consulta gentil bajo demanda al endpoint público oficial de Shopify en `farmacorp.com`
+ *   (`/search/suggest.json`, `limit=6`, `User-Agent` honesto, caché de 30 min y tope global de 6
+ *   solicitudes/minuto + circuit breaker ante 429/5xx -> cero carga masiva).
+ * - Para `Farmacias Chávez` (`Instaleap`), soporta feed oficial B2B si se configura
+ *   `BOLIVIA_CHAVEZ_PARTNER_FEED_URL`; en ausencia de credenciales partner, responde al instante
+ *   desde catálogo curado referencial (`0` scraping y `0` falsos positivos a su infraestructura).
  */
-class ChavezAndFarmacorpCatalogAdapter : CommerceCatalogPort {
-  private val items =
+class ChavezAndFarmacorpCatalogAdapter(
+    private val enableLiveFarmacorpShopify: Boolean =
+        System.getenv("BOLIVIA_ENABLE_POLITE_FARMACORP_SHOPIFY")
+            ?.equals("true", ignoreCase = true) == true ||
+            !System.getenv("K_SERVICE").isNullOrBlank(),
+    private val farmacorpSuggestUrl: String =
+        System.getenv("BOLIVIA_FARMACORP_SUGGEST_URL")?.trim()?.ifEmpty { null }
+            ?: "https://farmacorp.com/search/suggest.json",
+    private val chavezPartnerFeedUrl: String =
+        System.getenv("BOLIVIA_CHAVEZ_PARTNER_FEED_URL")?.trim().orEmpty(),
+    private val chavezPartnerToken: String =
+        System.getenv("BOLIVIA_CHAVEZ_PARTNER_TOKEN")?.trim().orEmpty(),
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+) : CommerceCatalogPort {
+  companion object {
+    private const val CACHE_TTL_MS = 30L * 60L * 1_000L
+    private const val MAX_CACHE_ENTRIES = 256
+    private const val MAX_OUTBOUND_PER_MINUTE = 6
+    private const val CIRCUIT_COOLDOWN_MS = 10L * 60L * 1_000L
+    private const val POLITE_UA =
+        "ZensyAsistenteBolivia/1.0 (+https://zensy.bo; polite-cached-lookup)"
+    private val RX_CLINICAL_BLOCK_RE =
+        Regex(
+            "\\b(?:receta|retenida|antibi[oó]tic\\w*|amoxicilina|azitromicina|ciprofloxacina|" +
+                "psicotr[oó]pic\\w*|controlad\\w*|clonazepam|alprazolam|diazepam|insulina|" +
+                "inyectable|ampolla|oncol[oó]g\\w*|quimioter\\w*|tramadol|morfina|metformina)\\b",
+            RegexOption.IGNORE_CASE,
+        )
+    private val SYNONYM_GROUPS: List<Set<String>> =
+        listOf(
+            setOf(
+                "bloqueador",
+                "bloqueadores",
+                "protector",
+                "protectores",
+                "pantalla",
+                "solar",
+                "fps",
+                "spf",
+                "uv",
+                "solaris",
+                "dermosolar",
+                "eucerin",
+                "isdin",
+            ),
+            setOf("vitamina", "vitaminas", "zinc", "inmune", "efervescente", "suplemento"),
+            setOf("gel", "limpiador", "dermocosmetico", "facial", "espuma", "limpieza"),
+            setOf("sales", "hidratacion", "electrolitos", "rehidratante", "suero", "deportivo"),
+            setOf("crema", "hidratante", "locion", "corporal", "humectante"),
+            setOf("repelente", "mosquito", "mosquitos", "dengue"),
+        )
+  }
+
+  private data class CachedExternalSearch(
+      val fetchedAtMs: Long,
+      val offers: List<PharmacyComparedOfferDto>,
+      val blockedRxCount: Int,
+  )
+
+  private val json = Json { ignoreUnknownKeys = true }
+  private val httpClient: HttpClient by lazy {
+    HttpClient.newBuilder().connectTimeout(Duration.ofMillis(2_500L)).build()
+  }
+  private val liveCache = ConcurrentHashMap<String, CachedExternalSearch>()
+  private val outboundTimestamps = ArrayDeque<Long>()
+  private val farmacorpCircuitOpenUntilMs = AtomicLong(0L)
+  private val discoveredSafeSkus = ConcurrentHashMap<String, CommerceCatalogItemDto>()
+
+  private val curatedItems =
       listOf(
           CommerceCatalogItemDto(
               "farmacorp",
               "FC-SUN-50",
               "7770001000501",
-              "Protector Solar Facial FPS 50+ 50ml",
+              "Protector Solar Facial FPS 50+ Toque Seco 50ml",
               8_650L,
               18,
               ProductSafetyCategory.PERSONAL_CARE),
           CommerceCatalogItemDto(
               "farmacorp",
+              "FC-SUN-80",
+              "7770108105046",
+              "Bloqueador Solar Solaris FPS 80+ Spray 100ml",
+              14_450L,
+              12,
+              ProductSafetyCategory.PERSONAL_CARE),
+          CommerceCatalogItemDto(
+              "farmacorp",
+              "FC-DERM-02",
+              "7770001000204",
+              "Gel Limpiador Dermo-Hidratante Uso Diario 200ml",
+              5_400L,
+              15,
+              ProductSafetyCategory.PERSONAL_CARE),
+          CommerceCatalogItemDto(
+              "farmacorp",
               "FC-VITC-30",
               "7770001000303",
-              "Suplemento Vitamina C Efervescente",
+              "Suplemento Vitamina C + Zinc Efervescente 30 comp",
               3_200L,
               25,
               ProductSafetyCategory.WELLNESS_OTC_SAFE),
+          CommerceCatalogItemDto(
+              "farmacorp",
+              "FC-HYDR-01",
+              "7770001000402",
+              "Sales Hidratación Oral Electrolitos Pack",
+              3_000L,
+              20,
+              ProductSafetyCategory.WELLNESS_OTC_SAFE),
+          CommerceCatalogItemDto(
+              "chavez",
+              "CH-SUN-50",
+              "7770002000505",
+              "Bloqueador Solar Facial FPS 50+ Toque Seco 50ml",
+              7_950L,
+              16,
+              ProductSafetyCategory.PERSONAL_CARE),
+          CommerceCatalogItemDto(
+              "chavez",
+              "CH-SUN-80",
+              "7770002000802",
+              "Bloqueador Solar Corporal Spray FPS 80+ 120ml",
+              13_800L,
+              11,
+              ProductSafetyCategory.PERSONAL_CARE),
           CommerceCatalogItemDto(
               "chavez",
               "CH-DERM-01",
@@ -676,21 +835,418 @@ class ChavezAndFarmacorpCatalogAdapter : CommerceCatalogPort {
               2_800L,
               30,
               ProductSafetyCategory.WELLNESS_OTC_SAFE),
+          CommerceCatalogItemDto(
+              "chavez",
+              "CH-VITC-30",
+              "7770002000307",
+              "Suplemento Vitamina C + Zinc Efervescente 30 comp",
+              3_100L,
+              22,
+              ProductSafetyCategory.WELLNESS_OTC_SAFE),
       )
+
+  private fun foldAsciiLower(raw: String): String =
+      Normalizer.normalize(raw, Normalizer.Form.NFD)
+          .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+          .lowercase()
+
+  private fun tokenizeWithSynonyms(raw: String): Set<String> {
+    val words =
+        Regex("[a-z0-9]{2,}")
+            .findAll(foldAsciiLower(raw))
+            .map { it.value }
+            .filterNot {
+              it in
+                  setOf(
+                      "de",
+                      "la",
+                      "el",
+                      "en",
+                      "para",
+                      "con",
+                      "por",
+                      "los",
+                      "las",
+                      "un",
+                      "una",
+                      "farmacorp",
+                      "chavez",
+                      "farmacias",
+                      "buscar",
+                      "comparar",
+                      "opciones",
+                      "quiero",
+                      "dame",
+                      "precio",
+                      "precios")
+            }
+            .toSet()
+    val expanded = mutableSetOf<String>()
+    expanded.addAll(words)
+    for (w in words) {
+      for (grp in SYNONYM_GROUPS) {
+        if (w in grp) expanded.addAll(grp)
+      }
+    }
+    return expanded
+  }
+
+  private fun isAllowedCatalogEndpoint(url: String): Boolean =
+      url.startsWith("https://") ||
+          (System.getenv("K_SERVICE").isNullOrBlank() && url.startsWith("http://127.0.0.1:"))
+
+  private fun tryAcquirePoliteOutboundSlot(nowMs: Long): Boolean =
+      synchronized(outboundTimestamps) {
+        while (outboundTimestamps.isNotEmpty() && nowMs - outboundTimestamps.first() > 60_000L) {
+          outboundTimestamps.removeFirst()
+        }
+        if (outboundTimestamps.size >= MAX_OUTBOUND_PER_MINUTE) return false
+        outboundTimestamps.addLast(nowMs)
+        true
+      }
+
+  private fun deliveryFeeFor(merchantId: String, city: BoliviaCityCode): Long {
+    val isEjeTroncal = city in setOf(BoliviaCityCode.SCZ, BoliviaCityCode.LPZ, BoliviaCityCode.CBBA)
+    return if (merchantId == "chavez") {
+      if (isEjeTroncal) 1_200L else 1_600L
+    } else {
+      if (isEjeTroncal) 1_000L else 1_500L
+    }
+  }
+
+  private fun rememberSafeSku(item: CommerceCatalogItemDto) {
+    if (discoveredSafeSkus.size >= 512) {
+      discoveredSafeSkus.clear()
+    }
+    discoveredSafeSkus[item.sku.uppercase()] = item
+  }
+
+  fun allEligibleCatalogItemsForMerchant(merchantId: String): List<CommerceCatalogItemDto> {
+    val base = curatedItems.filter { it.merchantId.equals(merchantId, ignoreCase = true) }
+    val dyn =
+        discoveredSafeSkus.values.filter { it.merchantId.equals(merchantId, ignoreCase = true) }
+    return (base + dyn).distinctBy { it.sku.uppercase() }
+  }
 
   override fun searchEligibleCatalog(
       merchantId: String,
       city: BoliviaCityCode,
       query: String,
   ): List<CommerceCatalogItemDto> {
-    val q = query.trim().lowercase()
-    return items.filter {
-      it.merchantId.equals(merchantId, ignoreCase = true) &&
-          it.safetyCategory != ProductSafetyCategory.RX_PRESCRIPTION_BLOCKED &&
-          (q.isEmpty() ||
-              it.sanitizedTitle.lowercase().contains(q) ||
-              it.sku.lowercase().contains(q))
+    val pool = allEligibleCatalogItemsForMerchant(merchantId)
+    val cleanQ = query.trim()
+    if (cleanQ.isEmpty()) {
+      return pool.filter { it.safetyCategory != ProductSafetyCategory.RX_PRESCRIPTION_BLOCKED }
     }
+    val qTokens = tokenizeWithSynonyms(cleanQ)
+    val qFold = foldAsciiLower(cleanQ)
+    return pool.filter { item ->
+      if (item.safetyCategory == ProductSafetyCategory.RX_PRESCRIPTION_BLOCKED) return@filter false
+      val titleFold = foldAsciiLower(item.sanitizedTitle)
+      val skuFold = foldAsciiLower(item.sku)
+      if (titleFold.contains(qFold) || skuFold.contains(qFold)) return@filter true
+      val itemTokens = tokenizeWithSynonyms(item.sanitizedTitle)
+      qTokens.any { it in itemTokens }
+    }
+  }
+
+  private fun parseBsPriceToMinor(rawPrice: String?): Long? {
+    val s = rawPrice?.trim()?.replace(",", ".") ?: return null
+    return runCatching {
+          val bd = BigDecimal(s).multiply(BigDecimal(100)).setScale(0, RoundingMode.HALF_EVEN)
+          val v = bd.longValueExact()
+          if (v in 100L..5_000_000L) v else null
+        }
+        .getOrNull()
+  }
+
+  private fun queryPoliteFarmacorpShopify(
+      cleanQuery: String,
+      city: BoliviaCityCode,
+  ): Triple<List<PharmacyComparedOfferDto>, Int, Boolean> {
+    val nowMs = clockMs()
+    val cacheKey = "fc:" + foldAsciiLower(cleanQuery).replace(Regex("\\s+"), " ").trim()
+    val delivery = deliveryFeeFor("farmacorp", city)
+
+    liveCache[cacheKey]?.let { cached ->
+      if (nowMs - cached.fetchedAtMs < CACHE_TTL_MS) {
+        val rePriced =
+            cached.offers.map {
+              it.copy(
+                  deliveryFeeMinor = delivery,
+                  totalDeliveredMinor = Math.addExact(it.unitPriceMinor, delivery),
+              )
+            }
+        return Triple(rePriced, cached.blockedRxCount, true)
+      }
+      liveCache.remove(cacheKey)
+    }
+
+    if (!enableLiveFarmacorpShopify ||
+        !isAllowedCatalogEndpoint(farmacorpSuggestUrl) ||
+        nowMs < farmacorpCircuitOpenUntilMs.get() ||
+        !tryAcquirePoliteOutboundSlot(nowMs)) {
+      return Triple(emptyList(), 0, false)
+    }
+
+    val sep = if (farmacorpSuggestUrl.contains('?')) "&" else "?"
+    val fullUrl =
+        "$farmacorpSuggestUrl${sep}q=${URLEncoder.encode(cleanQuery, StandardCharsets.UTF_8)}" +
+            "&resources%5Btype%5D=product&resources%5Blimit%5D=6"
+
+    return runCatching {
+          val req =
+              HttpRequest.newBuilder(URI.create(fullUrl))
+                  .timeout(Duration.ofMillis(4_000L))
+                  .header("User-Agent", POLITE_UA)
+                  .header("Accept", "application/json")
+                  .GET()
+                  .build()
+          val resp =
+              httpClient.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+          if (resp.statusCode() == 429 || resp.statusCode() == 403 || resp.statusCode() >= 500) {
+            farmacorpCircuitOpenUntilMs.set(nowMs + CIRCUIT_COOLDOWN_MS)
+            return@runCatching Triple(emptyList(), 0, false)
+          }
+          if (resp.statusCode() !in 200..299) {
+            return@runCatching Triple(emptyList(), 0, false)
+          }
+          val root = json.parseToJsonElement(resp.body()).jsonObject
+          val products =
+              root["resources"]?.jsonObject?.get("results")?.jsonObject?.get("products")
+                  as? JsonArray ?: return@runCatching Triple(emptyList(), 0, false)
+
+          val offers = mutableListOf<PharmacyComparedOfferDto>()
+          var blockedRx = 0
+          for (el in products.take(6)) {
+            val pObj = el as? JsonObject ?: continue
+            val rawTitle = pObj["title"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val rawBody = pObj["body"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val tagsText =
+                (pObj["tags"] as? JsonArray)
+                    ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                    ?.joinToString(" ")
+                    .orEmpty()
+            val combinedForRxCheck = "$rawTitle $tagsText $rawBody"
+            if (RX_CLINICAL_BLOCK_RE.containsMatchIn(combinedForRxCheck)) {
+              blockedRx += 1
+              continue
+            }
+            val cleanTitle = UntrustedTextSanitizer.sanitizeForDisplay(rawTitle).take(110).trim()
+            val priceMinor = parseBsPriceToMinor(pObj["price"]?.jsonPrimitive?.contentOrNull)
+            if (cleanTitle.length < 3 || priceMinor == null) continue
+            val rawHandle =
+                pObj["handle"]
+                    ?.jsonPrimitive
+                    ?.contentOrNull
+                    ?.trim()
+                    ?.replace(Regex("[^A-Za-z0-9_\\-]"), "")
+                    .orEmpty()
+            val skuSuffix =
+                rawHandle.ifEmpty { Sha256Hex.of(cleanTitle).take(10) }.take(16).uppercase()
+            val sku = "FC-SHP-$skuSuffix"
+            val ean13 = if (rawHandle.matches(Regex("^\\d{8,14}$"))) rawHandle else "7770000000000"
+            val available = pObj["available"]?.jsonPrimitive?.booleanOrNull ?: true
+            val productUrl =
+                if (rawHandle.isNotEmpty()) "https://farmacorp.com/products/$rawHandle"
+                else
+                    "https://farmacorp.com/search?q=${URLEncoder.encode(cleanQuery, StandardCharsets.UTF_8)}"
+
+            rememberSafeSku(
+                CommerceCatalogItemDto(
+                    merchantId = "farmacorp",
+                    sku = sku,
+                    ean13 = ean13,
+                    sanitizedTitle = cleanTitle,
+                    unitPriceMinor = priceMinor,
+                    stockAvailable = if (available) 10 else 0,
+                    safetyCategory = ProductSafetyCategory.PERSONAL_CARE,
+                ))
+            offers.add(
+                PharmacyComparedOfferDto(
+                    merchantId = "farmacorp",
+                    merchantDisplayName = "Farmacorp S.A.",
+                    sku = sku,
+                    ean13 = ean13,
+                    sanitizedTitle = cleanTitle,
+                    unitPriceMinor = priceMinor,
+                    deliveryFeeMinor = delivery,
+                    totalDeliveredMinor = Math.addExact(priceMinor, delivery),
+                    available = available,
+                    dataSourceBadgeEs = "Shopify Público · Cache 30m",
+                    officialProductUrl = productUrl,
+                    safetyCategory = ProductSafetyCategory.PERSONAL_CARE,
+                ))
+          }
+          if (offers.isNotEmpty()) {
+            if (liveCache.size >= MAX_CACHE_ENTRIES) liveCache.clear()
+            liveCache[cacheKey] = CachedExternalSearch(nowMs, offers, blockedRx)
+          }
+          Triple(offers.toList(), blockedRx, false)
+        }
+        .getOrElse { Triple(emptyList(), 0, false) }
+  }
+
+  private fun queryOptionalChavezPartnerFeed(
+      cleanQuery: String,
+      city: BoliviaCityCode,
+  ): List<PharmacyComparedOfferDto> {
+    if (chavezPartnerFeedUrl.isEmpty() || !isAllowedCatalogEndpoint(chavezPartnerFeedUrl)) {
+      return emptyList()
+    }
+    val nowMs = clockMs()
+    val delivery = deliveryFeeFor("chavez", city)
+    val sep = if (chavezPartnerFeedUrl.contains('?')) "&" else "?"
+    val fullUrl =
+        "$chavezPartnerFeedUrl${sep}q=${URLEncoder.encode(cleanQuery, StandardCharsets.UTF_8)}&city=${city.name}&limit=6"
+    return runCatching {
+          val reqB =
+              HttpRequest.newBuilder(URI.create(fullUrl))
+                  .timeout(Duration.ofMillis(4_000L))
+                  .header("User-Agent", POLITE_UA)
+                  .header("Accept", "application/json")
+                  .GET()
+          if (chavezPartnerToken.isNotEmpty()) {
+            reqB.header("Authorization", "Bearer $chavezPartnerToken")
+          }
+          val resp =
+              httpClient.send(
+                  reqB.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+          if (resp.statusCode() !in 200..299) return@runCatching emptyList()
+          val arr =
+              json.parseToJsonElement(resp.body()).jsonObject["items"] as? JsonArray
+                  ?: return@runCatching emptyList()
+          arr.take(6).mapNotNull { el ->
+            val o = el as? JsonObject ?: return@mapNotNull null
+            val title =
+                UntrustedTextSanitizer.sanitizeForDisplay(
+                        o["title"]?.jsonPrimitive?.contentOrNull.orEmpty())
+                    .take(110)
+                    .trim()
+            if (title.length < 3 || RX_CLINICAL_BLOCK_RE.containsMatchIn(title)) {
+              return@mapNotNull null
+            }
+            val priceMinor =
+                o["unitPriceMinor"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+                    ?: parseBsPriceToMinor(o["price"]?.jsonPrimitive?.contentOrNull)
+                    ?: return@mapNotNull null
+            val sku =
+                o["sku"]
+                    ?.jsonPrimitive
+                    ?.contentOrNull
+                    ?.trim()
+                    ?.replace(Regex("[^A-Za-z0-9_\\-]"), "")
+                    ?.take(24)
+                    ?.ifEmpty { null } ?: "CH-PRT-${Sha256Hex.of(title).take(8).uppercase()}"
+            rememberSafeSku(
+                CommerceCatalogItemDto(
+                    "chavez",
+                    sku,
+                    "7770002000000",
+                    title,
+                    priceMinor,
+                    10,
+                    ProductSafetyCategory.PERSONAL_CARE,
+                ))
+            PharmacyComparedOfferDto(
+                merchantId = "chavez",
+                merchantDisplayName = "Farmacias Chávez S.A.",
+                sku = sku,
+                ean13 = "7770002000000",
+                sanitizedTitle = title,
+                unitPriceMinor = priceMinor,
+                deliveryFeeMinor = delivery,
+                totalDeliveredMinor = Math.addExact(priceMinor, delivery),
+                available = true,
+                dataSourceBadgeEs = "Feed Partner Oficial · Cache 30m",
+                officialProductUrl = "https://www.farmaciaschavez.com.bo",
+                safetyCategory = ProductSafetyCategory.PERSONAL_CARE,
+            )
+          }
+        }
+        .getOrElse { if (nowMs < 0L) emptyList() else emptyList() }
+  }
+
+  private fun toCuratedOffer(
+      item: CommerceCatalogItemDto,
+      city: BoliviaCityCode,
+      cleanQuery: String,
+  ): PharmacyComparedOfferDto {
+    val isChavez = item.merchantId.equals("chavez", ignoreCase = true)
+    val deliv = deliveryFeeFor(item.merchantId, city)
+    val qEnc = URLEncoder.encode(cleanQuery.ifEmpty { item.sanitizedTitle }, StandardCharsets.UTF_8)
+    return PharmacyComparedOfferDto(
+        merchantId = item.merchantId,
+        merchantDisplayName = if (isChavez) "Farmacias Chávez S.A." else "Farmacorp S.A.",
+        sku = item.sku,
+        ean13 = item.ean13,
+        sanitizedTitle = item.sanitizedTitle,
+        unitPriceMinor = item.unitPriceMinor,
+        deliveryFeeMinor = deliv,
+        totalDeliveredMinor = Math.addExact(item.unitPriceMinor, deliv),
+        available = item.stockAvailable > 0,
+        dataSourceBadgeEs =
+            if (isChavez) "Catálogo Referencial Lab · 0 Scraping"
+            else "Catálogo Referencial Lab (Fallback)",
+        officialProductUrl =
+            if (isChavez) "https://www.farmaciaschavez.com.bo"
+            else "https://farmacorp.com/search?q=$qEnc",
+        safetyCategory = item.safetyCategory,
+    )
+  }
+
+  fun compareAcrossPharmacies(
+      city: BoliviaCityCode,
+      rawQuery: String,
+  ): PersonalCareMultiPharmacyComparisonDto {
+    val cleanQuery = UntrustedTextSanitizer.sanitizeForDisplay(rawQuery).trim().take(80)
+    if (RX_CLINICAL_BLOCK_RE.containsMatchIn(cleanQuery)) {
+      return PersonalCareMultiPharmacyComparisonDto(
+          query = cleanQuery,
+          city = city,
+          cacheHit = false,
+          blockedRxCount = 1,
+          farmacorpOffers = emptyList(),
+          chavezOffers = emptyList(),
+          organicBestTotalOffers = emptyList(),
+          politenessNoticeEs =
+              "Bloqueado por SB-16 (Privacidad Clínica): solo comparamos cuidado personal y bienestar OTC (0 medicamentos con receta médica).",
+      )
+    }
+
+    val effectiveQ = cleanQuery.ifEmpty { "Bloqueador solar" }
+    val (liveFc, blockedRx, cacheHit) = queryPoliteFarmacorpShopify(effectiveQ, city)
+    val fcOffers =
+        if (liveFc.isNotEmpty()) {
+          liveFc.sortedBy { it.totalDeliveredMinor }
+        } else {
+          searchEligibleCatalog("farmacorp", city, effectiveQ)
+              .map { toCuratedOffer(it, city, effectiveQ) }
+              .sortedBy { it.totalDeliveredMinor }
+        }
+
+    val partnerChavez = queryOptionalChavezPartnerFeed(effectiveQ, city)
+    val chOffers =
+        if (partnerChavez.isNotEmpty()) {
+          partnerChavez.sortedBy { it.totalDeliveredMinor }
+        } else {
+          searchEligibleCatalog("chavez", city, effectiveQ)
+              .map { toCuratedOffer(it, city, effectiveQ) }
+              .sortedBy { it.totalDeliveredMinor }
+        }
+
+    val organic = (fcOffers + chOffers).sortedBy { it.totalDeliveredMinor }
+    return PersonalCareMultiPharmacyComparisonDto(
+        query = effectiveQ,
+        city = city,
+        cacheHit = cacheHit,
+        blockedRxCount = blockedRx,
+        farmacorpOffers = fcOffers,
+        chavezOffers = chOffers,
+        organicBestTotalOffers = organic,
+        politenessNoticeEs =
+            "Consulta gentil 0 tokens IA: Farmacorp usa su JSON público oficial Shopify con caché 30 min (máx. 6 req/min); Chávez usa catálogo referencial sin scraping (0 carga a sus servidores) hasta activar feed Partner.",
+    )
   }
 }
 

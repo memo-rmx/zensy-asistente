@@ -1399,6 +1399,23 @@ class BoliviaAiWorkspaceService(
   ): Pair<VerifiedAssistedCartQrHandoff, VaultQrItem> {
     ensurePersona(userId)
     val userNit = userCiByUser.getOrDefault(userId.value, DEFAULT_USER_CI_NIT)
+    val dynamicFarmacorpItems =
+        (catalogPort as? ChavezAndFarmacorpCatalogAdapter)
+            ?.allEligibleCatalogItemsForMerchant("farmacorp")
+            ?.map {
+              com.zensy.bolivia.comparator.CatalogPersonalCareItem(
+                  sku = it.sku,
+                  title = it.sanitizedTitle,
+                  unitPriceMinor = it.unitPriceMinor,
+                  stockAvailable = it.stockAvailable.coerceAtLeast(1),
+                  safetyCategory = it.safetyCategory,
+              )
+            }
+            .orEmpty()
+    val mergedCatalog =
+        (BoliviaTransparentComparatorAndAssistedCartEngine.defaultFarmacorpPersonalCareCatalog() +
+                dynamicFarmacorpItems)
+            .distinctBy { it.sku.uppercase() }
     val cart =
         comparatorAndCart.buildEditableFarmacorpCart(
             userId = userId,
@@ -1406,6 +1423,7 @@ class BoliviaAiWorkspaceService(
             requestedQuantitiesBySku = quantitiesBySku,
             buyerNit = userNit,
             buyerRazonSocial = buyerRazonSocial,
+            catalog = mergedCatalog,
         )
     val effectivePartner =
         partnerCartPort
@@ -1847,6 +1865,15 @@ class BoliviaAiWorkspaceService(
     return catalogPort.searchEligibleCatalog(merchantId, city, query)
   }
 
+  fun comparePersonalCareAcrossPharmacies(
+      city: BoliviaCityCode,
+      query: String,
+  ): PersonalCareMultiPharmacyComparisonDto {
+    val adapter =
+        (catalogPort as? ChavezAndFarmacorpCatalogAdapter) ?: ChavezAndFarmacorpCatalogAdapter()
+    return adapter.compareAcrossPharmacies(city, query)
+  }
+
   fun compareRetailSkuTea(
       userId: UserId
   ): List<com.zensy.bolivia.comparator.EvaluatedSkuInstallmentOption> {
@@ -2090,7 +2117,34 @@ class BoliviaAiWorkspaceService(
     }
 
     val snap = snapshot(userId)
-    val deterministicReply = buildDeterministicBoliviaSummary(snap, trimmed)
+    val lowTrimmed = trimmed.lowercase()
+    val isPharmacySearchPrompt =
+        lowTrimmed.contains("bloqueador") ||
+            lowTrimmed.contains("protector solar") ||
+            lowTrimmed.contains("pantalla solar") ||
+            lowTrimmed.contains("solaris") ||
+            (lowTrimmed.contains("farmacorp") &&
+                (lowTrimmed.contains("chavez") || lowTrimmed.contains("chávez")))
+    val pharmacyComp =
+        if (isPharmacySearchPrompt) {
+          comparePersonalCareAcrossPharmacies(BoliviaCityCode.SCZ, trimmed)
+        } else null
+    val deterministicReply =
+        if (pharmacyComp != null) {
+          val fcTop = pharmacyComp.farmacorpOffers.firstOrNull()
+          val chTop = pharmacyComp.chavezOffers.firstOrNull()
+          val fcText =
+              fcTop?.let {
+                "Farmacorp (${it.dataSourceBadgeEs}): ${it.sanitizedTitle} a ${formatBs(it.unitPriceMinor)} (+ envío ${formatBs(it.deliveryFeeMinor)} = ${formatBs(it.totalDeliveredMinor)})"
+              } ?: "Farmacorp: sin coincidencia disponible"
+          val chText =
+              chTop?.let {
+                "Farmacias Chávez (${it.dataSourceBadgeEs}): ${it.sanitizedTitle} a ${formatBs(it.unitPriceMinor)} (+ envío ${formatBs(it.deliveryFeeMinor)} = ${formatBs(it.totalDeliveredMinor)})"
+              } ?: "Farmacias Chávez: sin coincidencia disponible"
+          "Comparativa de cuidado personal (0 tokens IA extra · 0 recetas RX): $fcText · $chText."
+        } else {
+          buildDeterministicBoliviaSummary(snap, trimmed)
+        }
     val authMetrics =
         buildMap<String, String> {
           put("posted", formatBs(snap.budgetView.postedExpensesMinor))
@@ -2111,6 +2165,20 @@ class BoliviaAiWorkspaceService(
           put("zero", "0")
           put("fourEyes", "4")
           put("thirteenPct", "13")
+          pharmacyComp?.farmacorpOffers?.firstOrNull()?.let { fc ->
+            put("fcTitle", fc.sanitizedTitle)
+            put("fcBadge", fc.dataSourceBadgeEs)
+            put("fcUnit", formatBs(fc.unitPriceMinor))
+            put("fcDeliv", formatBs(fc.deliveryFeeMinor))
+            put("fcTotal", formatBs(fc.totalDeliveredMinor))
+          }
+          pharmacyComp?.chavezOffers?.firstOrNull()?.let { ch ->
+            put("chTitle", ch.sanitizedTitle)
+            put("chBadge", ch.dataSourceBadgeEs)
+            put("chUnit", formatBs(ch.unitPriceMinor))
+            put("chDeliv", formatBs(ch.deliveryFeeMinor))
+            put("chTotal", formatBs(ch.totalDeliveredMinor))
+          }
         }
 
     if (!aiEnabled) {

@@ -3,6 +3,7 @@ package com.zensy.bolivia.service
 import com.zensy.bolivia.adapters.SyntheticTesabizQrRailAdapter
 import com.zensy.bolivia.crypto.P256DynamicLinkingEngine
 import com.zensy.bolivia.ports.AntiQuishingLevel
+import com.zensy.bolivia.ports.BoliviaCityCode
 import com.zensy.bolivia.ports.CurrencyCode
 import com.zensy.bolivia.ports.ProviderDecryptedQrCobro
 import com.zensy.bolivia.ports.UserId
@@ -2549,6 +2550,25 @@ class BoliviaAiServiceAndHttpBridgeTest {
           ex.sendResponseHeaders(200, resp.size.toLong())
           ex.responseBody.use { it.write(resp) }
         }
+        val shopifyHits = java.util.concurrent.atomic.AtomicInteger(0)
+        loopbackChannels.createContext("/farmacorp-suggest") { ex ->
+          shopifyHits.incrementAndGet()
+          val resp =
+              """{"resources":{"results":{"products":[
+                {"available":true,"body":"<p>Protector solar toque seco</p>","handle":"7770108105046","price":"144.50","tags":["Cuidado Personal"],"title":"Bloqueador Solar Solaris FPS 80+ Spray 100ml"},
+                {"available":true,"body":"<p>Medicamento controlado</p>","handle":"7779999999999","price":"55.00","tags":["Receta"],"title":"Amoxicilina 500mg Antibiotico Bajo Receta"}
+              ]}}}"""
+                  .toByteArray()
+          ex.sendResponseHeaders(200, resp.size.toLong())
+          ex.responseBody.use { it.write(resp) }
+        }
+        loopbackChannels.createContext("/chavez-partner") { ex ->
+          val resp =
+              """{"items":[{"sku":"CH-PRT-SUN50","title":"Bloqueador Solar Dermosolar FPS 50+ 50ml","price":"81.00"}]}"""
+                  .toByteArray()
+          ex.sendResponseHeaders(200, resp.size.toLong())
+          ex.responseBody.use { it.write(resp) }
+        }
         loopbackChannels.start()
         try {
           val chPort = loopbackChannels.address.port
@@ -2742,6 +2762,78 @@ class BoliviaAiServiceAndHttpBridgeTest {
           // Verify operational user consent lookup delegates to operationalEngine
           svc.updateOperationalLegalConsent(emailSess.userId, "AI_TRAINING_OPT_IN_BO", true)
           svc.operationalEngine.isAiTrainingOptInActive(emailSess.userId) shouldBe true
+
+          // Polite multi-pharmacy search: Shopify JSON + 30m cache + SB-16 RX block + Chávez
+          // comparison
+          val politeAdapter =
+              ChavezAndFarmacorpCatalogAdapter(
+                  enableLiveFarmacorpShopify = true,
+                  farmacorpSuggestUrl = "http://127.0.0.1:$chPort/farmacorp-suggest",
+              )
+          val cmp1 = politeAdapter.compareAcrossPharmacies(BoliviaCityCode.SCZ, "Bloqueador solar")
+          cmp1.cacheHit shouldBe false
+          cmp1.blockedRxCount shouldBe 1
+          cmp1.farmacorpOffers.size shouldBe 1
+          cmp1.farmacorpOffers.first().sku shouldBe "FC-SHP-7770108105046"
+          cmp1.farmacorpOffers.first().unitPriceMinor shouldBe 14_450L
+          cmp1.chavezOffers.any { it.sku == "CH-SUN-50" } shouldBe true
+          shopifyHits.get() shouldBe 1
+          // 2nd call hits 30m cache -> ZERO additional requests to Farmacorp!
+          val cmp2 = politeAdapter.compareAcrossPharmacies(BoliviaCityCode.LPZ, "bloqueador solar")
+          cmp2.cacheHit shouldBe true
+          shopifyHits.get() shouldBe 1
+          // RX search blocked fail-closed by SB-16
+          val rxBlocked = politeAdapter.compareAcrossPharmacies(BoliviaCityCode.SCZ, "Amoxicilina")
+          rxBlocked.blockedRxCount shouldBe 1
+          rxBlocked.farmacorpOffers.size shouldBe 0
+          // Optional Chávez Partner API feed works cleanly when configured
+          val partnerChavezAdapter =
+              ChavezAndFarmacorpCatalogAdapter(
+                  enableLiveFarmacorpShopify = false,
+                  chavezPartnerFeedUrl = "http://127.0.0.1:$chPort/chavez-partner",
+                  chavezPartnerToken = "tok_chv",
+              )
+          val cmpPartner =
+              partnerChavezAdapter.compareAcrossPharmacies(BoliviaCityCode.SCZ, "Bloqueador solar")
+          cmpPartner.chavezOffers.first().sku shouldBe "CH-PRT-SUN50"
+
+          // Build real verified Farmacorp QR using dynamically discovered Shopify SKU!
+          val liveCatalogSvc =
+              BoliviaAiWorkspaceService(
+                  qrRail = SyntheticTesabizQrRailAdapter(),
+                  catalogPort = politeAdapter,
+              )
+          val (_, dynVault) =
+              liveCatalogSvc.buildAndVerifyFarmacorpCartQr(
+                  UserId("persona_elena_scz"),
+                  BoliviaCityCode.SCZ,
+                  mapOf("FC-SHP-7770108105046" to 1),
+                  "ELENA FLORES",
+              )
+          dynVault.decryptedCobro!!.importeMinor shouldBe 15_450L
+          // Assistant turn handles "Bloqueador solar" passing NumberCheck cleanly!
+          val sunTurn =
+              liveCatalogSvc.handleScopedAssistantTurn(
+                  UserId("persona_elena_scz"),
+                  "Buscar bloqueador solar en Farmacorp y Chávez",
+                  false)
+          sunTurn.replyMarkdown shouldContain "Farmacorp"
+          sunTurn.replyMarkdown shouldContain "Chávez"
+          liveCatalogSvc.sqlRepo.close()
+
+          // HTTP GET /api/bolivia/v1/catalog/personal-care-compare returns both Farmacorp & Chávez
+          val cmpHttp =
+              client.send(
+                  HttpRequest.newBuilder(
+                          URI(
+                              "http://127.0.0.1:$port/api/bolivia/v1/catalog/personal-care-compare?city=SCZ&q=Bloqueador+solar"))
+                      .GET()
+                      .build(),
+                  HttpResponse.BodyHandlers.ofString(),
+              )
+          cmpHttp.statusCode() shouldBe 200
+          cmpHttp.body() shouldContain "Farmacorp"
+          cmpHttp.body() shouldContain "CH-SUN-50"
         } finally {
           loopbackChannels.stop(0)
         }

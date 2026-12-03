@@ -148,7 +148,17 @@ test.describe("Zensy Asistente Bolivia — 100% PRD E2E, Degraded QR Decode & WC
         .violations
     ).toEqual([]);
 
-    // 5. Assisted Cart Tab (`Farmacias Chávez Instaleap` + `SB-16` RX block + Axe)
+    // 5. Comparator Multi-Pharmacy ("Bloqueador solar" Farmacorp vs Chávez) + Assisted Cart Tab + Axe
+    await page.getByTestId("bolivia-tab-comparator").click();
+    await page.getByTestId("bolivia-pharmacy-search-input").fill("Bloqueador solar");
+    await page.getByTestId("bolivia-pharmacy-search-btn").click();
+    await expect(page.getByTestId("bolivia-offers-farmacorp")).toContainText("Solar");
+    await expect(page.getByTestId("bolivia-offers-chavez")).toContainText("Solar");
+    expect(
+      (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
+        .violations
+    ).toEqual([]);
+
     await page.getByTestId("bolivia-tab-cart").click();
     await page.getByTestId("bolivia-cart-rx-test-btn").click();
     await expect(page.getByTestId("bolivia-status-banner")).toContainText("SB-16");
