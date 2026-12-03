@@ -126,6 +126,7 @@ data class WorkspaceSnapshot(
     val gremialSummary: SingleLedgerGremialCloseSummary,
     val valid120dRcIva13Minor: Long,
     val verifiedMerchants: List<PublicVerifiedMerchantDto>,
+    val cartMinSubtotalMinor: Long = 3_000L,
 )
 
 @Serializable
@@ -265,6 +266,10 @@ class BoliviaAiWorkspaceService(
   private val knownRecipientsByUser = ConcurrentHashMap<String, MutableSet<String>>()
   private val walletBalanceByUser = ConcurrentHashMap<String, Long?>()
   private val userCiByUser = ConcurrentHashMap<String, String>()
+  private val cartMinSubtotalByUser = ConcurrentHashMap<String, Long>()
+  private val defaultCartMinSubtotalMinor: Long =
+      System.getenv("BOLIVIA_CART_MIN_SUBTOTAL_MINOR")?.toLongOrNull()?.coerceIn(0L, 500_000L)
+          ?: BoliviaTransparentComparatorAndAssistedCartEngine.FARMACORP_MIN_ONLINE_ORDER_MINOR
   private val aiTurnsUsedByUser = ConcurrentHashMap<String, Int>()
   private val demoKeyPairs = ConcurrentHashMap<String, Pair<String, KeyPair>>()
   private val reshareTokens = CleanReshareTokenManager()
@@ -405,6 +410,7 @@ class BoliviaAiWorkspaceService(
       knownRecipientsByUser[uid] = mutableSetOf("BNB:1050048821:4829104")
       walletBalanceByUser[uid] = 320_000L
       userCiByUser[uid] = DEFAULT_USER_CI_NIT
+      cartMinSubtotalByUser[uid] = defaultCartMinSubtotalMinor
       aiTurnsUsedByUser[uid] = 0
 
       val kp = P256DynamicLinkingEngine.generateP256KeyPair()
@@ -1439,6 +1445,18 @@ class BoliviaAiWorkspaceService(
     return BoliviaTransparentComparatorAndAssistedCartEngine.defaultInformativeCardRadar()
   }
 
+  fun getCartMinSubtotalMinor(userId: UserId): Long {
+    ensurePersona(userId)
+    return cartMinSubtotalByUser.getOrDefault(userId.value, defaultCartMinSubtotalMinor)
+  }
+
+  fun updateCartMinSubtotalMinor(userId: UserId, minSubtotalMinor: Long): Long {
+    ensurePersona(userId)
+    require(minSubtotalMinor in 0L..500_000L) { "INVALID_CART_MIN_SUBTOTAL_MINOR" }
+    cartMinSubtotalByUser[userId.value] = minSubtotalMinor
+    return minSubtotalMinor
+  }
+
   fun buildAndVerifyFarmacorpCartQr(
       userId: UserId,
       city: BoliviaCityCode,
@@ -1481,6 +1499,7 @@ class BoliviaAiWorkspaceService(
             buyerNit = userNit,
             buyerRazonSocial = buyerRazonSocial,
             catalog = mergedCatalog,
+            minOrderSubtotalMinor = getCartMinSubtotalMinor(userId),
         )
     val effectivePartner =
         partnerCartPort
@@ -1981,11 +2000,13 @@ class BoliviaAiWorkspaceService(
     require(quantitiesBySku.isNotEmpty() && quantitiesBySku.values.all { it in 1..10 }) {
       "INVALID_CHAVEZ_CART_QUANTITIES"
     }
-    val catalog = catalogPort.searchEligibleCatalog("chavez", city, "").associateBy { it.sku }
+    val catalog =
+        catalogPort.searchEligibleCatalog("chavez", city, "").associateBy { it.sku.uppercase() }
     val lines =
         quantitiesBySku.map { (sku, qty) ->
           val item =
-              catalog[sku] ?: throw IllegalArgumentException("DISALLOWED_OR_RX_SKU_SB16:$sku")
+              catalog[sku.trim().uppercase()]
+                  ?: throw IllegalArgumentException("DISALLOWED_OR_RX_SKU_SB16:$sku")
           require(item.safetyCategory != ProductSafetyCategory.RX_PRESCRIPTION_BLOCKED) {
             "CLINICAL_RX_BLOCKED_SB16"
           }
@@ -1998,7 +2019,11 @@ class BoliviaAiWorkspaceService(
           )
         }
     val subtotal = lines.sumOf { it.lineSubtotalMinor }
-    require(subtotal >= 3_000L) { "CHAVEZ_MINIMUM_ORDER_30_BS" }
+    val minSubtotal = getCartMinSubtotalMinor(userId)
+    require(subtotal >= minSubtotal) {
+      if (minSubtotal == 3_000L) "CHAVEZ_MINIMUM_ORDER_30_BS"
+      else "BELOW_CONFIGURED_MINIMUM_ORDER:$minSubtotal"
+    }
     val shipping =
         when (city) {
           BoliviaCityCode.SCZ,
@@ -2436,6 +2461,7 @@ class BoliviaAiWorkspaceService(
           gremialSummary = gremialSum,
           valid120dRcIva13Minor = f110Pack.totalEligibleCredit13Minor,
           verifiedMerchants = maskedMerchants,
+          cartMinSubtotalMinor = getCartMinSubtotalMinor(userId),
       )
     }
   }

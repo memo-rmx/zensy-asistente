@@ -576,8 +576,10 @@ class BoliviaTransparentComparatorAndAssistedCartEngine {
       buyerNit: String,
       buyerRazonSocial: String,
       catalog: List<CatalogPersonalCareItem> = defaultFarmacorpPersonalCareCatalog(),
+      minOrderSubtotalMinor: Long = FARMACORP_MIN_ONLINE_ORDER_MINOR,
   ): EditableAssistedCart {
     require(requestedQuantitiesBySku.isNotEmpty()) { "CART_EMPTY" }
+    require(minOrderSubtotalMinor in 0L..500_000L) { "INVALID_MIN_ORDER_SUBTOTAL" }
     val cleanNit = buyerNit.trim()
     require(NIT_DIGITS.matches(cleanNit)) { "INVALID_BUYER_NIT" }
     require(!UntrustedTextSanitizer.hasConfusableOrControlAnomaly(buyerRazonSocial)) {
@@ -618,7 +620,13 @@ class BoliviaTransparentComparatorAndAssistedCartEngine {
           ))
     }
 
-    require(subtotal >= FARMACORP_MIN_ONLINE_ORDER_MINOR) { "BELOW_FARMACORP_MINIMUM_ORDER_BS_30" }
+    require(subtotal >= minOrderSubtotalMinor) {
+      if (minOrderSubtotalMinor == FARMACORP_MIN_ONLINE_ORDER_MINOR) {
+        "BELOW_FARMACORP_MINIMUM_ORDER_BS_30"
+      } else {
+        "BELOW_MINIMUM_ORDER_SUBTOTAL:$minOrderSubtotalMinor"
+      }
+    }
 
     val deliveryFeeMinor =
         if (city in setOf(BoliviaCityCode.SCZ, BoliviaCityCode.LPZ, BoliviaCityCode.CBBA)) 1_000L

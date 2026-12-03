@@ -183,6 +183,7 @@ export interface BoliviaWorkspaceSnapshot {
   gremialEntries: TaggedLedgerEntry[];
   gremialSummary: SingleLedgerGremialCloseSummary;
   valid120dRcIva13Minor: number;
+  cartMinSubtotalMinor?: number;
 }
 
 export interface BoliviaHostShellAdapter {

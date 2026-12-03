@@ -26,8 +26,18 @@ test.describe("Zensy Asistente Bolivia — Dual Experience (/ Consumer UX Final 
     await expect(page.getByTestId("consumer-cart-summary-bar")).toBeVisible();
     await page.getByTestId("consumer-shop-next-step2").click();
 
-    // Step 2: Fill NIT & Razon Social -> Generate Verified QR
+    // Step 2: Verify adjustable minimum order feature + Fill NIT & Razon Social -> Generate Verified QR
     await expect(page.getByTestId("consumer-shop-step-2")).toBeVisible();
+    await expect(page.getByTestId("consumer-min-order-card")).toContainText("Bs 30,00");
+    await page.getByTestId("consumer-min-order-toggle").click();
+    await page.getByTestId("consumer-min-preset-0").click();
+    await expect(page.getByTestId("consumer-min-order-card")).toContainText("sin mínimo");
+    await page.getByTestId("consumer-min-preset-3000").click();
+    await expect(page.getByTestId("consumer-min-order-card")).toContainText("Bs 30,00");
+    expect(
+      (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
+        .violations
+    ).toEqual([]);
     await page.getByTestId("consumer-cart-nit-input").fill("7654321");
     await page.getByTestId("consumer-cart-razon-input").fill("Elena Rojas");
     await page.getByTestId("consumer-generate-cart-qr-btn").click();

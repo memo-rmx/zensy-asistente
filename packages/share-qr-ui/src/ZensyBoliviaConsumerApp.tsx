@@ -340,6 +340,9 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
   const [cartLines, setCartLines] = useState<CartLineItem[]>([]);
   const [buyerNit, setBuyerNit] = useState<string>("4829104");
   const [buyerRazonSocial, setBuyerRazonSocial] = useState<string>("Elena Rojas");
+  const [minOrderMinor, setMinOrderMinor] = useState<number>(3_000);
+  const [showMinOrderConfig, setShowMinOrderConfig] = useState<boolean>(false);
+  const [customMinBsInput, setCustomMinBsInput] = useState<string>("30");
   const [shopBusy, setShopBusy] = useState<boolean>(false);
   const [step3VaultItem, setStep3VaultItem] = useState<VaultQrItem | null>(null);
   const [step3RawQr, setStep3RawQr] = useState<string>("");
@@ -420,8 +423,13 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
       pasanakuNotebooks: srv.pasanakuNotebooks ?? prev.pasanakuNotebooks,
       gremialEntries: srv.gremialEntries ?? prev.gremialEntries,
       gremialSummary: srv.gremialSummary ?? prev.gremialSummary,
-      valid120dRcIva13Minor: srv.valid120dRcIva13Minor ?? prev.valid120dRcIva13Minor
+      valid120dRcIva13Minor: srv.valid120dRcIva13Minor ?? prev.valid120dRcIva13Minor,
+      cartMinSubtotalMinor: srv.cartMinSubtotalMinor ?? prev.cartMinSubtotalMinor
     }));
+    if (typeof srv.cartMinSubtotalMinor === "number" && srv.cartMinSubtotalMinor >= 0) {
+      setMinOrderMinor(srv.cartMinSubtotalMinor);
+      setCustomMinBsInput(String(Math.round(srv.cartMinSubtotalMinor / 100)));
+    }
   }, []);
 
   const refreshState = useCallback(async (): Promise<BoliviaWorkspaceSnapshot | null> => {
@@ -628,7 +636,7 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
       const q = (queryOverride ?? shopQuery).trim();
       const city = cityOverride ?? shopCity;
       if (!q) {
-        setToast("Escribe un producto de cuidado personal, por ejemplo Bloqueador solar.");
+        setToast("Escribe el producto que buscas, por ejemplo Aspirina o Bloqueador solar.");
         return;
       }
       setShopSearching(true);
@@ -645,20 +653,6 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
           }
         }
         const low = q.toLowerCase();
-        const isRx = /amoxicilina|ibuprofeno|antibiot|receta|clonazepam/.test(low);
-        if (isRx) {
-          setCompareData({
-            query: q,
-            city,
-            cacheHit: false,
-            blockedRxCount: 1,
-            politenessNoticeEs:
-              "Por tu seguridad, solo comparamos productos de cuidado personal de venta libre (sin receta médica).",
-            farmacorpOffers: [],
-            chavezOffers: []
-          });
-          return;
-        }
         const feeFc = deliveryFeeFor("farmacorp", city);
         const feeCh = deliveryFeeFor("chavez", city);
         const matchFn = (o: PharmacyOffer) =>
@@ -903,6 +897,27 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
     );
   }
 
+  async function handleUpdateMinOrder(nextMinor: number) {
+    const safeMinor = Math.max(0, Math.min(500_000, Math.round(nextMinor)));
+    setMinOrderMinor(safeMinor);
+    setCustomMinBsInput(String(Math.round(safeMinor / 100)));
+    if (apiBaseUrl !== undefined) {
+      const res = await apiCallJson<{ minSubtotalMinor?: number }>(
+        "/api/bolivia/v1/cart-order-policy",
+        "POST",
+        { minSubtotalMinor: safeMinor }
+      );
+      if (typeof res?.minSubtotalMinor === "number") {
+        setMinOrderMinor(res.minSubtotalMinor);
+      }
+    }
+    setToast(
+      safeMinor === 0
+        ? "Pedido mínimo ajustado: sin mínimo (puedes pedir desde cualquier monto)."
+        : `Pedido mínimo ajustado a ${formatMoneyMinor(safeMinor)}.`
+    );
+  }
+
   async function handleGenerateVerifiedCartQr() {
     if (cartLines.length === 0 || !activeCartMerchant) {
       setToast("Agrega al menos un producto antes de continuar.");
@@ -914,8 +929,10 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
       return;
     }
     const cleanRazon = buyerRazonSocial.trim() || "SIN NOMBRE";
-    if (cartSubtotalMinor < 3_000) {
-      setToast("El pedido mínimo en farmacia online es de Bs 30,00.");
+    if (cartSubtotalMinor < minOrderMinor) {
+      setToast(
+        `Tu pedido actual (${formatMoneyMinor(cartSubtotalMinor)}) está por debajo del mínimo configurado (${formatMoneyMinor(minOrderMinor)}). Agrega más unidades o ajusta el mínimo.`
+      );
       return;
     }
     setShopBusy(true);
@@ -1095,12 +1112,13 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
     setAssistantInput("");
     setAssistantBusy(true);
     try {
-      if (/bloqueador|solar|farmacia|farmacorp|ch[aá]vez/i.test(prompt)) {
-        setShopQuery(prompt.replace(/^buscar\s+/i, ""));
+      if (/aspirina|paracetamol|ibuprofeno|vitamina|bloqueador|solar|farmacia|farmacorp|ch[aá]vez/i.test(prompt)) {
+        const cleanedQuery = prompt.replace(/^buscar\s+/i, "");
+        setShopQuery(cleanedQuery);
         setActiveTab("shop");
         setShopStep(1);
-        void runPharmacySearch(prompt.replace(/^buscar\s+/i, ""));
-        setAssistantReply("Abrí Comprar con los precios actualizados de Farmacorp y Farmacias Chávez.");
+        void runPharmacySearch(cleanedQuery);
+        setAssistantReply("Abrí Comprar con el catálogo actualizado de Farmacorp y Farmacias Chávez.");
         return;
       }
       const looksLikeDraft = /\b\d{1,5}(?:[.,]\d{1,2})?\s*(?:bs|bolivianos?)\b/i.test(prompt);
@@ -2044,7 +2062,7 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                       }}
                     >
                       <label htmlFor="consumer-shop-search" style={{ position: "absolute", left: "-9999px" }}>
-                        Buscar producto de cuidado personal
+                        Buscar producto en Farmacorp y Farmacias Chávez
                       </label>
                       <input
                         id="consumer-shop-search"
@@ -2052,7 +2070,7 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                         type="text"
                         value={shopQuery}
                         onChange={(e) => setShopQuery(e.target.value)}
-                        placeholder="Ej. Bloqueador solar, Vitamina C, Jabón"
+                        placeholder="Ej. Aspirina, Bloqueador solar, Vitamina C"
                         style={{ ...inputStyle, flex: "2 1 200px" }}
                       />
                       <label htmlFor="consumer-shop-city" style={{ position: "absolute", left: "-9999px" }}>
@@ -2085,22 +2103,6 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                       </button>
                     </form>
 
-                    {compareData?.blockedRxCount ? (
-                      <div
-                        style={{
-                          padding: "12px 14px",
-                          borderRadius: "12px",
-                          backgroundColor: colors.warnBg,
-                          color: colors.warnText,
-                          fontSize: "13px",
-                          fontWeight: 600,
-                          marginBottom: "14px"
-                        }}
-                      >
-                        Por tu seguridad, solo mostramos productos de cuidado personal de venta libre (sin receta médica).
-                      </div>
-                    ) : null}
-
                     {compareData && (
                       <div
                         style={{
@@ -2112,12 +2114,16 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                         {[
                           {
                             title: "Farmacorp",
-                            subtitle: compareData.cacheHit ? "Precios en vivo (caché 30 min)" : "Precios en vivo",
+                            subtitle:
+                              compareData.farmacorpOffers[0]?.dataSourceBadgeEs ??
+                              (compareData.cacheHit ? "Precios en vivo (caché 30 min)" : "Precios en vivo"),
                             offers: compareData.farmacorpOffers
                           },
                           {
                             title: "Farmacias Chávez",
-                            subtitle: "Catálogo verificado de entrega",
+                            subtitle:
+                              compareData.chavezOffers[0]?.dataSourceBadgeEs ??
+                              (compareData.cacheHit ? "Precios en vivo (caché 30 min)" : "Precios en vivo"),
                             offers: compareData.chavezOffers
                           }
                         ].map((col) => (
@@ -2128,7 +2134,7 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                             </div>
                             {col.offers.length === 0 ? (
                               <div style={{ ...moneyCardStyle, fontSize: "13px", color: colors.muted }}>
-                                No encontramos resultados de venta libre para esa búsqueda en {col.title}.
+                                No encontramos resultados publicados para esa búsqueda en {col.title}.
                               </div>
                             ) : (
                               col.offers.slice(0, 4).map((offer) => {
@@ -2314,6 +2320,116 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                         <span>Total a pagar</span>
                         <span>{formatMoneyMinor(cartTotalMinor)}</span>
                       </div>
+                    </div>
+
+                    {/* Adjustable Minimum Order Feature (Default Bs 30,00) */}
+                    <div
+                      data-testid="consumer-min-order-card"
+                      style={{
+                        ...moneyCardStyle,
+                        backgroundColor:
+                          cartSubtotalMinor < minOrderMinor ? colors.warnBg : colors.subtleBg,
+                        color: cartSubtotalMinor < minOrderMinor ? colors.warnText : colors.text,
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "10px"
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          flexWrap: "wrap",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: "8px"
+                        }}
+                      >
+                        <div style={{ fontSize: "13px", fontWeight: 700 }}>
+                          {minOrderMinor === 0
+                            ? "Pedido mínimo: sin mínimo (Bs 0,00)"
+                            : cartSubtotalMinor >= minOrderMinor
+                              ? `✓ Pedido mínimo cumplido (${formatMoneyMinor(minOrderMinor)})`
+                              : `Pedido mínimo: ${formatMoneyMinor(minOrderMinor)} · Te faltan ${formatMoneyMinor(minOrderMinor - cartSubtotalMinor)} en productos`}
+                        </div>
+                        <button
+                          type="button"
+                          data-testid="consumer-min-order-toggle"
+                          onClick={() => setShowMinOrderConfig((v) => !v)}
+                          style={{
+                            ...secondaryBtnStyle,
+                            minHeight: "38px",
+                            padding: "6px 12px",
+                            fontSize: "12px"
+                          }}
+                        >
+                          {showMinOrderConfig ? "Ocultar ajuste" : "Ajustar mínimo"}
+                        </button>
+                      </div>
+
+                      {showMinOrderConfig && (
+                        <div
+                          data-testid="consumer-min-order-controls"
+                          style={{
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: "10px",
+                            paddingTop: "8px",
+                            borderTop: `1px solid ${colors.border}`
+                          }}
+                        >
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+                            {[
+                              { minor: 3_000, label: "Bs 30 (Estándar)" },
+                              { minor: 0, label: "Sin mínimo (Bs 0)" },
+                              { minor: 1_500, label: "Bs 15" },
+                              { minor: 5_000, label: "Bs 50" }
+                            ].map((p) => {
+                              const active = minOrderMinor === p.minor;
+                              return (
+                                <button
+                                  key={p.minor}
+                                  type="button"
+                                  data-testid={`consumer-min-preset-${p.minor}`}
+                                  onClick={() => void handleUpdateMinOrder(p.minor)}
+                                  style={{
+                                    ...(active ? primaryBtnStyle : secondaryBtnStyle),
+                                    minHeight: "38px",
+                                    padding: "6px 12px",
+                                    fontSize: "12px"
+                                  }}
+                                >
+                                  {p.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
+                            <label htmlFor="consumer-custom-min-bs" style={{ fontSize: "12px", fontWeight: 700 }}>
+                              Otro monto mínimo (Bs):
+                            </label>
+                            <input
+                              id="consumer-custom-min-bs"
+                              type="number"
+                              min={0}
+                              max={5000}
+                              value={customMinBsInput}
+                              onChange={(e) => setCustomMinBsInput(e.target.value)}
+                              style={{ ...inputStyle, width: "110px", minHeight: "38px", padding: "6px 10px" }}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const parsed = Number(customMinBsInput);
+                                if (!Number.isFinite(parsed) || parsed < 0) return;
+                                void handleUpdateMinOrder(Math.round(parsed * 100));
+                              }}
+                              style={{ ...secondaryBtnStyle, minHeight: "38px", padding: "6px 12px", fontSize: "12px" }}
+                            >
+                              Aplicar
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     <div

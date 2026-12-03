@@ -2562,6 +2562,15 @@ class BoliviaAiServiceAndHttpBridgeTest {
           ex.sendResponseHeaders(200, resp.size.toLong())
           ex.responseBody.use { it.write(resp) }
         }
+        val chavezWebHits = java.util.concurrent.atomic.AtomicInteger(0)
+        loopbackChannels.createContext("/chavez-search") { ex ->
+          chavezWebHits.incrementAndGet()
+          val resp =
+              """<html><body><script>self.__next_f.push([1,"{\"product\":{\"name\":\"Aspirina 500 Mg Acido Acetilsalicilico X Tableta\",\"price\":0.62,\"sku\":\"2078\",\"ean\":[\"7793640211396\"],\"isActive\":true,\"isAvailable\":true,\"slug\":\"aspirina-500-mg-2078\"}}"])</script></body></html>"""
+                  .toByteArray()
+          ex.sendResponseHeaders(200, resp.size.toLong())
+          ex.responseBody.use { it.write(resp) }
+        }
         loopbackChannels.createContext("/chavez-partner") { ex ->
           val resp =
               """{"items":[{"sku":"CH-PRT-SUN50","title":"Bloqueador Solar Dermosolar FPS 50+ 50ml","price":"81.00"}]}"""
@@ -2763,33 +2772,35 @@ class BoliviaAiServiceAndHttpBridgeTest {
           svc.updateOperationalLegalConsent(emailSess.userId, "AI_TRAINING_OPT_IN_BO", true)
           svc.operationalEngine.isAiTrainingOptInActive(emailSess.userId) shouldBe true
 
-          // Polite multi-pharmacy search: Shopify JSON + 30m cache + SB-16 RX block + Chávez
-          // comparison
+          // Polite multi-pharmacy search: Farmacorp Shopify + Chávez Live Web + 30m cache +
+          // transparent web catalog + adjustable minimum order policy
           val politeAdapter =
               ChavezAndFarmacorpCatalogAdapter(
                   enableLiveFarmacorpShopify = true,
                   farmacorpSuggestUrl = "http://127.0.0.1:$chPort/farmacorp-suggest",
+                  enableLiveChavezWeb = true,
+                  chavezWebSearchUrl = "http://127.0.0.1:$chPort/chavez-search",
               )
-          val cmp1 = politeAdapter.compareAcrossPharmacies(BoliviaCityCode.SCZ, "Bloqueador solar")
+          val cmp1 = politeAdapter.compareAcrossPharmacies(BoliviaCityCode.SCZ, "Aspirina")
           cmp1.cacheHit shouldBe false
-          cmp1.blockedRxCount shouldBe 1
-          cmp1.farmacorpOffers.size shouldBe 1
-          cmp1.farmacorpOffers.first().sku shouldBe "FC-SHP-7770108105046"
-          cmp1.farmacorpOffers.first().unitPriceMinor shouldBe 14_450L
-          cmp1.chavezOffers.any { it.sku == "CH-SUN-50" } shouldBe true
+          cmp1.blockedRxCount shouldBe 0
+          cmp1.farmacorpOffers.size shouldBe 2
+          cmp1.farmacorpOffers.any { it.sku == "FC-SHP-7770108105046" } shouldBe true
+          cmp1.chavezOffers.size shouldBe 1
+          cmp1.chavezOffers.first().sku shouldBe "CH-WEB-2078"
+          cmp1.chavezOffers.first().unitPriceMinor shouldBe 62L
           shopifyHits.get() shouldBe 1
-          // 2nd call hits 30m cache -> ZERO additional requests to Farmacorp!
-          val cmp2 = politeAdapter.compareAcrossPharmacies(BoliviaCityCode.LPZ, "bloqueador solar")
+          chavezWebHits.get() shouldBe 1
+          // 2nd call hits 30m cache -> ZERO additional requests to Farmacorp or Chávez!
+          val cmp2 = politeAdapter.compareAcrossPharmacies(BoliviaCityCode.LPZ, "aspirina")
           cmp2.cacheHit shouldBe true
           shopifyHits.get() shouldBe 1
-          // RX search blocked fail-closed by SB-16
-          val rxBlocked = politeAdapter.compareAcrossPharmacies(BoliviaCityCode.SCZ, "Amoxicilina")
-          rxBlocked.blockedRxCount shouldBe 1
-          rxBlocked.farmacorpOffers.size shouldBe 0
+          chavezWebHits.get() shouldBe 1
           // Optional Chávez Partner API feed works cleanly when configured
           val partnerChavezAdapter =
               ChavezAndFarmacorpCatalogAdapter(
                   enableLiveFarmacorpShopify = false,
+                  enableLiveChavezWeb = false,
                   chavezPartnerFeedUrl = "http://127.0.0.1:$chPort/chavez-partner",
                   chavezPartnerToken = "tok_chv",
               )
@@ -2797,15 +2808,41 @@ class BoliviaAiServiceAndHttpBridgeTest {
               partnerChavezAdapter.compareAcrossPharmacies(BoliviaCityCode.SCZ, "Bloqueador solar")
           cmpPartner.chavezOffers.first().sku shouldBe "CH-PRT-SUN50"
 
-          // Build real verified Farmacorp QR using dynamically discovered Shopify SKU!
+          // Build real verified Farmacorp & Chávez QRs using dynamically discovered SKUs +
+          // adjustable minimum order (default Bs 30.00 -> adjustable to Bs 0.00)!
           val liveCatalogSvc =
               BoliviaAiWorkspaceService(
                   qrRail = SyntheticTesabizQrRailAdapter(),
                   catalogPort = politeAdapter,
               )
+          val elenaUid = UserId("persona_elena_scz")
+          liveCatalogSvc.snapshot(elenaUid).cartMinSubtotalMinor shouldBe 3_000L
+          // Default Bs 30.00 minimum blocks 1x Aspirina (Bs 0.62 = 62 minor)
+          shouldThrow<IllegalArgumentException> {
+            liveCatalogSvc.buildAndVerifyChavezPaymentLinkQr(
+                elenaUid,
+                BoliviaCityCode.SCZ,
+                mapOf("CH-WEB-2078" to 1),
+                "ELENA FLORES",
+                "4829104",
+            )
+          }
+          // Lowering configurable minimum to 0 allows 1x Aspirina (Bs 0.62 + Bs 12.00 delivery)
+          liveCatalogSvc.updateCartMinSubtotalMinor(elenaUid, 0L) shouldBe 0L
+          val (_, chAspirinaVault) =
+              liveCatalogSvc.buildAndVerifyChavezPaymentLinkQr(
+                  elenaUid,
+                  BoliviaCityCode.SCZ,
+                  mapOf("CH-WEB-2078" to 1),
+                  "ELENA FLORES",
+                  "4829104",
+              )
+          chAspirinaVault.decryptedCobro!!.importeMinor shouldBe 1_262L
+          liveCatalogSvc.updateCartMinSubtotalMinor(elenaUid, 3_000L) shouldBe 3_000L
+
           val (_, dynVault) =
               liveCatalogSvc.buildAndVerifyFarmacorpCartQr(
-                  UserId("persona_elena_scz"),
+                  elenaUid,
                   BoliviaCityCode.SCZ,
                   mapOf("FC-SHP-7770108105046" to 1),
                   "ELENA FLORES",
@@ -2814,12 +2851,26 @@ class BoliviaAiServiceAndHttpBridgeTest {
           // Assistant turn handles "Bloqueador solar" passing NumberCheck cleanly!
           val sunTurn =
               liveCatalogSvc.handleScopedAssistantTurn(
-                  UserId("persona_elena_scz"),
-                  "Buscar bloqueador solar en Farmacorp y Chávez",
-                  false)
+                  elenaUid, "Buscar bloqueador solar en Farmacorp y Chávez", false)
           sunTurn.replyMarkdown shouldContain "Farmacorp"
           sunTurn.replyMarkdown shouldContain "Chávez"
           liveCatalogSvc.sqlRepo.close()
+
+          // Exercise HTTP POST /api/bolivia/v1/cart-order-policy
+          val policyResp =
+              client.send(
+                  HttpRequest.newBuilder(
+                          URI("http://127.0.0.1:$port/api/bolivia/v1/cart-order-policy"))
+                      .header("Cookie", emailCookie)
+                      .header("Origin", "http://127.0.0.1:$port")
+                      .header("Content-Type", "application/json")
+                      .POST(HttpRequest.BodyPublishers.ofString("""{"minSubtotalMinor":1500}"""))
+                      .build(),
+                  HttpResponse.BodyHandlers.ofString(),
+              )
+          policyResp.statusCode() shouldBe 200
+          policyResp.body() shouldContain "1500"
+          svc.updateCartMinSubtotalMinor(emailSess.userId, 3_000L)
 
           // HTTP GET /api/bolivia/v1/catalog/personal-care-compare returns both Farmacorp & Chávez
           val cmpHttp =

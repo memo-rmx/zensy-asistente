@@ -172,6 +172,16 @@ data class FarmacorpCartHttpResp(
 )
 
 @Serializable
+data class CartOrderPolicyHttpReq(
+    val minSubtotalMinor: Long,
+)
+
+@Serializable
+data class CartOrderPolicyHttpResp(
+    val minSubtotalMinor: Long,
+)
+
+@Serializable
 data class WhatsAppTurnHttpReq(
     val messageText: String,
     val targetVaultItemIdForSign: String? = null,
@@ -777,6 +787,13 @@ class BoliviaAiHttpBridgeServer(
             service.buildAndVerifyChavezPaymentLinkQr(
                 uid, req.city, req.quantitiesBySku, req.buyerRazonSocial, req.buyerNit)
         json.encodeToString(FarmacorpCartHttpResp(handoff, vaultItem))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/cart-order-policy") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<CartOrderPolicyHttpReq>(body)
+        val updated = service.updateCartMinSubtotalMinor(uid, req.minSubtotalMinor)
+        json.encodeToString(CartOrderPolicyHttpResp(minSubtotalMinor = updated))
       }
     }
     srv.createContext("/api/bolivia/v1/catalog/personal-care-compare") { ex ->
