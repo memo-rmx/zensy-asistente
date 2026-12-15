@@ -304,6 +304,65 @@ data class ZensyOidcStartHttpReq(
 )
 
 @Serializable
+data class ShoppingPlanBasketHttpReq(
+    val city: BoliviaCityCode = BoliviaCityCode.SCZ,
+    val rawPrompt: String = "",
+    val items: List<ShoppingBasketItemReq> = emptyList(),
+    val maxBudgetMinor: Long? = null,
+    val occasion: String? = null,
+    val peopleCount: Int? = null,
+    val allowLlm: Boolean = true,
+)
+
+@Serializable
+data class ShoppingVoiceToBasketHttpReq(
+    val city: BoliviaCityCode = BoliviaCityCode.SCZ,
+    val audioBase64: String = "",
+    val mimeType: String = "audio/webm",
+    val fallbackTranscriptEs: String = "",
+)
+
+@Serializable
+data class ShoppingPhotoToBasketHttpReq(
+    val city: BoliviaCityCode = BoliviaCityCode.SCZ,
+    val imageDataUrl: String = "",
+    val hintEs: String = "",
+)
+
+@Serializable
+data class ShoppingOccasionPlanHttpReq(
+    val city: BoliviaCityCode = BoliviaCityCode.SCZ,
+    val occasion: String = "churrasco",
+    val peopleCount: Int = 10,
+    val maxBudgetMinor: Long? = 65_000L,
+)
+
+@Serializable
+data class SaveShoppingListHttpReq(
+    val nameEs: String,
+    val city: BoliviaCityCode = BoliviaCityCode.SCZ,
+    val items: List<SavedShoppingListItemDto>,
+)
+
+@Serializable
+data class HipervaleOptimizeHttpReq(
+    val city: BoliviaCityCode = BoliviaCityCode.SCZ,
+    val voucherFaceBob: Int = 350,
+    val lines: List<HipervaleBasketLineDto> = emptyList(),
+)
+
+@Serializable
+data class HipervaleIssueHttpReq(
+    val mode: String = "B2C_FAMILY_DIASPORA",
+    val city: BoliviaCityCode = BoliviaCityCode.SCZ,
+    val faceValueBob: Int = 350,
+    val beneficiaryName: String = "Familia en Santa Cruz",
+    val senderName: String = "Titular Zensy",
+    val splitCount: Int = 1,
+    val aisleChecklist: List<HipervaleBasketLineDto> = emptyList(),
+)
+
+@Serializable
 data class ZensyOidcExchangeHttpReq(
     val state: String,
     val code: String,
@@ -912,6 +971,138 @@ class BoliviaAiHttpBridgeServer(
         val req = json.decodeFromString<VoiceTranscribeDraftHttpReq>(body)
         json.encodeToString(
             service.transcribeAndDraftVoiceAudio(uid, req.audioBase64, req.mimeType))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/shopping/plan-basket") { ex ->
+      if (!allowPublicRateLimit(ex, "shop_plan", maxCalls = 24, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<ShoppingPlanBasketHttpReq>(body)
+        json.encodeToString(
+            service.planAgenticShoppingBasket(
+                userId = uid,
+                city = req.city,
+                rawPrompt = req.rawPrompt,
+                items = req.items,
+                maxBudgetMinor = req.maxBudgetMinor,
+                occasion = req.occasion,
+                peopleCount = req.peopleCount,
+                allowLlm = req.allowLlm,
+            ))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/shopping/voice-to-basket") { ex ->
+      if (!allowPublicRateLimit(ex, "shop_voice", maxCalls = 10, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
+      handlePost(ex, maxBytes = 4_500_000) { uid, body ->
+        if (!allowKeyedRateLimit("shop_voice_user:${uid.value}", maxCalls = 8, windowMs = 60_000L)) {
+          throw SecurityException("RATE_LIMIT_EXCEEDED")
+        }
+        val req = json.decodeFromString<ShoppingVoiceToBasketHttpReq>(body)
+        json.encodeToString(
+            service.voiceToShoppingBasket(
+                userId = uid,
+                city = req.city,
+                audioBase64 = req.audioBase64,
+                mimeType = req.mimeType,
+                fallbackTranscriptEs = req.fallbackTranscriptEs,
+            ))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/shopping/photo-to-basket") { ex ->
+      if (!allowPublicRateLimit(ex, "shop_photo", maxCalls = 10, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
+      handlePost(ex, maxBytes = 5_500_000) { uid, body ->
+        if (!allowKeyedRateLimit("shop_photo_user:${uid.value}", maxCalls = 8, windowMs = 60_000L)) {
+          throw SecurityException("RATE_LIMIT_EXCEEDED")
+        }
+        val req = json.decodeFromString<ShoppingPhotoToBasketHttpReq>(body)
+        json.encodeToString(
+            service.photoToShoppingBasket(
+                userId = uid,
+                city = req.city,
+                imageDataUrl = req.imageDataUrl,
+                hintEs = req.hintEs,
+            ))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/shopping/occasion-plan") { ex ->
+      if (!allowPublicRateLimit(ex, "shop_occ", maxCalls = 24, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<ShoppingOccasionPlanHttpReq>(body)
+        json.encodeToString(
+            service.planOccasionShoppingBasket(
+                userId = uid,
+                city = req.city,
+                occasion = req.occasion,
+                peopleCount = req.peopleCount,
+                maxBudgetMinor = req.maxBudgetMinor,
+            ))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/shopping/saved-lists") { ex ->
+      if (ex.requestMethod == "GET") {
+        handleGet(ex) { uid -> json.encodeToString(service.listSavedShoppingBaskets(uid)) }
+      } else {
+        handlePost(ex) { uid, body ->
+          val req = json.decodeFromString<SaveShoppingListHttpReq>(body)
+          json.encodeToString(
+              service.saveRecurringShoppingBasket(uid, req.nameEs, req.city, req.items))
+        }
+      }
+    }
+    srv.createContext("/api/bolivia/v1/hipervale/optimize-basket") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<HipervaleOptimizeHttpReq>(body)
+        json.encodeToString(
+            service.optimizeHipervaleBasket(uid, req.city, req.voucherFaceBob, req.lines))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/hipervale/issue-from-basket") { ex ->
+      if (!allowPublicRateLimit(ex, "hv_issue_ip", maxCalls = 10, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
+      handlePost(ex) { uid, body ->
+        if (!allowKeyedRateLimit("hv_issue:${uid.value}", maxCalls = 5, windowMs = 60_000L)) {
+          throw SecurityException("RATE_LIMIT_EXCEEDED")
+        }
+        val req = json.decodeFromString<HipervaleIssueHttpReq>(body)
+        val host = ex.requestHeaders.getFirst("Host")?.trim().orEmpty()
+        val baseUrl =
+            if (isHttpsRequest(ex) && host.isNotEmpty()) "https://$host" else ""
+        json.encodeToString(
+            service.issueHipervaleFromBasket(
+                userId = uid,
+                mode = req.mode,
+                city = req.city,
+                faceValueBob = req.faceValueBob,
+                beneficiaryName = req.beneficiaryName,
+                senderName = req.senderName,
+                splitCount = req.splitCount,
+                aisleChecklist = req.aisleChecklist,
+                publicBaseUrl = baseUrl,
+            ))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/hipervale/view") { ex ->
+      if (!allowPublicRateLimit(ex, "hv_view", maxCalls = 30, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
+      handlePublicGet(ex) {
+        val params = parseQueryParams(ex)
+        val token = params["token"].orEmpty()
+        json.encodeToString(service.viewSignedHipervalePublic(token))
       }
     }
     srv.createContext("/api/bolivia/v1/siat-confirm-qr-amount") { ex ->
@@ -1653,6 +1844,8 @@ class BoliviaAiHttpBridgeServer(
     }
     try {
       respondJson(ex, 200, block())
+    } catch (_: NoSuchElementException) {
+      respondJson(ex, 404, """{"error":"NOT_FOUND"}""")
     } catch (se: SecurityException) {
       val code = sanitizeErrorCode(se)
       respondJson(

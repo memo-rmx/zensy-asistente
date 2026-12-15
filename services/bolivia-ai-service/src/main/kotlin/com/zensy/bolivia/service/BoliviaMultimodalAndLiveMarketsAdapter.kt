@@ -657,6 +657,13 @@ data class LiveSupermarketOfferDto(
     val available: Boolean,
     val dataSourceBadgeEs: String,
     val officialProductUrl: String,
+    val pricePublicOnWeb: Boolean = true,
+    val normalizedUnitPriceMinor: Long? = null,
+    val normalizedUnitLabelEs: String = "",
+    val formatSavingBadgeEs: String = "",
+    val branchLabelEs: String = "",
+    val cartPermalinkUrl: String? = null,
+    val whatsappOrderUrl: String? = null,
 )
 
 @Serializable
@@ -667,6 +674,9 @@ data class SupermarketComparisonDto(
     val fidalgaOffers: List<LiveSupermarketOfferDto>,
     val referenceChainOffers: List<LiveSupermarketOfferDto>,
     val politenessNoticeEs: String,
+    val hipermaxiOffers: List<LiveSupermarketOfferDto> = emptyList(),
+    val icNorteOffers: List<LiveSupermarketOfferDto> = emptyList(),
+    val amarketOffers: List<LiveSupermarketOfferDto> = emptyList(),
 )
 
 class PoliteBoliviaMultiMarketComparator(
@@ -713,6 +723,14 @@ class PoliteBoliviaMultiMarketComparator(
   private val circuitDismac = AtomicLong(0L)
   private val circuitTiendaAmiga = AtomicLong(0L)
   private val circuitFidalga = AtomicLong(0L)
+  val fourSupermarketsAdapter: PoliteFourSupermarketsCatalogAdapter by lazy {
+    PoliteFourSupermarketsCatalogAdapter(
+        enableLiveMarkets = enableLiveMarkets,
+        fidalgaSuggestUrl = fidalgaSuggestUrl,
+        clockMs = clockMs,
+        sleepOnLiveMissMs = if (enableLiveMarkets) 250L else 0L,
+    )
+  }
 
   private fun foldAsciiLower(raw: String): String =
       Normalizer.normalize(raw, Normalizer.Form.NFD)
@@ -1001,148 +1019,5 @@ class PoliteBoliviaMultiMarketComparator(
   fun compareSupermarketBasket(
       city: BoliviaCityCode,
       rawQuery: String,
-  ): SupermarketComparisonDto {
-    val cleanQ =
-        UntrustedTextSanitizer.sanitizeForDisplay(rawQuery).trim().take(64).ifEmpty { "leche" }
-    val nowMs = clockMs()
-    val cacheKey = "fidalga:" + foldAsciiLower(cleanQ).replace(Regex("\\s+"), " ").trim()
-    val delivery =
-        if (city in setOf(BoliviaCityCode.SCZ, BoliviaCityCode.LPZ, BoliviaCityCode.CBBA)) 1_500L
-        else 2_000L
-
-    var hit = false
-    var fidalgaOffers: List<LiveSupermarketOfferDto> = emptyList()
-
-    superCache[cacheKey]?.let { c ->
-      if (nowMs - c.fetchedAtMs < CACHE_TTL_MS) {
-        hit = true
-        fidalgaOffers =
-            c.offers.map {
-              it.copy(
-                  deliveryFeeMinor = delivery,
-                  totalDeliveredMinor = Math.addExact(it.unitPriceMinor, delivery),
-              )
-            }
-      } else {
-        superCache.remove(cacheKey)
-      }
-    }
-
-    if (!hit &&
-        enableLiveMarkets &&
-        isAllowedEndpoint(fidalgaSuggestUrl) &&
-        nowMs >= circuitFidalga.get() &&
-        tryAcquireSlot(slotsFidalga, nowMs)) {
-      val sep = if (fidalgaSuggestUrl.contains('?')) "&" else "?"
-      val fullUrl =
-          "$fidalgaSuggestUrl${sep}q=${URLEncoder.encode(cleanQ, StandardCharsets.UTF_8)}" +
-              "&resources%5Btype%5D=product&resources%5Blimit%5D=5"
-      fidalgaOffers =
-          runCatching {
-                val req =
-                    HttpRequest.newBuilder(URI.create(fullUrl))
-                        .timeout(Duration.ofMillis(4_500L))
-                        .header("User-Agent", POLITE_UA)
-                        .header("Accept", "application/json")
-                        .GET()
-                        .build()
-                val resp = httpClient.send(req, HttpResponse.BodyHandlers.ofInputStream())
-                if (resp.statusCode() == 429 ||
-                    resp.statusCode() == 403 ||
-                    resp.statusCode() >= 500) {
-                  circuitFidalga.set(nowMs + CIRCUIT_COOLDOWN_MS)
-                  resp.body().close()
-                  return@runCatching emptyList()
-                }
-                if (resp.statusCode() !in 200..299) {
-                  resp.body().close()
-                  return@runCatching emptyList()
-                }
-                val body = readBoundedString(resp.body())
-                val products =
-                    json
-                        .parseToJsonElement(body)
-                        .jsonObject["resources"]
-                        ?.jsonObject
-                        ?.get("results")
-                        ?.jsonObject
-                        ?.get("products") as? JsonArray ?: return@runCatching emptyList()
-                products.take(5).mapNotNull { el ->
-                  val o = el as? JsonObject ?: return@mapNotNull null
-                  val title =
-                      UntrustedTextSanitizer.sanitizeForDisplay(
-                              o["title"]?.jsonPrimitive?.contentOrNull.orEmpty())
-                          .take(110)
-                          .trim()
-                  val priceMinor = parseBsMinor(o["price"]?.jsonPrimitive?.contentOrNull)
-                  if (title.length < 3 || priceMinor == null) return@mapNotNull null
-                  val handle =
-                      o["handle"]
-                          ?.jsonPrimitive
-                          ?.contentOrNull
-                          ?.replace(Regex("[^A-Za-z0-9_\\-]"), "")
-                          .orEmpty()
-                  val sku =
-                      "FID-" + handle.ifEmpty { Sha256Hex.of(title).take(8) }.take(16).uppercase()
-                  LiveSupermarketOfferDto(
-                      merchantId = "fidalga",
-                      merchantDisplayName = "Supermercados Fidalga",
-                      sku = sku,
-                      sanitizedTitle = title,
-                      unitPriceMinor = priceMinor,
-                      deliveryFeeMinor = delivery,
-                      totalDeliveredMinor = Math.addExact(priceMinor, delivery),
-                      available = o["available"]?.jsonPrimitive?.booleanOrNull ?: true,
-                      dataSourceBadgeEs = "Web Pública Fidalga · Cache 30m",
-                      officialProductUrl =
-                          if (handle.isNotEmpty()) "https://www.fidalga.com/products/$handle"
-                          else "https://www.fidalga.com",
-                  )
-                }
-              }
-              .getOrDefault(emptyList())
-      if (fidalgaOffers.isNotEmpty()) {
-        if (superCache.size >= MAX_CACHE_ENTRIES) superCache.clear()
-        superCache[cacheKey] = CachedSuper(nowMs, fidalgaOffers)
-      }
-    }
-
-    val refChains =
-        listOf(
-            LiveSupermarketOfferDto(
-                merchantId = "hipermaxi",
-                merchantDisplayName = "Hipermaxi (Referencia ilustrativa)",
-                sku = "HMX-REF-01",
-                sanitizedTitle = "Consulta precio en sucursal Hipermaxi ($cleanQ · sin scraping)",
-                unitPriceMinor = 0L,
-                deliveryFeeMinor = delivery,
-                totalDeliveredMinor = delivery,
-                available = true,
-                dataSourceBadgeEs = "Referencia ilustrativa · Verifica en hipermaxi.com",
-                officialProductUrl = "https://hipermaxi.com",
-            ),
-            LiveSupermarketOfferDto(
-                merchantId = "ketal",
-                merchantDisplayName = "Ketal (Referencia ilustrativa La Paz)",
-                sku = "KTL-REF-01",
-                sanitizedTitle = "Consulta precio en sucursal Ketal ($cleanQ · sin scraping)",
-                unitPriceMinor = 0L,
-                deliveryFeeMinor = delivery,
-                totalDeliveredMinor = delivery,
-                available = true,
-                dataSourceBadgeEs = "Referencia ilustrativa · Verifica en ketal.com.bo",
-                officialProductUrl = "https://www.ketal.com.bo",
-            ),
-        )
-
-    return SupermarketComparisonDto(
-        query = cleanQ,
-        city = city,
-        cacheHit = hit,
-        fidalgaOffers = fidalgaOffers,
-        referenceChainOffers = refChains,
-        politenessNoticeEs =
-            "Consulta Shopify gentil en Fidalga (caché 30 min, máx. 6 req/min, límite 512 KB) + referencia de canasta Hipermaxi/Ketal.",
-    )
-  }
+  ): SupermarketComparisonDto = fourSupermarketsAdapter.compareFourSupermarkets(city, rawQuery)
 }

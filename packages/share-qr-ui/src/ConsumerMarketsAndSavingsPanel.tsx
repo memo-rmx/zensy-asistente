@@ -59,6 +59,13 @@ interface LiveSupermarketOffer {
   available: boolean;
   dataSourceBadgeEs: string;
   officialProductUrl: string;
+  pricePublicOnWeb?: boolean;
+  normalizedUnitPriceMinor?: number | null;
+  normalizedUnitLabelEs?: string;
+  formatSavingBadgeEs?: string;
+  branchLabelEs?: string;
+  cartPermalinkUrl?: string | null;
+  whatsappOrderUrl?: string | null;
 }
 
 interface SupermarketCompareResp {
@@ -68,6 +75,9 @@ interface SupermarketCompareResp {
   fidalgaOffers: LiveSupermarketOffer[];
   referenceChainOffers: LiveSupermarketOffer[];
   politenessNoticeEs: string;
+  hipermaxiOffers?: LiveSupermarketOffer[];
+  icNorteOffers?: LiveSupermarketOffer[];
+  amarketOffers?: LiveSupermarketOffer[];
 }
 
 export interface ConsumerMarketsAndSavingsPanelProps {
@@ -78,6 +88,8 @@ export interface ConsumerMarketsAndSavingsPanelProps {
   colors: MarketPanelColors;
   apiBaseUrl?: string;
   sandboxBearerToken?: string;
+  onLaunchCopilotWithPrompt?: (prompt: string) => void;
+  onLaunchHipervaleWow?: () => void;
 }
 
 const FALLBACK_ELECTRO: ElectroCompareResp = {
@@ -142,47 +154,91 @@ const FALLBACK_SUPER: SupermarketCompareResp = {
   query: "leche",
   city: "SCZ",
   cacheHit: false,
+  hipermaxiOffers: [
+    {
+      merchantId: "hipermaxi",
+      merchantDisplayName: "Hipermaxi",
+      sku: "HMX-PIL-ENT-946",
+      sanitizedTitle: "Leche PIL Entera UHT 946 ml",
+      unitPriceMinor: 720,
+      deliveryFeeMinor: 1_400,
+      totalDeliveredMinor: 2_120,
+      available: true,
+      pricePublicOnWeb: true,
+      normalizedUnitLabelEs: "Bs 7,61/L",
+      branchLabelEs: "Hipermaxi SCZ · Equipetrol",
+      dataSourceBadgeEs: "Catálogo Sucursal Hipermaxi · Cache 60m",
+      officialProductUrl: "https://www.hipermaxi.com"
+    }
+  ],
   fidalgaOffers: [
     {
       merchantId: "fidalga",
       merchantDisplayName: "Supermercados Fidalga",
-      sku: "FID-REF-LECHE",
-      sanitizedTitle: "Leche Entera PIL 946ml (Ref. Fidalga)",
-      unitPriceMinor: 750,
+      sku: "FID-PIL-ENT-946",
+      sanitizedTitle: "Leche PIL Entera UHT 946 ml",
+      unitPriceMinor: 760,
       deliveryFeeMinor: 1_500,
-      totalDeliveredMinor: 2_250,
+      totalDeliveredMinor: 2_260,
       available: true,
-      dataSourceBadgeEs: "Referencia Fidalga",
+      pricePublicOnWeb: true,
+      normalizedUnitLabelEs: "Bs 8,03/L",
+      branchLabelEs: "Fidalga SCZ · Equipetrol",
+      dataSourceBadgeEs: "Web Pública Fidalga · Cache 60m",
       officialProductUrl: "https://www.fidalga.com"
+    }
+  ],
+  icNorteOffers: [
+    {
+      merchantId: "icnorte",
+      merchantDisplayName: "IC Norte",
+      sku: "ICN-PIL-ENT-946",
+      sanitizedTitle: "Leche PIL Entera UHT 946 ml",
+      unitPriceMinor: 740,
+      deliveryFeeMinor: 1_500,
+      totalDeliveredMinor: 2_240,
+      available: true,
+      pricePublicOnWeb: true,
+      normalizedUnitLabelEs: "Bs 7,82/L",
+      branchLabelEs: "IC Norte SCZ · Norte",
+      dataSourceBadgeEs: "Referencia Web Pública IC Norte · Cache 60m",
+      officialProductUrl: "https://www.icnorte.com",
+      whatsappOrderUrl: "https://wa.me/59177001234"
+    }
+  ],
+  amarketOffers: [
+    {
+      merchantId: "amarket",
+      merchantDisplayName: "Amarket",
+      sku: "AMK-PIL-ENT-946",
+      sanitizedTitle: "Leche PIL Entera UHT 946 ml",
+      unitPriceMinor: 790,
+      deliveryFeeMinor: 1_200,
+      totalDeliveredMinor: 1_990,
+      available: true,
+      pricePublicOnWeb: true,
+      normalizedUnitLabelEs: "Bs 8,35/L",
+      branchLabelEs: "Amarket SCZ · Express 24h",
+      dataSourceBadgeEs: "Web Pública Amarket · Cache 60m",
+      officialProductUrl: "https://amarket.com.bo"
     }
   ],
   referenceChainOffers: [
     {
       merchantId: "hipermaxi",
-      merchantDisplayName: "Hipermaxi (Ref.)",
+      merchantDisplayName: "Hipermaxi",
       sku: "HMX-REF-01",
-      sanitizedTitle: "Canasta referencial Hipermaxi (sucursal urbana)",
-      unitPriceMinor: 750,
-      deliveryFeeMinor: 1_500,
-      totalDeliveredMinor: 2_250,
+      sanitizedTitle: "Leche PIL Entera UHT 946 ml",
+      unitPriceMinor: 720,
+      deliveryFeeMinor: 1_400,
+      totalDeliveredMinor: 2_120,
       available: true,
-      dataSourceBadgeEs: "Referencia verificada Hipermaxi",
-      officialProductUrl: "https://hipermaxi.com"
-    },
-    {
-      merchantId: "ketal",
-      merchantDisplayName: "Ketal (Ref. La Paz)",
-      sku: "KTL-REF-01",
-      sanitizedTitle: "Canasta referencial Ketal",
-      unitPriceMinor: 780,
-      deliveryFeeMinor: 1_500,
-      totalDeliveredMinor: 2_280,
-      available: true,
-      dataSourceBadgeEs: "Referencia verificada Ketal",
-      officialProductUrl: "https://www.ketal.com.bo"
+      dataSourceBadgeEs: "Catálogo Sucursal Hipermaxi",
+      officialProductUrl: "https://www.hipermaxi.com"
     }
   ],
-  politenessNoticeEs: "Consulta gentil Shopify en Fidalga (caché 30 min) + referencia Hipermaxi/Ketal."
+  politenessNoticeEs:
+    "Consulta gentil en 4 supermercados (Hipermaxi · Fidalga · IC Norte · Amarket; caché 60 min, máx. 6 req/min, 512 KB)."
 };
 
 const ConsumerMarketsAndSavingsPanel: React.FC<ConsumerMarketsAndSavingsPanelProps> = ({
@@ -192,7 +248,9 @@ const ConsumerMarketsAndSavingsPanel: React.FC<ConsumerMarketsAndSavingsPanelPro
   isMobile,
   colors,
   apiBaseUrl,
-  sandboxBearerToken
+  sandboxBearerToken,
+  onLaunchCopilotWithPrompt,
+  onLaunchHipervaleWow
 }) => {
   const [electroQuery, setElectroQuery] = useState("licuadora");
   const [electroData, setElectroData] = useState<ElectroCompareResp | null>(null);
@@ -541,15 +599,58 @@ const ConsumerMarketsAndSavingsPanel: React.FC<ConsumerMarketsAndSavingsPanelPro
   }
 
   if (mode === "super") {
+    const fourColumns = superData
+      ? [
+          { id: "hipermaxi", name: "Hipermaxi", items: superData.hipermaxiOffers ?? [], accentBg: "#FEF2F2", badge: "Sucursal + Hipervale" },
+          { id: "fidalga", name: "Fidalga", items: superData.fidalgaOffers ?? [], accentBg: colors.solidMoneyBg, badge: "Shopify Web" },
+          { id: "icnorte", name: "IC Norte", items: superData.icNorteOffers ?? [], accentBg: colors.solidMoneyBg, badge: "Web / WhatsApp" },
+          { id: "amarket", name: "Amarket", items: superData.amarketOffers ?? [], accentBg: colors.solidMoneyBg, badge: "Express 24h" }
+        ]
+      : [];
+
     return (
       <div data-testid="consumer-supermarket-panel" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-        <div>
-          <h3 style={{ margin: 0, fontSize: "17px", fontWeight: 800 }}>
-            Supermercados en {cityLabel} (Fidalga en vivo · Hipermaxi · Ketal)
-          </h3>
-          <p style={{ margin: "4px 0 0", fontSize: "13px", color: colors.muted }}>
-            Compara precios referenciales de tu canasta antes de ir al súper o pedir delivery.
-          </p>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "10px" }}>
+          <div>
+            <h3 style={{ margin: 0, fontSize: "17px", fontWeight: 800 }}>
+              Supermercados en {cityLabel} (Hipermaxi · Fidalga · IC Norte · Amarket)
+            </h3>
+            <p style={{ margin: "4px 0 0", fontSize: "13px", color: colors.muted }}>
+              Compara precio real y Bs/L o Bs/kg en los 4 supermercados. Si IC Norte no publica precio web, pide por WhatsApp Delivery sin precios inventados.
+            </p>
+          </div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+            {onLaunchCopilotWithPrompt && (
+              <button
+                type="button"
+                data-testid="super-launch-copilot-btn"
+                onClick={() => onLaunchCopilotWithPrompt(`Quiero comprar 4 Coca-Colas 2L, 3 Pepsi Black y 2 ${superQuery}, hazme la lista comparativa y carrito listo`)}
+                style={{ ...primaryBtn, minHeight: "38px", padding: "6px 12px", fontSize: "12px" }}
+              >
+                🎙️ Armar lista multi-producto por voz
+              </button>
+            )}
+            {onLaunchHipervaleWow && (
+              <button
+                type="button"
+                data-testid="super-launch-hipervale-btn"
+                onClick={onLaunchHipervaleWow}
+                style={{
+                  minHeight: "38px",
+                  padding: "6px 12px",
+                  borderRadius: "10px",
+                  border: "none",
+                  backgroundColor: "#991B1B",
+                  color: "#FFFFFF",
+                  fontWeight: 800,
+                  fontSize: "12px",
+                  cursor: "pointer"
+                }}
+              >
+                🎟️ Hipervale × Zensy
+              </button>
+            )}
+          </div>
         </div>
 
         <form
@@ -568,58 +669,115 @@ const ConsumerMarketsAndSavingsPanel: React.FC<ConsumerMarketsAndSavingsPanelPro
             type="text"
             value={superQuery}
             onChange={(e) => setSuperQuery(e.target.value)}
-            placeholder="Ej. leche, arroz, aceite, detergente, café"
+            placeholder="Ej. coca cola, pepsi black, leche, arroz, aceite, churrasco"
             style={{ ...inputStyle, flex: "1 1 200px" }}
           />
           <button type="submit" disabled={superBusy} style={primaryBtn}>
-            {superBusy ? "Buscando..." : "Comparar súper"}
+            {superBusy ? "Buscando..." : "Comparar 4 súper"}
           </button>
         </form>
 
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+          {["Coca-Cola", "Pepsi Black", "Leche PIL", "Arroz", "Aceite Fino", "Bloqueador solar"].map((chip) => (
+            <button
+              key={chip}
+              type="button"
+              onClick={() => {
+                setSuperQuery(chip);
+                void searchSuper(chip);
+              }}
+              style={{
+                minHeight: "34px",
+                padding: "4px 10px",
+                borderRadius: "999px",
+                border: `1px solid ${colors.border}`,
+                backgroundColor: colors.subtleBg,
+                color: colors.text,
+                fontSize: "12px",
+                fontWeight: 700,
+                cursor: "pointer"
+              }}
+            >
+              {chip}
+            </button>
+          ))}
+        </div>
+
         {superData && (
           <>
-            <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr", gap: "14px" }}>
-              <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-                <div style={{ fontWeight: 800, fontSize: "15px" }}>Supermercados Fidalga (Web en vivo)</div>
-                {superData.fidalgaOffers.length === 0 ? (
-                  <div style={{ ...boxStyle, fontSize: "13px", color: colors.muted }}>
-                    Sin coincidencias en Fidalga para “{superData.query}”.
+            <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "repeat(2, minmax(0, 1fr))", gap: "14px" }}>
+              {fourColumns.map((col) => (
+                <div key={col.id} data-testid={`super-col-${col.id}`} style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <span style={{ fontWeight: 800, fontSize: "15px" }}>{col.name}</span>
+                    <span style={{ fontSize: "11px", color: colors.muted, fontWeight: 700 }}>{col.badge}</span>
                   </div>
-                ) : (
-                  superData.fidalgaOffers.map((o) => (
-                    <div key={o.sku} style={{ ...boxStyle, display: "flex", flexDirection: "column", gap: "5px" }}>
-                      <div style={{ fontWeight: 700, fontSize: "14px" }}>{o.sanitizedTitle}</div>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-                        <span style={{ fontSize: "18px", fontWeight: 800 }}>
-                          {formatMoneyMinor(o.unitPriceMinor)}
-                        </span>
-                        <span style={{ fontSize: "12px", color: colors.okText, fontWeight: 700 }}>
-                          Total envío: {formatMoneyMinor(o.totalDeliveredMinor)}
-                        </span>
-                      </div>
-                      <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11px", color: colors.muted }}>
-                        <span>{o.dataSourceBadgeEs}</span>
-                        <a href={o.officialProductUrl} target="_blank" rel="noopener noreferrer" style={{ color: colors.accent }}>
-                          Ver Fidalga ↗
-                        </a>
-                      </div>
+                  {col.items.length === 0 ? (
+                    <div style={{ ...boxStyle, fontSize: "13px", color: colors.muted }}>
+                      Sin coincidencias publicadas en {col.name} para “{superData.query}”.
                     </div>
-                  ))
-                )}
-              </div>
-
-              <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-                <div style={{ fontWeight: 800, fontSize: "15px" }}>Hipermaxi y Ketal (Referencia canasta)</div>
-                {superData.referenceChainOffers.map((o) => (
-                  <div key={o.sku} style={{ ...boxStyle, backgroundColor: colors.subtleBg }}>
-                    <div style={{ fontWeight: 700, fontSize: "14px" }}>{o.merchantDisplayName}</div>
-                    <div style={{ fontSize: "13px", color: colors.muted }}>{o.sanitizedTitle}</div>
-                    <div style={{ fontSize: "16px", fontWeight: 800, marginTop: "6px" }}>
-                      Ref. {formatMoneyMinor(o.unitPriceMinor)} · Total {formatMoneyMinor(o.totalDeliveredMinor)}
-                    </div>
-                  </div>
-                ))}
-              </div>
+                  ) : (
+                    col.items.slice(0, 3).map((o) => {
+                      const hasPublicPrice = o.pricePublicOnWeb !== false && o.unitPriceMinor > 0;
+                      return (
+                        <div key={o.sku} style={{ ...boxStyle, display: "flex", flexDirection: "column", gap: "5px" }}>
+                          <div style={{ fontWeight: 700, fontSize: "14px" }}>{o.sanitizedTitle}</div>
+                          {hasPublicPrice ? (
+                            <>
+                              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap", gap: "4px" }}>
+                                <span style={{ fontSize: "18px", fontWeight: 800 }}>
+                                  {formatMoneyMinor(o.unitPriceMinor)}
+                                </span>
+                                <span style={{ fontSize: "12px", color: colors.okText, fontWeight: 700 }}>
+                                  Con envío: {formatMoneyMinor(o.totalDeliveredMinor)}
+                                </span>
+                              </div>
+                              {o.normalizedUnitLabelEs && (
+                                <div style={{ fontSize: "11px", fontWeight: 700, color: colors.accent }}>
+                                  Precio normalizado: {o.normalizedUnitLabelEs}
+                                  {o.formatSavingBadgeEs ? ` · ${o.formatSavingBadgeEs}` : ""}
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            <div
+                              data-testid={`super-no-web-price-${col.id}`}
+                              style={{
+                                padding: "6px 8px",
+                                borderRadius: "8px",
+                                backgroundColor: colors.warnBg,
+                                color: colors.warnText,
+                                fontSize: "12px",
+                                fontWeight: 700
+                              }}
+                            >
+                              Sin precio web público — cotizar/pedir por WhatsApp Delivery IC Norte
+                              {o.whatsappOrderUrl && (
+                                <div style={{ marginTop: "4px" }}>
+                                  <a href={o.whatsappOrderUrl} target="_blank" rel="noopener noreferrer" style={{ color: colors.accent, fontWeight: 800 }}>
+                                    Abrir WhatsApp Delivery IC Norte ↗
+                                  </a>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                          <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11px", color: colors.muted, gap: "6px", flexWrap: "wrap" }}>
+                            <span>{o.branchLabelEs || o.dataSourceBadgeEs}</span>
+                            <a
+                              href={o.cartPermalinkUrl || o.whatsappOrderUrl || o.officialProductUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              style={{ color: colors.accent, fontWeight: 700 }}
+                            >
+                              {o.cartPermalinkUrl ? "Carrito Shopify ↗" : `Ver ${col.name} ↗`}
+                            </a>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              ))}
             </div>
             <div style={{ fontSize: "12px", color: colors.muted }}>{superData.politenessNoticeEs}</div>
           </>

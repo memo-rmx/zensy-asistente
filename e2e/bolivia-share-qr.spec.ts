@@ -345,4 +345,62 @@ test.describe("Zensy Asistente Bolivia — Dual Experience (/ Consumer UX Final 
         .violations
     ).toEqual([]);
   });
+
+  test("4 Supermercados (Hipermaxi · Fidalga · IC Norte · Amarket), Copiloto Voz/Lista Híbrido y WOW Hipervale Code 128B pasan E2E + WCAG 2.2 AA", async ({
+    page
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto("/");
+    await expect(page.getByTestId("zensy-consumer-app-root")).toBeVisible();
+
+    // 1. Navigate to Comprar -> Supermercados (4 chains)
+    await page.getByTestId("consumer-nav-shop").click();
+    await page.getByTestId("consumer-shop-cat-super").click();
+    await expect(page.getByTestId("consumer-supermarket-panel")).toBeVisible();
+    await expect(page.getByTestId("super-col-hipermaxi")).toBeVisible();
+    await expect(page.getByTestId("super-col-fidalga")).toBeVisible();
+    await expect(page.getByTestId("super-col-icnorte")).toBeVisible();
+    await expect(page.getByTestId("super-col-amarket")).toBeVisible();
+    expect(
+      (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
+        .violations
+    ).toEqual([]);
+
+    // 2. Copiloto Lista Voz & IA -> Hybrid 4 Coca-Colas + 3 Pepsi Black + 1 Ibuprofeno + 1 Bloqueador Solar
+    await page.getByTestId("consumer-shop-cat-copilot").click();
+    await expect(page.getByTestId("consumer-smart-basket-copilot")).toBeVisible();
+    await page.getByTestId("copilot-chip-hybrid").click();
+    await expect(page.getByTestId("copilot-vertical-badge")).toContainText("HIBRIDO_CRUZADO");
+    await expect(page.getByTestId("copilot-smart-split-card")).toContainText("Hipermaxi");
+    expect(
+      (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
+        .violations
+    ).toEqual([]);
+
+    // 3. Occasion + Max Budget chip (Churrasco 10 personas <= Bs 650)
+    await page.getByTestId("copilot-chip-churrasco").click();
+    await expect(page.getByTestId("copilot-headline-card")).toContainText("Hipermaxi");
+
+    // 4. WOW Moment Hipervale x Zensy (Knapsack -> Emit -> Real Code 128B SVG -> Modo Caja -> Beneficiary Open Receipt)
+    await page.getByTestId("copilot-open-hipervale-wow-btn").click();
+    await expect(page.getByTestId("hipervale-wow-modal")).toBeVisible();
+    await expect(page.getByTestId("hipervale-opt-headline")).toBeVisible();
+    expect(
+      (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
+        .violations
+    ).toEqual([]);
+
+    await page.getByTestId("hipervale-convert-to-voucher-btn").click();
+    await expect(page.getByTestId("hipervale-issued-card")).toBeVisible();
+    await expect(page.getByTestId("hipervale-code128-svg")).toContainText("DEMO / NO VALIDO EN CAJA");
+    await expect(page.getByTestId("hipervale-whatsapp-share-link")).toHaveAttribute("href", /wa\.me/);
+    await page.getByTestId("hipervale-simulate-open-btn").click();
+    await expect(page.getByTestId("hipervale-status-badge")).toContainText("ABIERTO POR BENEFICIARIO");
+    await page.getByTestId("hipervale-cashier-mode-btn").click();
+    expect(
+      (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
+        .violations
+    ).toEqual([]);
+    await page.getByTestId("hipervale-close-btn").click();
+  });
 });

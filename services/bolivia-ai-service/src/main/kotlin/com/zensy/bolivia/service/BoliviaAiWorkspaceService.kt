@@ -1340,6 +1340,162 @@ class BoliviaAiWorkspaceService(
       query: String,
   ): SupermarketComparisonDto = multiMarketComparator.compareSupermarketBasket(city, query)
 
+  val shoppingAndHipervaleEngine: BoliviaAgenticShoppingAndHipervaleEngine by lazy {
+    BoliviaAgenticShoppingAndHipervaleEngine(
+        fourSupermarkets = multiMarketComparator.fourSupermarketsAdapter,
+        pharmacyLookup = { c, q -> comparePersonalCareAcrossPharmacies(c, q) },
+        clock = clock,
+        sandboxDemoMode = operatingEnvironment != BoliviaOperatingEnvironment.LIVE_EIF_PRODUCTION,
+    )
+  }
+
+  fun planAgenticShoppingBasket(
+      userId: UserId,
+      city: BoliviaCityCode,
+      rawPrompt: String = "",
+      items: List<ShoppingBasketItemReq> = emptyList(),
+      maxBudgetMinor: Long? = null,
+      occasion: String? = null,
+      peopleCount: Int? = null,
+      allowLlm: Boolean = true,
+  ): AgenticBasketPlanResponseDto {
+    ensurePersona(userId)
+    return shoppingAndHipervaleEngine.planShoppingBasket(
+        userId = userId,
+        city = city,
+        rawPrompt = rawPrompt,
+        explicitItems = items,
+        maxBudgetMinorOverride = maxBudgetMinor,
+        occasionOverride = occasion,
+        peopleCountOverride = peopleCount,
+        allowLlm = allowLlm,
+    )
+  }
+
+  fun voiceToShoppingBasket(
+      userId: UserId,
+      city: BoliviaCityCode,
+      audioBase64: String,
+      mimeType: String,
+      fallbackTranscriptEs: String = "",
+  ): AgenticBasketPlanResponseDto {
+    ensurePersona(userId)
+    val (transcript, engineTag) =
+        if (audioBase64.isNotBlank()) {
+          shoppingAndHipervaleEngine.aiBrain.transcribeShoppingAudio(audioBase64, mimeType)
+        } else {
+          "" to "text-fallback"
+        }
+    val effectiveText =
+        transcript.ifBlank { UntrustedTextSanitizer.sanitizeForDisplay(fallbackTranscriptEs).trim() }
+    require(effectiveText.isNotEmpty()) { "AUDIO_OR_TRANSCRIPT_REQUIRED" }
+    val planned =
+        shoppingAndHipervaleEngine.planShoppingBasket(
+            userId = userId,
+            city = city,
+            rawPrompt = effectiveText,
+            allowLlm = true,
+        )
+    return planned.copy(
+        parsedIntent =
+            planned.parsedIntent.copy(
+                rawTranscriptOrText = effectiveText,
+                plannerEngineUsed = "$engineTag -> ${planned.parsedIntent.plannerEngineUsed}",
+            ))
+  }
+
+  fun photoToShoppingBasket(
+      userId: UserId,
+      city: BoliviaCityCode,
+      imageDataUrl: String,
+      hintEs: String = "",
+  ): AgenticBasketPlanResponseDto {
+    ensurePersona(userId)
+    val parsedPhoto =
+        shoppingAndHipervaleEngine.aiBrain.parsePhotoToShoppingIntent(imageDataUrl, hintEs)
+    val planned =
+        shoppingAndHipervaleEngine.planShoppingBasket(
+            userId = userId,
+            city = city,
+            rawPrompt = parsedPhoto.rawTranscriptOrText,
+            explicitItems = parsedPhoto.items,
+            maxBudgetMinorOverride = parsedPhoto.maxBudgetMinor,
+            allowLlm = false,
+        )
+    return planned.copy(parsedIntent = parsedPhoto)
+  }
+
+  fun planOccasionShoppingBasket(
+      userId: UserId,
+      city: BoliviaCityCode,
+      occasion: String,
+      peopleCount: Int = 8,
+      maxBudgetMinor: Long? = null,
+  ): AgenticBasketPlanResponseDto {
+    ensurePersona(userId)
+    return shoppingAndHipervaleEngine.planShoppingBasket(
+        userId = userId,
+        city = city,
+        occasionOverride = occasion,
+        peopleCountOverride = peopleCount,
+        maxBudgetMinorOverride = maxBudgetMinor,
+        allowLlm = false,
+    )
+  }
+
+  fun listSavedShoppingBaskets(userId: UserId): List<SavedShoppingListDto> {
+    ensurePersona(userId)
+    return shoppingAndHipervaleEngine.ensureDefaultSavedLists(userId)
+  }
+
+  fun saveRecurringShoppingBasket(
+      userId: UserId,
+      nameEs: String,
+      city: BoliviaCityCode,
+      items: List<SavedShoppingListItemDto>,
+  ): SavedShoppingListDto {
+    ensurePersona(userId)
+    return shoppingAndHipervaleEngine.saveRecurringList(userId, nameEs, city, items)
+  }
+
+  fun optimizeHipervaleBasket(
+      userId: UserId,
+      city: BoliviaCityCode,
+      voucherFaceBob: Int,
+      lines: List<HipervaleBasketLineDto>,
+  ): HipervaleOptimizationResultDto {
+    ensurePersona(userId)
+    return shoppingAndHipervaleEngine.optimizeBasketForHipervale(city, voucherFaceBob, lines)
+  }
+
+  fun issueHipervaleFromBasket(
+      userId: UserId,
+      mode: String,
+      city: BoliviaCityCode,
+      faceValueBob: Int,
+      beneficiaryName: String,
+      senderName: String,
+      splitCount: Int = 1,
+      aisleChecklist: List<HipervaleBasketLineDto> = emptyList(),
+      publicBaseUrl: String = "",
+  ): HipervaleIssuedCardDto {
+    ensurePersona(userId)
+    return shoppingAndHipervaleEngine.issueHipervaleFromBasket(
+        userId = userId,
+        mode = mode,
+        city = city,
+        faceValueBob = faceValueBob,
+        beneficiaryName = beneficiaryName,
+        senderName = senderName,
+        splitCount = splitCount,
+        aisleChecklist = aisleChecklist,
+        publicBaseUrl = publicBaseUrl,
+    )
+  }
+
+  fun viewSignedHipervalePublic(token: String): HipervalePublicViewerResponseDto =
+      shoppingAndHipervaleEngine.openSignedHipervaleViewer(token)
+
   fun voidOrRectifySiatInvoice(userId: UserId, invoiceId: String): SiatInvoiceRecord {
     ensurePersona(userId)
     synchronized(lockFor(userId)) {
@@ -1786,6 +1942,7 @@ class BoliviaAiWorkspaceService(
       nubefinOutboxByUser.remove(uid)
       diasporaReceiptsByUser.remove(uid)
       sqlRepo.purgeUserState(uid)
+      shoppingAndHipervaleEngine.clearUserState(userId)
       operationalEngine.deleteOperationalAccountCompletely(userId)
     }
   }
@@ -2291,12 +2448,36 @@ class BoliviaAiWorkspaceService(
             lowTrimmed.contains("solaris") ||
             (lowTrimmed.contains("farmacorp") &&
                 (lowTrimmed.contains("chavez") || lowTrimmed.contains("chávez")))
+    val isMultiStoreShoppingPrompt =
+        !isPharmacySearchPrompt &&
+            (lowTrimmed.contains("coca") ||
+                lowTrimmed.contains("pepsi") ||
+                lowTrimmed.contains("hipermaxi") ||
+                lowTrimmed.contains("fidalga") ||
+                lowTrimmed.contains("ic norte") ||
+                lowTrimmed.contains("icnorte") ||
+                lowTrimmed.contains("amarket") ||
+                lowTrimmed.contains("churrasco") ||
+                lowTrimmed.contains("hipervale") ||
+                lowTrimmed.contains("lista comparativa") ||
+                lowTrimmed.contains("carrito listo"))
+    val multiStorePlan =
+        if (isMultiStoreShoppingPrompt) {
+          shoppingAndHipervaleEngine.planShoppingBasket(
+              userId = userId,
+              city = BoliviaCityCode.SCZ,
+              rawPrompt = trimmed,
+              allowLlm = false,
+          )
+        } else null
     val pharmacyComp =
         if (isPharmacySearchPrompt) {
           comparePersonalCareAcrossPharmacies(BoliviaCityCode.SCZ, trimmed)
         } else null
     val deterministicReply =
-        if (pharmacyComp != null) {
+        if (multiStorePlan != null) {
+          "${multiStorePlan.headlineSummaryEs} (Ruta autónoma: ${multiStorePlan.parsedIntent.detectedVerticalRoute} · ${multiStorePlan.lines.size} producto(s) comparados en Hipermaxi, Fidalga, IC Norte, Amarket y farmacias)."
+        } else if (pharmacyComp != null) {
           val fcTop = pharmacyComp.farmacorpOffers.firstOrNull()
           val chTop = pharmacyComp.chavezOffers.firstOrNull()
           val fcText =
@@ -2453,6 +2634,7 @@ class BoliviaAiWorkspaceService(
           qrRail.resetForUser(userId)
         }
         sqlRepo.purgeUserState(userId.value)
+        shoppingAndHipervaleEngine.clearUserState(userId)
         seedPersona(userId)
       }
     }

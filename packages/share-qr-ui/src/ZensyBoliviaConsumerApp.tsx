@@ -1,6 +1,7 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { OperationalAuthMeUi, OperationalModalColors } from "./OperationalAuthBillingLegalModal";
 import type { ThermalReceiptData } from "./ThermalReceiptVoucherModal";
+import type { HipervaleLineUi } from "./HipervaleWowModal";
 import { QrCodeSvg } from "./QrCodeSvg";
 import { decodeQrFromImageDataUrl, decodeQrFromImageFile } from "./qrImageDecoder";
 import {
@@ -25,6 +26,8 @@ const LazyAccountModal = React.lazy(() => import("./OperationalAuthBillingLegalM
 const LazyThermalVoucherModal = React.lazy(() => import("./ThermalReceiptVoucherModal"));
 const LazyMarketsAndSavingsPanel = React.lazy(() => import("./ConsumerMarketsAndSavingsPanel"));
 const LazyBillsAndGroupsPanel = React.lazy(() => import("./ConsumerBillsAndGroupsPanel"));
+const LazySmartBasketCopilotPanel = React.lazy(() => import("./ConsumerSmartBasketCopilotPanel"));
+const LazyHipervaleWowModal = React.lazy(() => import("./HipervaleWowModal"));
 
 export interface ZensyBoliviaConsumerAppProps {
   apiBaseUrl?: string;
@@ -381,7 +384,12 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
   const [draftCards, setDraftCards] = useState<AssistantDraftCard[]>([]);
 
   // Guided 4-Step Shopping state
-  const [shopCategory, setShopCategory] = useState<"farmacias" | "electro" | "super" | "savings">("farmacias");
+  const [shopCategory, setShopCategory] = useState<"farmacias" | "super" | "copilot" | "electro" | "savings">("farmacias");
+  const [copilotInitialPrompt, setCopilotInitialPrompt] = useState<string>("");
+  const [hipervaleModalOpen, setHipervaleModalOpen] = useState<boolean>(false);
+  const [hipervaleInitialLines, setHipervaleInitialLines] = useState<HipervaleLineUi[]>([]);
+  const [hipervaleInitialTab, setHipervaleInitialTab] = useState<"optimize" | "issue" | "viewer">("optimize");
+  const [hipervaleViewerToken, setHipervaleViewerToken] = useState<string | undefined>(undefined);
   const [shopStep, setShopStep] = useState<1 | 2 | 3 | 4>(1);
   const [shopCity, setShopCity] = useState<BoliviaCity>("SCZ");
   const [shopQuery, setShopQuery] = useState<string>("Bloqueador solar");
@@ -546,6 +554,19 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
       cancelled = true;
     };
   }, [apiBaseUrl, apiCallJson, applyServerSnapshot]);
+
+  // Zero-App Hipervale magic link detector (/hipervale?token=... or ?hipervaleToken=...)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const isHvPath = window.location.pathname.toLowerCase().startsWith("/hipervale");
+    const tok = (isHvPath ? params.get("token") : params.get("hipervaleToken"))?.trim();
+    if (tok) {
+      setHipervaleViewerToken(tok);
+      setHipervaleInitialTab("viewer");
+      setHipervaleModalOpen(true);
+    }
+  }, []);
 
   // OIDC PKCE callback (?code=&state=)
   useEffect(() => {
@@ -1130,6 +1151,19 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
               return;
             }
             if (!res.accepted || !res.draft?.draftAmountMinor) {
+              const transcript = res.transcriptEsBo?.trim() ?? "";
+              if (
+                transcript &&
+                /comprar|coca|pepsi|leche|arroz|aceite|churrasco|hipermaxi|fidalga|ic\s*norte|amarket|lista|carrito|bloqueador|ibuprofeno|aspirina|hipervale/i.test(
+                  transcript
+                )
+              ) {
+                setCopilotInitialPrompt(transcript);
+                setActiveTab("shop");
+                setShopCategory("copilot");
+                setAssistantReply(`Escuchamos tu lista: "${transcript}". Abrí el Copiloto Comparativo con tu carrito listo.`);
+                return;
+              }
               setAssistantReply(res.errorEs ?? "No detectamos un único monto claro en bolivianos.");
               return;
             }
@@ -1480,6 +1514,27 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
     setAssistantInput("");
     setAssistantBusy(true);
     try {
+      if (/hipervale|vale\s+hipermaxi/i.test(prompt)) {
+        setHipervaleInitialLines([]);
+        setHipervaleInitialTab("optimize");
+        setHipervaleViewerToken(undefined);
+        setHipervaleModalOpen(true);
+        setAssistantReply("Abrí Hipervale × Zensy para exprimir tu vale al 100% o emitir un código de barras Code 128B.");
+        return;
+      }
+      const isMultiItemOrSuperPrompt =
+        /coca\s*cola|pepsi|hipermaxi|fidalga|ic\s*norte|icnorte|amarket|supermercado|churrasco|merienda\s+escolar|despensa|lista\s+comparativa|carrito\s+listo/i.test(
+          prompt
+        ) || (prompt.includes(",") && /comprar|necesito|quiero|carrito|lista/i.test(prompt));
+      if (isMultiItemOrSuperPrompt) {
+        setCopilotInitialPrompt(prompt);
+        setActiveTab("shop");
+        setShopCategory("copilot");
+        setAssistantReply(
+          "Abrí tu Copiloto de Compras (Hipermaxi · Fidalga · IC Norte · Amarket + Farmacias) con la comparativa y carrito listo."
+        );
+        return;
+      }
       if (/aspirina|paracetamol|ibuprofeno|vitamina|bloqueador|solar|farmacia|farmacorp|ch[aá]vez/i.test(prompt)) {
         const cleanedQuery = prompt.replace(/^buscar\s+/i, "");
         setShopQuery(cleanedQuery);
@@ -1524,12 +1579,13 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
         }
       }
       if (apiBaseUrl !== undefined) {
-        const res = await apiCallJson<{ replyEs?: string }>("/api/bolivia/v1/assistant", "POST", {
+        const res = await apiCallJson<{ replyMarkdown?: string; replyEs?: string }>("/api/bolivia/v1/assistant", "POST", {
           prompt,
           aiEnabled: true
         });
-        if (res?.replyEs) {
-          setAssistantReply(res.replyEs);
+        const replyText = res?.replyMarkdown ?? res?.replyEs;
+        if (replyText) {
+          setAssistantReply(replyText);
           return;
         }
       }
@@ -2429,9 +2485,10 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                 style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}
               >
                 {[
+                  { id: "copilot" as const, label: "Lista Voz & IA" },
+                  { id: "super" as const, label: "Supermercados (4)" },
                   { id: "farmacias" as const, label: "Farmacias" },
                   { id: "electro" as const, label: "Electro y Cuotas" },
-                  { id: "super" as const, label: "Supermercado" },
                   { id: "savings" as const, label: "Ahorro Hogar" }
                 ].map((cat) => {
                   const active = shopCategory === cat.id;
@@ -2461,7 +2518,33 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                 })}
               </div>
 
-              {shopCategory !== "farmacias" ? (
+              {shopCategory === "copilot" ? (
+                <section aria-label="Copiloto de lista por voz y carrito inteligente" style={cardStyle}>
+                  <Suspense fallback={<div style={{ fontSize: "13px", color: colors.muted }}>Cargando copiloto de compras...</div>}>
+                    <LazySmartBasketCopilotPanel
+                      city={shopCity}
+                      cityLabel={CITY_LABELS[shopCity]}
+                      initialPrompt={copilotInitialPrompt}
+                      isMobile={isMobile}
+                      colors={colors}
+                      apiBaseUrl={apiBaseUrl}
+                      sandboxBearerToken={sandboxBearerToken}
+                      onOpenHipervale={(lines, tab = "optimize") => {
+                        setHipervaleInitialLines(lines);
+                        setHipervaleInitialTab(tab);
+                        setHipervaleViewerToken(undefined);
+                        setHipervaleModalOpen(true);
+                      }}
+                      onOpenPharmacySearch={(q) => {
+                        setShopQuery(q);
+                        setShopCategory("farmacias");
+                        setShopStep(1);
+                        void runPharmacySearch(q, shopCity);
+                      }}
+                    />
+                  </Suspense>
+                </section>
+              ) : shopCategory !== "farmacias" ? (
                 <section aria-label="Comparador de mercados y ahorro" style={cardStyle}>
                   <Suspense fallback={<div style={{ fontSize: "13px", color: colors.muted }}>Cargando comparador...</div>}>
                     <LazyMarketsAndSavingsPanel
@@ -2472,6 +2555,16 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                       colors={colors}
                       apiBaseUrl={apiBaseUrl}
                       sandboxBearerToken={sandboxBearerToken}
+                      onLaunchCopilotWithPrompt={(p) => {
+                        setCopilotInitialPrompt(p);
+                        setShopCategory("copilot");
+                      }}
+                      onLaunchHipervaleWow={() => {
+                        setHipervaleInitialLines([]);
+                        setHipervaleInitialTab("optimize");
+                        setHipervaleViewerToken(undefined);
+                        setHipervaleModalOpen(true);
+                      }}
                     />
                   </Suspense>
                 </section>
@@ -3906,6 +3999,28 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
             </div>
           </div>
         </div>
+      )}
+
+      {/* Lazy Hipervale × Zensy WOW Modal */}
+      {hipervaleModalOpen && (
+        <Suspense fallback={null}>
+          <LazyHipervaleWowModal
+            open={hipervaleModalOpen}
+            onClose={() => {
+              setHipervaleModalOpen(false);
+              setHipervaleViewerToken(undefined);
+            }}
+            city={shopCity}
+            cityLabel={CITY_LABELS[shopCity]}
+            initialLines={hipervaleInitialLines}
+            initialTab={hipervaleInitialTab}
+            publicViewerToken={hipervaleViewerToken}
+            colors={colors}
+            apiBaseUrl={apiBaseUrl}
+            sandboxBearerToken={sandboxBearerToken}
+            isMobile={isMobile}
+          />
+        </Suspense>
       )}
 
       {/* Lazy Thermal 58mm Receipt Voucher Modal */}
