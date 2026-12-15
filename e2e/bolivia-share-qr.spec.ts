@@ -403,4 +403,106 @@ test.describe("Zensy Asistente Bolivia — Dual Experience (/ Consumer UX Final 
     ).toEqual([]);
     await page.getByTestId("hipervale-close-btn").click();
   });
+
+  test("Pantalla limpia independiente /asistente (Modo Zen) y bloques F-01..F-11 pasan E2E + Axe WCAG 2.2 AA (Desktop, Dark Mobile 390px y 320px)", async ({
+    page
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto("/asistente");
+    await expect(page.getByTestId("zensy-clean-agent-screen")).toBeVisible();
+    await expect(page.getByTestId("agent-empty-state")).toBeVisible();
+    expect(
+      (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
+        .violations
+    ).toEqual([]);
+
+    // 1. F-02 Bank & Club Perks bar (0 card numbers)
+    await page.getByTestId("agent-perks-toggle-btn").click();
+    await page.getByTestId("agent-perk-BNB_SUPER_12").click();
+
+    // 2. Turn 1: Starter Hybrid Basket -> inline progressive-disclosure card
+    await page.getByTestId("agent-starter-hybrid").click();
+    await expect(page.getByTestId("agent-inline-basket-card").first()).toBeVisible();
+    expect(
+      (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
+        .violations
+    ).toEqual([]);
+
+    // 3. Turn 2 (F-04): Incremental Basket Patching
+    await page.getByTestId("agent-chat-input").fill("quita 1 Pepsi Black y agrega 2 arroz 1 kg");
+    await page.getByTestId("agent-chat-send-btn").click();
+    await expect(page.getByTestId("agent-patch-diffs").first()).toBeVisible();
+
+    // 4. Turn 3 (F-05): Vaquita QR exact split (0 custody)
+    await page.getByTestId("agent-chat-input").fill("divide la cuenta entre 10 amigos en vaquita");
+    await page.getByTestId("agent-chat-send-btn").click();
+    await expect(page.getByTestId("agent-inline-vaquita-card").first()).toBeVisible();
+
+    // 5. Turn 4 (F-07): Weekly Scheduled Hipervale Series
+    await page.getByTestId("agent-chat-input").fill("programa 4 Hipervales semanales por Bs 1400");
+    await page.getByTestId("agent-chat-send-btn").click();
+    await expect(page.getByTestId("agent-inline-hvseries-card").first()).toBeVisible();
+
+    // 6. Tools Tray: F-03 WhatsApp IC Norte QR Anti-Quishing + F-10 SIAT XML 0% PII Flywheel
+    await page.getByTestId("agent-tools-btn").click();
+    await page.getByTestId("agent-tool-waqr-icnorte").click();
+    await expect(page.getByTestId("agent-inline-waqr-card").first()).toContainText("IC NORTE S.A.");
+
+    await page.getByTestId("agent-tools-btn").click();
+    await page.getByTestId("agent-tool-siat-xml").click();
+    await expect(page.getByTestId("agent-inline-siat-flywheel-card").first()).toContainText("0% PII");
+
+    // 7. F-06 & F-07 inside Hipervale Modal from Agent card (explicit submit on Tab 3 + bound input on F-06!)
+    await page.getByTestId("agent-card-hipervale-btn").first().click();
+    await expect(page.getByTestId("hipervale-wow-modal")).toBeVisible();
+    await page.getByTestId("hipervale-tab-series").click();
+    await page.getByTestId("hipervale-series-submit-btn").click();
+    await expect(page.getByTestId("hipervale-series-result")).toBeVisible();
+    await page.getByTestId("hipervale-tab-issue").click();
+    await page.getByTestId("hipervale-emit-now-btn").click();
+    await expect(page.getByTestId("hipervale-diff-qr-verifier")).toBeVisible();
+    await expect(page.getByTestId("hipervale-diff-qr-input")).toBeVisible();
+    await page.getByTestId("hipervale-verify-diff-ok-btn").click();
+    await expect(page.getByTestId("hipervale-diff-qr-result")).toContainText("HIPERMAXI S.A.");
+    expect(
+      (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
+        .violations
+    ).toEqual([]);
+    await page.getByTestId("hipervale-close-btn").click();
+
+    // Verify conversation persists when toggling Zen Mode -> Embedded -> Zen Mode (Jarvis P1 #7!)
+    await page.getByTestId("agent-zen-toggle-btn").click();
+    await expect(page.getByTestId("agent-inline-basket-card").first()).toBeVisible();
+    await page.getByTestId("agent-zen-toggle-btn").click();
+    await expect(page.getByTestId("agent-inline-basket-card").first()).toBeVisible();
+
+    // 8. Responsive Mobile (390x844) + Ultra-compact 320px overflow & Axe check on /asistente
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(
+      (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
+        .violations
+    ).toEqual([]);
+
+    await page.setViewportSize({ width: 320, height: 760 });
+    const overflowZen320 = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(overflowZen320).toBeLessThanOrEqual(2);
+    expect(
+      (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
+        .violations
+    ).toEqual([]);
+
+    // 9. Exit Zen Mode -> Dark Theme -> Return to /asistente tab in Dark Mode + Axe
+    await page.getByTestId("agent-exit-zen-btn").click();
+    await expect(page.getByTestId("consumer-kpi-available")).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByTestId("consumer-theme-cycle-btn").click(); // -> Dark
+    await page.getByTestId("consumer-open-clean-assistant-btn").click();
+    await expect(page.getByTestId("zensy-clean-agent-screen")).toBeVisible();
+    expect(
+      (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze())
+        .violations
+    ).toEqual([]);
+  });
 });

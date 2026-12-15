@@ -664,6 +664,7 @@ data class LiveSupermarketOfferDto(
     val branchLabelEs: String = "",
     val cartPermalinkUrl: String? = null,
     val whatsappOrderUrl: String? = null,
+    val volumeConfirmedOnWeb: Boolean = true,
 )
 
 @Serializable

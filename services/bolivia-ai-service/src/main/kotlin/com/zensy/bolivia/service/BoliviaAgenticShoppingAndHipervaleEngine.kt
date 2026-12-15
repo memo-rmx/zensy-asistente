@@ -80,6 +80,7 @@ data class ParsedProductPresentation(
     val isReturnable: Boolean,
     val sizeTier: String, // PERSONAL | MEDIUM | FAMILY | BULK
     val displayMeasureEs: String,
+    val measureDeclaredInTitle: Boolean = true,
 )
 
 @Serializable
@@ -92,10 +93,14 @@ data class UnitNormalizationQuote(
 )
 
 object UnitPriceNormalizer {
-  private val PACK_X_PREFIX = Regex("\\b(?:pack|six\\s*pack|sixpack|caja|fardo)?\\s*(?:x|\\*)\\s*(\\d{1,2})\\b", RegexOption.IGNORE_CASE)
-  private val PACK_N_X_PREFIX = Regex("\\b(\\d{1,2})\\s*(?:x|\\*)\\s*(?=\\d)", RegexOption.IGNORE_CASE)
+  // Mandatory pack keyword + negative lookahead against measure units so Bolivian idioms like
+  // "Pepsi Black X 2 Lt" or "Azúcar Paquete X 2 Kg" are NEVER misread as 2-packs!
+  private val PACK_X_PREFIX =
+      Regex("\\b(?:pack|six\\s*pack|sixpack|caja|fardo|paquete|display)\\s*(?:x|\\*)?\\s*(\\d{1,2})(?!\\s*(?:ml|cc|lts?|lt|litros?|l|grs?|gr|g|kgs?|kg|kilos?)\\b)\\b", RegexOption.IGNORE_CASE)
+  private val PACK_N_X_MEASURE =
+      Regex("\\b(\\d{1,2})\\s*(?:x|\\*)\\s*\\d{1,4}(?:[.,]\\d{1,2})?\\s*(?:ml|cc|lts?|lt|litros?|l|grs?|gr|g|kgs?|kg)\\b", RegexOption.IGNORE_CASE)
   private val SIXPACK_RE = Regex("\\bsix\\s*pack\\b", RegexOption.IGNORE_CASE)
-  private val LITER_RE = Regex("(\\d{1,3}(?:[.,]\\d{1,2})?)\\s*(?:litros?|lts?|l)\\b", RegexOption.IGNORE_CASE)
+  private val LITER_RE = Regex("(\\d{1,3}(?:[.,]\\d{1,2})?)\\s*(?:litros?|lts?|lt|l)\\b", RegexOption.IGNORE_CASE)
   private val ML_RE = Regex("(\\d{2,5})\\s*(?:ml|cc)\\b", RegexOption.IGNORE_CASE)
   private val KG_RE = Regex("(\\d{1,3}(?:[.,]\\d{1,2})?)\\s*(?:kilos?|kgs?|kg)\\b", RegexOption.IGNORE_CASE)
   private val G_RE = Regex("(\\d{2,5})\\s*(?:gramos?|grs?|gr|g)\\b", RegexOption.IGNORE_CASE)
@@ -130,8 +135,8 @@ object UnitPriceNormalizer {
           SIXPACK_RE.containsMatchIn(clean) -> 6
           PACK_X_PREFIX.find(clean) != null ->
               PACK_X_PREFIX.find(clean)!!.groupValues[1].toIntOrNull()?.coerceIn(1, 48) ?: 1
-          PACK_N_X_PREFIX.find(clean) != null ->
-              PACK_N_X_PREFIX.find(clean)!!.groupValues[1].toIntOrNull()?.coerceIn(1, 48) ?: 1
+          PACK_N_X_MEASURE.find(clean) != null ->
+              PACK_N_X_MEASURE.find(clean)!!.groupValues[1].toIntOrNull()?.coerceIn(1, 48) ?: 1
           else -> 1
         }
 
@@ -221,7 +226,8 @@ object UnitPriceNormalizer {
         variantProfile = variant,
         isReturnable = isReturnable,
         sizeTier = if (packCount >= 4) "BULK" else "MEDIUM",
-        displayMeasureEs = if (packCount > 1) "Pack x$packCount" else "1 unid.",
+        displayMeasureEs = if (packCount > 1) "Pack x$packCount (sin volumen)" else "Sin volumen declarado",
+        measureDeclaredInTitle = false,
     )
   }
 
@@ -229,6 +235,15 @@ object UnitPriceNormalizer {
     val pres = parsePresentation(rawTitle)
     if (unitPriceMinor <= 0L) {
       return UnitNormalizationQuote(pres, null, "", "", "")
+    }
+    if (!pres.measureDeclaredInTitle) {
+      return UnitNormalizationQuote(
+          presentation = pres,
+          normalizedUnitPriceMinor = null,
+          normalizedUnitLabelEs = "Tamaño sin confirmar en web",
+          formatSavingBadgeEs = "",
+          sizeMismatchWarningEs = "El comercio no declaró ml/L/g/kg en el título público.",
+      )
     }
     val (normMinor, unitSuffix) =
         when (pres.measureKind) {
@@ -590,6 +605,66 @@ class PoliteFourSupermarketsCatalogAdapter(
           "icnorte" to AtomicLong(0L),
           "amarket" to AtomicLong(0L),
       )
+  // F-10: Crowd-verified 0%-PII supermarket branch prices contributed via SIAT XML invoices (0 scraping!)
+  private val crowdVerifiedSiatOffers =
+      ConcurrentHashMap<String, CopyOnWriteArrayList<CuratedSupermarketItem>>()
+
+  fun registerCrowdVerifiedSiatOffer(
+      merchantId: String,
+      city: BoliviaCityCode,
+      sanitizedTitle: String,
+      unitPriceMinor: Long,
+  ): CuratedSupermarketItem? {
+    val cleanTitle = UntrustedTextSanitizer.sanitizeForDisplay(sanitizedTitle).trim().take(100)
+    if (cleanTitle.length < 3 || unitPriceMinor !in 100L..500_000L) return null
+    val titleTokens =
+        UnitPriceNormalizer.foldAsciiLower(cleanTitle)
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.length >= 3 && it !in setOf("gaseosa", "botella", "litro", "litros", "bolsa", "paquete", "original", "sabor") }
+    if (titleTokens.isEmpty()) return null
+
+    // Jarvis P0 #2: strict catalog allow-list matching! NEVER broadcast attacker free-text titles or
+    // allow Bs 0,01 price poisoning across tenants — always bind to canonical curated SKU/title + sanity price band.
+    val matchedCatalog =
+        CURATED_FOUR_SUPERMARKETS_CATALOG
+            .filter { it.merchantId == merchantId && it.unitPriceMinor > 0L }
+            .filter { UnitPriceNormalizer.areVariantsCompatible(cleanTitle, it.sanitizedTitle) }
+            .mapNotNull { cand ->
+              val candFold = UnitPriceNormalizer.foldAsciiLower(cand.sanitizedTitle)
+              val overlap = titleTokens.count { t -> candFold.contains(t) || cand.keywords.any { k -> k == t } }
+              val exactMeasureBonus =
+                  if (UnitPriceNormalizer.parsePresentation(cleanTitle).totalMeasureValue ==
+                      UnitPriceNormalizer.parsePresentation(cand.sanitizedTitle).totalMeasureValue) 2 else 0
+              val score = overlap * 3 + exactMeasureBonus
+              if (overlap >= 1) cand to score else null
+            }
+            .maxByOrNull { it.second }
+            ?.first ?: return null
+
+    // Sanity band: contributed SIAT price must stay within 40%..250% of curated baseline (prevents poisoning)
+    val minPlausible = (matchedCatalog.unitPriceMinor * 40L) / 100L
+    val maxPlausible = (matchedCatalog.unitPriceMinor * 250L) / 100L
+    if (unitPriceMinor !in minPlausible..maxPlausible) return null
+
+    val item =
+        matchedCatalog.copy(
+            sku = "SIAT-${matchedCatalog.sku}",
+            categoryTag = "SIAT_VERIFIED",
+            unitPriceMinor = unitPriceMinor,
+            pricePublicOnWeb = true,
+            availableCities = setOf(city),
+            aisleLabelEs = "Verificado Factura SIAT (0% PII)",
+        )
+    val list = crowdVerifiedSiatOffers.computeIfAbsent(merchantId) { CopyOnWriteArrayList() }
+    list.removeIf { it.sku == item.sku }
+    if (list.size >= 200) list.removeAt(list.size - 1)
+    list.add(0, item)
+    // Invalidate merchant cache entries so updated SIAT price shows immediately
+    cache.keys.removeIf { it.startsWith("$merchantId:") }
+    return item
+  }
+
+  fun crowdVerifiedOfferCount(): Int = crowdVerifiedSiatOffers.values.sumOf { it.size }
 
   private fun isAllowedEndpoint(url: String): Boolean {
     val uri = runCatching { URI.create(url) }.getOrNull() ?: return false
@@ -666,6 +741,7 @@ class PoliteFourSupermarketsCatalogAdapter(
         normalizedUnitPriceMinor = norm.normalizedUnitPriceMinor,
         normalizedUnitLabelEs = norm.normalizedUnitLabelEs,
         formatSavingBadgeEs = norm.formatSavingBadgeEs,
+        volumeConfirmedOnWeb = norm.presentation.measureDeclaredInTitle,
     )
   }
 
@@ -681,8 +757,13 @@ class PoliteFourSupermarketsCatalogAdapter(
         UnitPriceNormalizer.foldAsciiLower(cleanQuery)
             .split(Regex("[^a-z0-9]+"))
             .filter { it.length >= 2 && it !in stopWords && !it.all { ch -> ch.isDigit() } }
+    val siatCrowdItems =
+        crowdVerifiedSiatOffers[merchantId]
+            .orEmpty()
+            .filter { city in it.availableCities }
+    val pool = siatCrowdItems + CURATED_FOUR_SUPERMARKETS_CATALOG.filter { it.merchantId == merchantId }
     val scoredCandidates =
-        CURATED_FOUR_SUPERMARKETS_CATALOG.filter { it.merchantId == merchantId }
+        pool
             .mapNotNull { item ->
               if (qTokens.isEmpty()) item to 1
               else {
@@ -694,7 +775,8 @@ class PoliteFourSupermarketsCatalogAdapter(
                 } else {
                   val score = qTokens.count { tok -> hay.contains(tok) }
                   val primaryMatch = hay.contains(qTokens.first())
-                  if (score > 0 && (primaryMatch || score >= 2)) item to score else null
+                  val siatBonus = if (item.categoryTag == "SIAT_VERIFIED") 2 else 0
+                  if (score > 0 && (primaryMatch || score >= 2)) item to (score + siatBonus) else null
                 }
               }
             }
@@ -702,6 +784,7 @@ class PoliteFourSupermarketsCatalogAdapter(
                 compareByDescending<Pair<CuratedSupermarketItem, Int>> { it.second }
                     .thenBy { if (it.first.pricePublicOnWeb && it.first.unitPriceMinor > 0L) it.first.unitPriceMinor else Long.MAX_VALUE })
             .map { it.first }
+            .distinctBy { it.sanitizedTitle.lowercase() }
             .take(5)
 
     return scoredCandidates.map { item ->
@@ -712,6 +795,8 @@ class PoliteFourSupermarketsCatalogAdapter(
           } else null
       val badge =
           when {
+            item.categoryTag == "SIAT_VERIFIED" ->
+                "Precio verificado Factura SIAT (0% PII · 0 scraping)"
             !isPublic && merchantId == "icnorte" ->
                 "Sin precio web público — cotizar/pedir por WhatsApp Delivery IC Norte"
             merchantId == "hipermaxi" -> "Catálogo Sucursal $branch · Cache 60m"
@@ -1061,12 +1146,13 @@ class OpenAiAndClaudeShoppingBrainAdapter(
             "cinco" to 5, "seis" to 6, "siete" to 7, "ocho" to 8, "nueve" to 9, "diez" to 10,
             "media docena" to 6, "docena" to 12,
         )
-    private val RX_RESTRICTED_KEYWORDS =
+    internal val RX_RESTRICTED_KEYWORDS =
         listOf(
-            "amoxicilina", "azitromicina", "ciprofloxacino", "clonazepam", "alprazolam",
-            "diazepam", "tramadol", "morfina", "insulina", "antibiotico", "receta retenida",
-            "metformina", "losartan", "enalapril", "levotiroxina", "warfarina", "clopidogrel",
-            "sertralina", "fluoxetina", "atorvastatina",
+            "amoxicilina", "azitromicina", "ciprofloxacino", "levofloxacino", "clonazepam",
+            "rivotril", "alprazolam", "diazepam", "tramadol", "morfina", "codeina", "fentanilo",
+            "insulina", "antibiotico", "receta retenida", "metformina", "losartan", "enalapril",
+            "levotiroxina", "warfarina", "clopidogrel", "sertralina", "fluoxetina",
+            "atorvastatina", "quetiapina", "risperidona",
         )
     private val PHARMACY_KEYWORDS =
         listOf(
@@ -1603,6 +1689,7 @@ data class StoreOfferCellDto(
     val cartPermalinkUrl: String? = null,
     val whatsappOrderUrl: String? = null,
     val aisleLabelEs: String = "",
+    val volumeConfirmedOnWeb: Boolean = true,
 )
 
 @Serializable
@@ -1643,6 +1730,9 @@ data class StoreBasketSummaryDto(
     val readyCartUrl: String,
     val readyCartSummaryTextEs: String,
     val assignedLines: List<StoreOfferCellDto>,
+    val bankClubDiscountMinor: Long = 0L,
+    val effectiveTotalAfterPerksMinor: Long = totalDeliveredMinor,
+    val appliedPerkBadgeEs: String = "",
 )
 
 @Serializable
@@ -1657,6 +1747,8 @@ data class SmartSplitRecommendationDto(
     val combinedRealNetCostMinor: Long,
     val netSavingVsBestSingleMinor: Long,
     val combinedUsdFormatted: String,
+    val combinedBankClubDiscountMinor: Long = 0L,
+    val combinedEffectiveTotalMinor: Long = combinedTotalDeliveredMinor,
 )
 
 @Serializable
@@ -1677,7 +1769,55 @@ data class AgenticBasketPlanResponseDto(
     val hipervaleEligibleSubtotalMinor: Long = 0L,
     val hipervaleCtaEs: String = "",
     val politenessNoticeEs: String = "",
+    val activePerks: List<String> = emptyList(),
 )
+
+/** F-02: Deterministic Bolivian Bank & Club Perks Calculator (0 card numbers requested). */
+object BankAndClubPerkEngine {
+  data class PerkRule(
+      val code: String,
+      val labelEs: String,
+      val eligibleMerchants: Set<String>,
+      val discountPct: Int,
+      val maxCapMinor: Long,
+  )
+
+  val RULES: Map<String, PerkRule> =
+      listOf(
+              PerkRule("BMSC_SUPER_10", "BMSC Súper -10% (tope Bs 40)", setOf("hipermaxi", "fidalga"), 10, 4_000L),
+              PerkRule("BNB_SUPER_12", "BNB Martes -12% (tope Bs 45)", setOf("icnorte", "amarket", "fidalga"), 12, 4_500L),
+              PerkRule("BCP_QR_8", "BCP QR -8% (tope Bs 30)", setOf("farmacorp", "fidalga"), 8, 3_000L),
+              PerkRule("CLUB_HIPERMAXI_5", "Puntos Club Hipermaxi -5% (tope Bs 25)", setOf("hipermaxi"), 5, 2_500L),
+              PerkRule("FARMACLUB_10", "Farmaclub -10% OTC (tope Bs 30)", setOf("farmacorp", "chavez"), 10, 3_000L),
+          )
+          .associateBy { it.code }
+
+  fun computeBestDiscountForMerchant(
+      merchantId: String,
+      merchandiseSubtotalMinor: Long,
+      activePerks: List<String>,
+  ): Pair<Long, String> {
+    if (merchandiseSubtotalMinor <= 0L || activePerks.isEmpty()) return 0L to ""
+    var bestDisc = 0L
+    var bestLabel = ""
+    for (rawCode in activePerks) {
+      val rule = RULES[rawCode.trim().uppercase()] ?: continue
+      if (merchantId !in rule.eligibleMerchants) continue
+      val rawDisc =
+          BigDecimal(merchandiseSubtotalMinor)
+              .multiply(BigDecimal(rule.discountPct))
+              .divide(BigDecimal(100), 0, RoundingMode.HALF_EVEN)
+              .longValueExact()
+              .coerceAtMost(rule.maxCapMinor)
+              .coerceAtMost(merchandiseSubtotalMinor)
+      if (rawDisc > bestDisc) {
+        bestDisc = rawDisc
+        bestLabel = "${rule.labelEs} (ref. sujeta a día vigente)"
+      }
+    }
+    return bestDisc to bestLabel
+  }
+}
 
 @Serializable
 data class SavedShoppingListItemDto(
@@ -1956,10 +2096,10 @@ class BoliviaAgenticShoppingAndHipervaleEngine(
   private val hipervaleIdByToken = ConcurrentHashMap<String, String>()
   private val hipervaleSeq = AtomicLong(1L)
 
-  private fun nowBotIso(): String =
+  internal fun nowBotIso(): String =
       Instant.ofEpochMilli(clock.millis()).atZone(BOLIVIA_ZONE).format(BOT_FORMATTER)
 
-  private fun computeSiat13Minor(amountMinor: Long): Long =
+  internal fun computeSiat13Minor(amountMinor: Long): Long =
       if (amountMinor <= 0L) 0L
       else
           BigDecimal(amountMinor)
@@ -1967,7 +2107,7 @@ class BoliviaAgenticShoppingAndHipervaleEngine(
               .setScale(0, RoundingMode.HALF_EVEN)
               .longValueExact()
 
-  private fun formatUsdFromBobMinor(bobMinor: Long): String {
+  internal fun formatUsdFromBobMinor(bobMinor: Long): String {
     if (bobMinor <= 0L) return "USD 0.00"
     val usd =
         BigDecimal(bobMinor)
@@ -2057,6 +2197,7 @@ class BoliviaAgenticShoppingAndHipervaleEngine(
       occasionOverride: String? = null,
       peopleCountOverride: Int? = null,
       allowLlm: Boolean = true,
+      activePerks: List<String> = emptyList(),
   ): AgenticBasketPlanResponseDto {
     ensureDefaultSavedLists(userId)
     val parsed =
@@ -2105,15 +2246,16 @@ class BoliviaAgenticShoppingAndHipervaleEngine(
     var workingItems = parsed.items.toMutableList()
     val budgetNotes = mutableListOf<String>()
 
-    var built = evaluateBasketItems(city, parsed.copy(items = workingItems))
+    val cleanPerks = activePerks.map { it.trim().uppercase() }.filter { it in BankAndClubPerkEngine.RULES }.distinct()
+    var built = evaluateBasketItems(city, parsed.copy(items = workingItems), cleanPerks)
 
     // P2: Deterministic Budget Auto-Fitter — reduce quantities or swap to better Bs/L if > maxBudgetMinor
     if (budgetTarget != null) {
       var currentTotal =
           when (built.recommendedStrategy) {
-            "SINGLE_STORE" -> built.bestSingleStore?.totalDeliveredMinor ?: Long.MAX_VALUE
-            "SMART_SPLIT_TWO_STORES" -> built.smartSplit.combinedTotalDeliveredMinor
-            else -> built.bestSingleStore?.totalDeliveredMinor ?: built.smartSplit.combinedTotalDeliveredMinor
+            "SINGLE_STORE" -> built.bestSingleStore?.effectiveTotalAfterPerksMinor ?: Long.MAX_VALUE
+            "SMART_SPLIT_TWO_STORES" -> built.smartSplit.combinedEffectiveTotalMinor
+            else -> built.bestSingleStore?.effectiveTotalAfterPerksMinor ?: built.smartSplit.combinedEffectiveTotalMinor
           }
       var guard = 0
       while (currentTotal > budgetTarget && guard < 12 && workingItems.isNotEmpty()) {
@@ -2141,12 +2283,12 @@ class BoliviaAgenticShoppingAndHipervaleEngine(
             break
           }
         }
-        built = evaluateBasketItems(city, parsed.copy(items = workingItems))
+        built = evaluateBasketItems(city, parsed.copy(items = workingItems), cleanPerks)
         currentTotal =
             when (built.recommendedStrategy) {
-              "SINGLE_STORE" -> built.bestSingleStore?.totalDeliveredMinor ?: Long.MAX_VALUE
-              "SMART_SPLIT_TWO_STORES" -> built.smartSplit.combinedTotalDeliveredMinor
-              else -> built.bestSingleStore?.totalDeliveredMinor ?: built.smartSplit.combinedTotalDeliveredMinor
+              "SINGLE_STORE" -> built.bestSingleStore?.effectiveTotalAfterPerksMinor ?: Long.MAX_VALUE
+              "SMART_SPLIT_TWO_STORES" -> built.smartSplit.combinedEffectiveTotalMinor
+              else -> built.bestSingleStore?.effectiveTotalAfterPerksMinor ?: built.smartSplit.combinedEffectiveTotalMinor
             }
       }
       val satisfied = currentTotal <= budgetTarget
@@ -2163,6 +2305,7 @@ class BoliviaAgenticShoppingAndHipervaleEngine(
   private fun evaluateBasketItems(
       city: BoliviaCityCode,
       parsed: ParsedShoppingIntentDto,
+      activePerks: List<String> = emptyList(),
   ): AgenticBasketPlanResponseDto {
     val lines = mutableListOf<BasketLineComparisonDto>()
     val allMerchants = listOf("hipermaxi", "fidalga", "icnorte", "amarket", "farmacorp", "chavez")
@@ -2190,10 +2333,23 @@ class BoliviaAgenticShoppingAndHipervaleEngine(
                 "amarket" to superComp.amarketOffers,
             )
         for ((mId, offers) in perStoreOffers) {
+          val reqPres = UnitPriceNormalizer.parsePresentation(req.query)
           val best =
               offers
                   .filter { UnitPriceNormalizer.areVariantsCompatible(req.query, it.sanitizedTitle) }
-                  .firstOrNull { it.pricePublicOnWeb && it.unitPriceMinor > 0L }
+                  .firstOrNull {
+                    it.pricePublicOnWeb &&
+                        it.unitPriceMinor > 0L &&
+                        it.volumeConfirmedOnWeb &&
+                        (!reqPres.measureDeclaredInTitle ||
+                            UnitPriceNormalizer.parsePresentation(it.sanitizedTitle).measureKind == reqPres.measureKind)
+                  }
+                  ?: offers
+                      .filter { UnitPriceNormalizer.areVariantsCompatible(req.query, it.sanitizedTitle) }
+                      .firstOrNull { it.pricePublicOnWeb && it.unitPriceMinor > 0L && it.volumeConfirmedOnWeb }
+                  ?: offers
+                      .filter { UnitPriceNormalizer.areVariantsCompatible(req.query, it.sanitizedTitle) }
+                      .firstOrNull { it.pricePublicOnWeb && it.unitPriceMinor > 0L }
                   ?: offers.firstOrNull { UnitPriceNormalizer.areVariantsCompatible(req.query, it.sanitizedTitle) }
           if (best != null) {
             val isPublic = best.pricePublicOnWeb && best.unitPriceMinor > 0L
@@ -2221,6 +2377,7 @@ class BoliviaAgenticShoppingAndHipervaleEngine(
                     cartPermalinkUrl = best.cartPermalinkUrl,
                     whatsappOrderUrl = best.whatsappOrderUrl,
                     aisleLabelEs = aisle,
+                    volumeConfirmedOnWeb = best.volumeConfirmedOnWeb,
                 ))
           }
         }
@@ -2310,8 +2467,12 @@ class BoliviaAgenticShoppingAndHipervaleEngine(
         }
       }
 
-      // Pick winner STRICTLY among pricePublicOnWeb == true && unitPriceMinor > 0L (IC Norte 0 Bs NEVER wins!)
-      val pricedCells = cells.filter { it.pricePublicOnWeb && it.unitPriceMinor > 0L && it.available }
+      // F-11: Pick winner STRICTLY among pricePublicOnWeb == true && unitPriceMinor > 0L,
+      // excluding unconfirmed-volume web titles when competing offers have confirmed volume/mass!
+      val allPricedCells = cells.filter { it.pricePublicOnWeb && it.unitPriceMinor > 0L && it.available }
+      val hasConfirmedVolumePeer = allPricedCells.any { it.volumeConfirmedOnWeb }
+      val pricedCells =
+          if (hasConfirmedVolumePeer) allPricedCells.filter { it.volumeConfirmedOnWeb } else allPricedCells
       val winner = pricedCells.minByOrNull { it.lineSubtotalMinor }
 
       // P3: Cross-vertical saving callout (e.g. Sunscreen cheaper in Supermarket vs Pharmacy or vice versa)
@@ -2376,13 +2537,27 @@ class BoliviaAgenticShoppingAndHipervaleEngine(
           val matchedCells =
               lines.mapNotNull { line -> line.offersByMerchant.firstOrNull { it.merchantId == mId } }
           if (matchedCells.isEmpty()) return@mapNotNull null
-          val pricedCells = matchedCells.filter { it.pricePublicOnWeb && it.unitPriceMinor > 0L && it.available }
+          val pricedCells =
+              matchedCells.filter { c ->
+                val lineHasConfirmed =
+                    lines.firstOrNull { l -> l.offersByMerchant.any { it === c } }
+                        ?.offersByMerchant
+                        ?.any { it.pricePublicOnWeb && it.unitPriceMinor > 0L && it.volumeConfirmedOnWeb }
+                        ?: false
+                c.pricePublicOnWeb &&
+                    c.unitPriceMinor > 0L &&
+                    c.available &&
+                    (!lineHasConfirmed || c.volumeConfirmedOnWeb)
+              }
           val missingPriceCount = matchedCells.count { !it.pricePublicOnWeb || it.unitPriceMinor <= 0L }
           val sub = pricedCells.sumOf { it.lineSubtotalMinor }
           val delivery = PoliteFourSupermarketsCatalogAdapter.cityDeliveryFeeMinor(mId, city)
           val totalDel = if (pricedCells.isNotEmpty()) Math.addExact(sub, delivery) else 0L
-          val siat13 = computeSiat13Minor(totalDel)
-          val netReal = (totalDel - siat13).coerceAtLeast(0L)
+          val (perkDisc, perkBadge) =
+              BankAndClubPerkEngine.computeBestDiscountForMerchant(mId, sub, activePerks)
+          val effectiveTotal = (totalDel - perkDisc).coerceAtLeast(0L)
+          val siat13 = computeSiat13Minor(effectiveTotal)
+          val netReal = (effectiveTotal - siat13).coerceAtLeast(0L)
           val fullCoverageWithPublicPrices =
               pricedCells.size == lines.size && missingPriceCount == 0 && lines.isNotEmpty()
           val vertical = if (mId in setOf("farmacorp", "chavez")) "FARMACIA" else "SUPERMERCADO"
@@ -2409,23 +2584,26 @@ class BoliviaAgenticShoppingAndHipervaleEngine(
               totalDeliveredMinor = totalDel,
               siatCredit13Minor = siat13,
               realNetCostMinor = netReal,
-              estimatedUsdFormatted = formatUsdFromBobMinor(totalDel),
+              estimatedUsdFormatted = formatUsdFromBobMinor(effectiveTotal),
               eligibleForSingleStoreWin = fullCoverageWithPublicPrices,
               readyCartActionKind = actionKind,
               readyCartActionLabelEs = actionLabel,
               readyCartUrl = actionUrl,
               readyCartSummaryTextEs = summaryText,
               assignedLines = matchedCells,
+              bankClubDiscountMinor = perkDisc,
+              effectiveTotalAfterPerksMinor = effectiveTotal,
+              appliedPerkBadgeEs = perkBadge,
           )
         }
 
     val bestSingleStore =
         storeSummaries
             .filter { it.eligibleForSingleStoreWin }
-            .minByOrNull { it.totalDeliveredMinor }
+            .minByOrNull { it.effectiveTotalAfterPerksMinor }
 
     // Evaluate Smart Split (best 2-store combination covering 100% of priced lines!)
-    val smartSplit = computeBestTwoStoreSplit(city, lines, storeSummaries, bestSingleStore)
+    val smartSplit = computeBestTwoStoreSplit(city, lines, storeSummaries, bestSingleStore, activePerks)
 
     val recommendedStrategy =
         when {
@@ -2446,11 +2624,13 @@ class BoliviaAgenticShoppingAndHipervaleEngine(
         when (recommendedStrategy) {
           "SINGLE_STORE" -> {
             val w = bestSingleStore!!
-            "Mejor opción en 1 solo pedido: ${w.merchantDisplayName} (${UnitPriceNormalizer.formatBsComma(w.totalDeliveredMinor)} con envío · Costo neto tras 13% SIAT: ${UnitPriceNormalizer.formatBsComma(w.realNetCostMinor)} · ${w.estimatedUsdFormatted})."
+            val perkText = if (w.bankClubDiscountMinor > 0L) " (incluye -${UnitPriceNormalizer.formatBsComma(w.bankClubDiscountMinor)} ${w.appliedPerkBadgeEs})" else ""
+            "Mejor opción en 1 solo pedido: ${w.merchantDisplayName} (${UnitPriceNormalizer.formatBsComma(w.effectiveTotalAfterPerksMinor)} con envío$perkText · Costo neto tras 13% SIAT: ${UnitPriceNormalizer.formatBsComma(w.realNetCostMinor)} · ${w.estimatedUsdFormatted})."
           }
           "SMART_SPLIT_TWO_STORES" -> {
             val names = smartSplit.stores.joinToString(" + ") { it.merchantDisplayName }
-            "Carrito Dividido Inteligente ($names): ${UnitPriceNormalizer.formatBsComma(smartSplit.combinedTotalDeliveredMinor)} total (${smartSplit.reasonEs})."
+            val perkText = if (smartSplit.combinedBankClubDiscountMinor > 0L) " · ahorras -${UnitPriceNormalizer.formatBsComma(smartSplit.combinedBankClubDiscountMinor)} por tus bancos/clubes" else ""
+            "Carrito Dividido Inteligente ($names): ${UnitPriceNormalizer.formatBsComma(smartSplit.combinedEffectiveTotalMinor)} total$perkText (${smartSplit.reasonEs})."
           }
           else ->
               "Algunos productos requieren cotización directa por WhatsApp Delivery (sin precio web público)."
@@ -2464,7 +2644,7 @@ class BoliviaAgenticShoppingAndHipervaleEngine(
         storeSummaries = storeSummaries.sortedWith(
             compareByDescending<StoreBasketSummaryDto> { it.eligibleForSingleStoreWin }
                 .thenByDescending { it.coveredItemCount }
-                .thenBy { if (it.totalDeliveredMinor > 0L) it.totalDeliveredMinor else Long.MAX_VALUE }),
+                .thenBy { if (it.effectiveTotalAfterPerksMinor > 0L) it.effectiveTotalAfterPerksMinor else Long.MAX_VALUE }),
         bestSingleStore = bestSingleStore,
         smartSplit = smartSplit,
         recommendedStrategy = recommendedStrategy,
@@ -2473,6 +2653,7 @@ class BoliviaAgenticShoppingAndHipervaleEngine(
         hipervaleCtaEs = hiperCta,
         politenessNoticeEs =
             "Comparación determinista en 4 supermercados (Hipermaxi · Fidalga · IC Norte · Amarket) y 2 farmacias (Farmacorp · Chávez). Caché 60 min · 0 cálculos en IA.",
+        activePerks = activePerks,
     )
   }
 
@@ -2530,12 +2711,15 @@ class BoliviaAgenticShoppingAndHipervaleEngine(
       lines: List<BasketLineComparisonDto>,
       storeSummaries: List<StoreBasketSummaryDto>,
       bestSingleStore: StoreBasketSummaryDto?,
+      activePerks: List<String> = emptyList(),
   ): SmartSplitRecommendationDto {
     val candidates = storeSummaries.map { it.merchantId }.distinct()
     var bestPairStores: List<StoreBasketSummaryDto> = emptyList()
+    var bestCombinedEffective = Long.MAX_VALUE
     var bestCombinedTotal = Long.MAX_VALUE
     var bestCombinedMerch = 0L
     var bestCombinedDeliv = 0L
+    var bestCombinedPerkDisc = 0L
 
     for (i in candidates.indices) {
       for (j in i + 1 until candidates.size) {
@@ -2545,8 +2729,9 @@ class BoliviaAgenticShoppingAndHipervaleEngine(
         val assignedB = mutableListOf<StoreOfferCellDto>()
         var allCovered = true
         for (line in lines) {
-          val cellA = line.offersByMerchant.firstOrNull { it.merchantId == mA && it.pricePublicOnWeb && it.unitPriceMinor > 0L && it.available }
-          val cellB = line.offersByMerchant.firstOrNull { it.merchantId == mB && it.pricePublicOnWeb && it.unitPriceMinor > 0L && it.available }
+          val hasConfirmedPeer = line.offersByMerchant.any { it.pricePublicOnWeb && it.unitPriceMinor > 0L && it.volumeConfirmedOnWeb }
+          val cellA = line.offersByMerchant.firstOrNull { it.merchantId == mA && it.pricePublicOnWeb && it.unitPriceMinor > 0L && it.available && (!hasConfirmedPeer || it.volumeConfirmedOnWeb) }
+          val cellB = line.offersByMerchant.firstOrNull { it.merchantId == mB && it.pricePublicOnWeb && it.unitPriceMinor > 0L && it.available && (!hasConfirmedPeer || it.volumeConfirmedOnWeb) }
           when {
             cellA != null && cellB != null ->
                 if (cellA.lineSubtotalMinor <= cellB.lineSubtotalMinor) assignedA.add(cellA) else assignedB.add(cellB)
@@ -2563,19 +2748,26 @@ class BoliviaAgenticShoppingAndHipervaleEngine(
         val merchB = assignedB.sumOf { it.lineSubtotalMinor }
         val delA = PoliteFourSupermarketsCatalogAdapter.cityDeliveryFeeMinor(mA, city)
         val delB = PoliteFourSupermarketsCatalogAdapter.cityDeliveryFeeMinor(mB, city)
-        val total = Math.addExact(Math.addExact(merchA, merchB), Math.addExact(delA, delB))
-        if (total < bestCombinedTotal) {
+        val (discA, badgeA) = BankAndClubPerkEngine.computeBestDiscountForMerchant(mA, merchA, activePerks)
+        val (discB, badgeB) = BankAndClubPerkEngine.computeBestDiscountForMerchant(mB, merchB, activePerks)
+        val totA = Math.addExact(merchA, delA)
+        val totB = Math.addExact(merchB, delB)
+        val effA = (totA - discA).coerceAtLeast(0L)
+        val effB = (totB - discB).coerceAtLeast(0L)
+        val combinedEff = Math.addExact(effA, effB)
+        val total = Math.addExact(totA, totB)
+        if (combinedEff < bestCombinedEffective) {
+          bestCombinedEffective = combinedEff
           bestCombinedTotal = total
           bestCombinedMerch = Math.addExact(merchA, merchB)
           bestCombinedDeliv = Math.addExact(delA, delB)
+          bestCombinedPerkDisc = Math.addExact(discA, discB)
           val baseA = storeSummaries.first { it.merchantId == mA }
           val baseB = storeSummaries.first { it.merchantId == mB }
           val (akA, alA, auA) = buildReadyCartHandoff(mA, city, assignedA)
           val (akB, alB, auB) = buildReadyCartHandoff(mB, city, assignedB)
-          val totA = Math.addExact(merchA, delA)
-          val totB = Math.addExact(merchB, delB)
-          val siatA = computeSiat13Minor(totA)
-          val siatB = computeSiat13Minor(totB)
+          val siatA = computeSiat13Minor(effA)
+          val siatB = computeSiat13Minor(effB)
           bestPairStores =
               listOf(
                   baseA.copy(
@@ -2584,12 +2776,15 @@ class BoliviaAgenticShoppingAndHipervaleEngine(
                       deliveryFeeMinor = delA,
                       totalDeliveredMinor = totA,
                       siatCredit13Minor = siatA,
-                      realNetCostMinor = (totA - siatA).coerceAtLeast(0L),
-                      estimatedUsdFormatted = formatUsdFromBobMinor(totA),
+                      realNetCostMinor = (effA - siatA).coerceAtLeast(0L),
+                      estimatedUsdFormatted = formatUsdFromBobMinor(effA),
                       readyCartActionKind = akA,
                       readyCartActionLabelEs = alA,
                       readyCartUrl = auA,
                       assignedLines = assignedA,
+                      bankClubDiscountMinor = discA,
+                      effectiveTotalAfterPerksMinor = effA,
+                      appliedPerkBadgeEs = badgeA,
                   ),
                   baseB.copy(
                       coveredItemCount = assignedB.size,
@@ -2597,12 +2792,15 @@ class BoliviaAgenticShoppingAndHipervaleEngine(
                       deliveryFeeMinor = delB,
                       totalDeliveredMinor = totB,
                       siatCredit13Minor = siatB,
-                      realNetCostMinor = (totB - siatB).coerceAtLeast(0L),
-                      estimatedUsdFormatted = formatUsdFromBobMinor(totB),
+                      realNetCostMinor = (effB - siatB).coerceAtLeast(0L),
+                      estimatedUsdFormatted = formatUsdFromBobMinor(effB),
                       readyCartActionKind = akB,
                       readyCartActionLabelEs = alB,
                       readyCartUrl = auB,
                       assignedLines = assignedB,
+                      bankClubDiscountMinor = discB,
+                      effectiveTotalAfterPerksMinor = effB,
+                      appliedPerkBadgeEs = badgeB,
                   ),
               )
         }
@@ -2621,13 +2819,15 @@ class BoliviaAgenticShoppingAndHipervaleEngine(
           combinedRealNetCostMinor = 0L,
           netSavingVsBestSingleMinor = 0L,
           combinedUsdFormatted = "USD 0.00",
+          combinedBankClubDiscountMinor = 0L,
+          combinedEffectiveTotalMinor = 0L,
       )
     }
 
-    val siatCombined = computeSiat13Minor(bestCombinedTotal)
-    val netRealCombined = (bestCombinedTotal - siatCombined).coerceAtLeast(0L)
+    val siatCombined = computeSiat13Minor(bestCombinedEffective)
+    val netRealCombined = (bestCombinedEffective - siatCombined).coerceAtLeast(0L)
     val netSaving =
-        if (bestSingleStore != null) bestSingleStore.totalDeliveredMinor - bestCombinedTotal else 0L
+        if (bestSingleStore != null) bestSingleStore.effectiveTotalAfterPerksMinor - bestCombinedEffective else 0L
     val shouldRecommend =
         bestSingleStore == null || netSaving >= SMART_SPLIT_MIN_NET_SAVING_MINOR
     val reason =
@@ -2649,7 +2849,9 @@ class BoliviaAgenticShoppingAndHipervaleEngine(
         combinedSiatCredit13Minor = siatCombined,
         combinedRealNetCostMinor = netRealCombined,
         netSavingVsBestSingleMinor = netSaving,
-        combinedUsdFormatted = formatUsdFromBobMinor(bestCombinedTotal),
+        combinedUsdFormatted = formatUsdFromBobMinor(bestCombinedEffective),
+        combinedBankClubDiscountMinor = bestCombinedPerkDisc,
+        combinedEffectiveTotalMinor = bestCombinedEffective,
     )
   }
 
@@ -2835,13 +3037,21 @@ class BoliviaAgenticShoppingAndHipervaleEngine(
     val safeSplit = splitCount.coerceIn(1, 5)
     val labelSuffix = "(Vale 1/$safeSplit)"
 
-    // Evict expired vouchers and enforce bounded in-memory capacity (Jarvis P2 remediation)
+    // Evict expired vouchers and enforce per-user + global bounded capacity (Jarvis P1 #8 remediation)
     val nowMs = clock.millis()
     hipervalesById.entries.removeIf { (_, rec) ->
       if (rec.expiresAtMs < nowMs) {
         hipervaleIdByToken.remove(rec.viewerToken)
         true
       } else false
+    }
+    val userOwned = hipervalesById.values.filter { it.ownerUserId == userId.value }
+    if (userOwned.size >= 25) {
+      val oldestOwn = userOwned.minByOrNull { it.expiresAtMs }
+      if (oldestOwn != null) {
+        hipervalesById.remove(oldestOwn.voucherId)
+        hipervaleIdByToken.remove(oldestOwn.viewerToken)
+      }
     }
     if (hipervalesById.size >= MAX_STORED_HIPERVALES) {
       val oldest = hipervalesById.values.minByOrNull { it.expiresAtMs }

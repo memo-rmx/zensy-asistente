@@ -60,6 +60,7 @@ interface LiveSupermarketOffer {
   dataSourceBadgeEs: string;
   officialProductUrl: string;
   pricePublicOnWeb?: boolean;
+  volumeConfirmedOnWeb?: boolean;
   normalizedUnitPriceMinor?: number | null;
   normalizedUnitLabelEs?: string;
   formatSavingBadgeEs?: string;
@@ -241,6 +242,16 @@ const FALLBACK_SUPER: SupermarketCompareResp = {
     "Consulta gentil en 4 supermercados (Hipermaxi · Fidalga · IC Norte · Amarket; caché 60 min, máx. 6 req/min, 512 KB)."
 };
 
+function safeHttpsHref(raw: string | null | undefined): string {
+  if (!raw) return "#";
+  try {
+    const u = new URL(raw);
+    return u.protocol === "https:" ? u.toString() : "#";
+  } catch {
+    return "#";
+  }
+}
+
 const ConsumerMarketsAndSavingsPanel: React.FC<ConsumerMarketsAndSavingsPanelProps> = ({
   mode,
   city,
@@ -255,10 +266,14 @@ const ConsumerMarketsAndSavingsPanel: React.FC<ConsumerMarketsAndSavingsPanelPro
   const [electroQuery, setElectroQuery] = useState("licuadora");
   const [electroData, setElectroData] = useState<ElectroCompareResp | null>(null);
   const [electroBusy, setElectroBusy] = useState(false);
+  const [electroError, setElectroError] = useState("");
 
   const [superQuery, setSuperQuery] = useState("leche");
   const [superData, setSuperData] = useState<SupermarketCompareResp | null>(null);
   const [superBusy, setSuperBusy] = useState(false);
+  const [superError, setSuperError] = useState("");
+  const electroReqRef = React.useRef(0);
+  const superReqRef = React.useRef(0);
 
   // TEA & Luz calculators
   const [cuotaCashBs, setCuotaCashBs] = useState(2500);
@@ -321,31 +336,49 @@ const ConsumerMarketsAndSavingsPanel: React.FC<ConsumerMarketsAndSavingsPanelPro
   const searchElectro = useCallback(
     async (qOverride?: string) => {
       const q = (qOverride ?? electroQuery).trim() || "licuadora";
+      const seq = ++electroReqRef.current;
       setElectroBusy(true);
+      setElectroError("");
       try {
         const qs = new URLSearchParams({ city, q }).toString();
         const res = await apiFetch<ElectroCompareResp>(`/api/bolivia/v1/catalog/electro-compare?${qs}`);
-        setElectroData(res ?? { ...FALLBACK_ELECTRO, query: q, city });
+        if (seq !== electroReqRef.current) return;
+        if (res) {
+          setElectroData(res);
+        } else if (apiBaseUrl === undefined) {
+          setElectroData({ ...FALLBACK_ELECTRO, query: q, city });
+        } else {
+          setElectroError("Sin conexión temporal con el comparador de electrodomésticos. Intenta nuevamente.");
+        }
       } finally {
-        setElectroBusy(false);
+        if (seq === electroReqRef.current) setElectroBusy(false);
       }
     },
-    [apiFetch, city, electroQuery]
+    [apiBaseUrl, apiFetch, city, electroQuery]
   );
 
   const searchSuper = useCallback(
     async (qOverride?: string) => {
       const q = (qOverride ?? superQuery).trim() || "leche";
+      const seq = ++superReqRef.current;
       setSuperBusy(true);
+      setSuperError("");
       try {
         const qs = new URLSearchParams({ city, q }).toString();
         const res = await apiFetch<SupermarketCompareResp>(`/api/bolivia/v1/catalog/supermarket-compare?${qs}`);
-        setSuperData(res ?? { ...FALLBACK_SUPER, query: q, city });
+        if (seq !== superReqRef.current) return;
+        if (res) {
+          setSuperData(res);
+        } else if (apiBaseUrl === undefined) {
+          setSuperData({ ...FALLBACK_SUPER, query: q, city });
+        } else {
+          setSuperError("Sin conexión temporal con el comparador de supermercados. Por seguridad no mostramos precios de otro producto.");
+        }
       } finally {
-        setSuperBusy(false);
+        if (seq === superReqRef.current) setSuperBusy(false);
       }
     },
-    [apiFetch, city, superQuery]
+    [apiBaseUrl, apiFetch, city, superQuery]
   );
 
   useEffect(() => {
@@ -497,6 +530,12 @@ const ConsumerMarketsAndSavingsPanel: React.FC<ConsumerMarketsAndSavingsPanelPro
           </button>
         </form>
 
+        {electroError && (
+          <div role="alert" style={{ ...boxStyle, backgroundColor: colors.warnBg, color: colors.warnText, fontSize: "13px", fontWeight: 700 }}>
+            {electroError}
+          </div>
+        )}
+
         {electroData && (
           <>
             <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr", gap: "14px" }}>
@@ -527,7 +566,7 @@ const ConsumerMarketsAndSavingsPanel: React.FC<ConsumerMarketsAndSavingsPanelPro
                         </div>
                         <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11px", color: colors.muted }}>
                           <span>{o.dataSourceBadgeEs}</span>
-                          <a href={o.officialProductUrl} target="_blank" rel="noopener noreferrer" style={{ color: colors.accent }}>
+                          <a href={safeHttpsHref(o.officialProductUrl)} target="_blank" rel="noopener noreferrer" style={{ color: colors.accent }}>
                             Ver tienda ↗
                           </a>
                         </div>
@@ -682,6 +721,7 @@ const ConsumerMarketsAndSavingsPanel: React.FC<ConsumerMarketsAndSavingsPanelPro
             <button
               key={chip}
               type="button"
+              disabled={superBusy}
               onClick={() => {
                 setSuperQuery(chip);
                 void searchSuper(chip);
@@ -702,6 +742,12 @@ const ConsumerMarketsAndSavingsPanel: React.FC<ConsumerMarketsAndSavingsPanelPro
             </button>
           ))}
         </div>
+
+        {superError && (
+          <div role="alert" style={{ ...boxStyle, backgroundColor: colors.warnBg, color: colors.warnText, fontSize: "13px", fontWeight: 700 }}>
+            {superError}
+          </div>
+        )}
 
         {superData && (
           <>
@@ -732,12 +778,27 @@ const ConsumerMarketsAndSavingsPanel: React.FC<ConsumerMarketsAndSavingsPanelPro
                                   Con envío: {formatMoneyMinor(o.totalDeliveredMinor)}
                                 </span>
                               </div>
-                              {o.normalizedUnitLabelEs && (
+                              {o.volumeConfirmedOnWeb === false ? (
+                                <div
+                                  data-testid={`super-unconfirmed-vol-${col.id}`}
+                                  style={{
+                                    fontSize: "11px",
+                                    fontWeight: 700,
+                                    color: colors.warnText,
+                                    backgroundColor: colors.warnBg,
+                                    padding: "3px 7px",
+                                    borderRadius: "6px",
+                                    display: "inline-block"
+                                  }}
+                                >
+                                  ⚠️ Tamaño sin confirmar en web (no compite en Bs/L)
+                                </div>
+                              ) : o.normalizedUnitLabelEs ? (
                                 <div style={{ fontSize: "11px", fontWeight: 700, color: colors.accent }}>
                                   Precio normalizado: {o.normalizedUnitLabelEs}
                                   {o.formatSavingBadgeEs ? ` · ${o.formatSavingBadgeEs}` : ""}
                                 </div>
-                              )}
+                              ) : null}
                             </>
                           ) : (
                             <div
@@ -754,7 +815,7 @@ const ConsumerMarketsAndSavingsPanel: React.FC<ConsumerMarketsAndSavingsPanelPro
                               Sin precio web público — cotizar/pedir por WhatsApp Delivery IC Norte
                               {o.whatsappOrderUrl && (
                                 <div style={{ marginTop: "4px" }}>
-                                  <a href={o.whatsappOrderUrl} target="_blank" rel="noopener noreferrer" style={{ color: colors.accent, fontWeight: 800 }}>
+                                  <a href={safeHttpsHref(o.whatsappOrderUrl)} target="_blank" rel="noopener noreferrer" style={{ color: colors.accent, fontWeight: 800 }}>
                                     Abrir WhatsApp Delivery IC Norte ↗
                                   </a>
                                 </div>
@@ -764,7 +825,7 @@ const ConsumerMarketsAndSavingsPanel: React.FC<ConsumerMarketsAndSavingsPanelPro
                           <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11px", color: colors.muted, gap: "6px", flexWrap: "wrap" }}>
                             <span>{o.branchLabelEs || o.dataSourceBadgeEs}</span>
                             <a
-                              href={o.cartPermalinkUrl || o.whatsappOrderUrl || o.officialProductUrl}
+                              href={safeHttpsHref(o.cartPermalinkUrl || o.whatsappOrderUrl || o.officialProductUrl)}
                               target="_blank"
                               rel="noopener noreferrer"
                               style={{ color: colors.accent, fontWeight: 700 }}

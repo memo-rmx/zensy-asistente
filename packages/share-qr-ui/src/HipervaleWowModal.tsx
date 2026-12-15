@@ -51,6 +51,40 @@ export interface HipervaleIssuedUi {
   singleUseNoticeEs: string;
 }
 
+export interface HipervaleCashierDiffUi {
+  verified: boolean;
+  blockedByGuardrail: boolean;
+  voucherFaceBob: number;
+  basketTotalMinor: number;
+  expectedDifferenceMinor: number;
+  cashierQrAmountMinor?: number | null;
+  resolvedMerchantTitular: string;
+  fullPurchaseSiat13CreditMinor: number;
+  reasonEs: string;
+}
+
+export interface WeeklyHipervaleTrancheUi {
+  weekIndex: number;
+  labelSuffix: string;
+  faceValueBob: number;
+  scheduledDateBotIso: string;
+  status: string;
+  issuedCard?: HipervaleIssuedUi | null;
+}
+
+export interface WeeklyHipervaleSeriesUi {
+  seriesId: string;
+  mode: string;
+  city: string;
+  totalRemittanceBob: number;
+  totalRemittanceMinor: number;
+  estimatedTotalUsdFormatted: string;
+  beneficiaryName: string;
+  senderName: string;
+  tranches: WeeklyHipervaleTrancheUi[];
+  headlineEs: string;
+}
+
 export interface HipervaleModalColors {
   bg: string;
   panel: string;
@@ -66,6 +100,8 @@ export interface HipervaleModalColors {
   okText: string;
   warnBg: string;
   warnText: string;
+  dangerBg?: string;
+  dangerText?: string;
 }
 
 export interface HipervaleWowModalProps {
@@ -74,7 +110,9 @@ export interface HipervaleWowModalProps {
   city: string;
   cityLabel: string;
   initialLines: HipervaleLineUi[];
-  initialTab?: "optimize" | "issue" | "viewer";
+  initialTab?: "optimize" | "issue" | "viewer" | "series";
+  initialFaceBob?: number;
+  initialBasketTotalMinor?: number;
   publicViewerToken?: string;
   colors: HipervaleModalColors;
   apiBaseUrl?: string;
@@ -138,6 +176,20 @@ function buildOfflineCode128BSvg(codeText: string): { svg: string; checksum: num
   return { svg, checksum };
 }
 
+function safeHttpsHref(raw: string | null | undefined): string {
+  if (!raw) return "#";
+  try {
+    const u = new URL(raw);
+    return u.protocol === "https:" ? u.toString() : "#";
+  } catch {
+    return "#";
+  }
+}
+
+function svgToSafeDataUri(svg: string): string {
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
 const DEFAULT_DEMO_LINES: HipervaleLineUi[] = [
   { sku: "HMX-CC-2L", title: "Coca-Cola Sabor Original 2 L", quantity: 4, unitPriceMinor: 1_350, lineSubtotalMinor: 5_400, aisleLabelEs: "Pasillo 2 · Bebidas" },
   { sku: "HMX-PEP-BLK-2L", title: "Pepsi Black Sin Azúcar 2 L", quantity: 3, unitPriceMinor: 1_100, lineSubtotalMinor: 3_300, aisleLabelEs: "Pasillo 2 · Bebidas" },
@@ -151,14 +203,18 @@ const HipervaleWowModal: React.FC<HipervaleWowModalProps> = ({
   cityLabel,
   initialLines,
   initialTab = "optimize",
+  initialFaceBob,
+  initialBasketTotalMinor,
   publicViewerToken,
   colors,
   apiBaseUrl,
   sandboxBearerToken,
   isMobile
 }) => {
-  const [tab, setTab] = useState<"optimize" | "issue">(initialTab === "issue" || initialTab === "viewer" ? "issue" : "optimize");
-  const [voucherFaceBob, setVoucherFaceBob] = useState<number>(350);
+  const [tab, setTab] = useState<"optimize" | "issue" | "series">(
+    initialTab === "series" ? "series" : initialTab === "issue" || initialTab === "viewer" ? "issue" : "optimize"
+  );
+  const [voucherFaceBob, setVoucherFaceBob] = useState<number>(initialFaceBob ?? 350);
   const [issueMode, setIssueMode] = useState<"B2C_FAMILY_DIASPORA" | "B2B_CORPORATE_BONO">("B2C_FAMILY_DIASPORA");
   const [beneficiaryName, setBeneficiaryName] = useState<string>("Mamá en Santa Cruz");
   const [senderName, setSenderName] = useState<string>("Guillermo (Zensy)");
@@ -168,10 +224,24 @@ const HipervaleWowModal: React.FC<HipervaleWowModalProps> = ({
   const [cashierFullscreen, setCashierFullscreen] = useState(false);
   const [checkedSkus, setCheckedSkus] = useState<Record<string, boolean>>({});
   const [statusNotice, setStatusNotice] = useState<string>("");
+  // F-06: Cashier Difference QR Verifier (real bound input + explicit cashier total)
+  const [diffQrInput, setDiffQrInput] = useState<string>("");
+  const [diffBasketBsInput, setDiffBasketBsInput] = useState<number>(
+    Math.max(Math.round((initialBasketTotalMinor ?? 0) / 100), (initialFaceBob ?? 350) + 35)
+  );
+  const [diffQrResult, setDiffQrResult] = useState<HipervaleCashierDiffUi | null>(null);
+  // F-07: Scheduled Weekly Series
+  const [seriesTotalBob, setSeriesTotalBob] = useState<number>(1400);
+  const [seriesWeeks, setSeriesWeeks] = useState<number>(4);
+  const [seriesResult, setSeriesResult] = useState<WeeklyHipervaleSeriesUi | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
   const effectiveLines = initialLines.length > 0 ? initialLines : DEFAULT_DEMO_LINES;
+  const effectiveBasketTotalMinor =
+    initialBasketTotalMinor ??
+    optResult?.optimizedSubtotalMinor ??
+    effectiveLines.reduce((acc, l) => acc + l.lineSubtotalMinor, 0);
 
   const apiCall = useCallback(
     async <T,>(path: string, method: "GET" | "POST", body?: unknown): Promise<T | null> => {
@@ -265,6 +335,8 @@ const HipervaleWowModal: React.FC<HipervaleWowModalProps> = ({
   const runIssueVoucher = useCallback(async () => {
     setBusy(true);
     setStatusNotice("");
+    setDiffQrResult(null);
+    setCheckedSkus({});
     try {
       const minBob = issueMode === "B2B_CORPORATE_BONO" ? 50 : 300;
       const safeBob = Math.max(minBob, Math.min(10_000, Math.round(voucherFaceBob)));
@@ -283,7 +355,12 @@ const HipervaleWowModal: React.FC<HipervaleWowModalProps> = ({
         setTab("issue");
         return;
       }
-      // Offline deterministic fallback with real ISO Code 128B SVG
+      // Jarvis P1 #4: NEVER fabricate a demo voucher when connected to a real backend!
+      if (apiBaseUrl !== undefined) {
+        setStatusNotice("No pudimos emitir el Hipervale en el servidor en este momento. Ningún vale fue generado.");
+        return;
+      }
+      // Offline standalone preview fallback ONLY when apiBaseUrl === undefined
       const { svg, checksum } = buildOfflineCode128BSvg("ZHV-2026-0001");
       const nowIso = new Date().toISOString();
       const waText = encodeURIComponent(
@@ -317,7 +394,7 @@ const HipervaleWowModal: React.FC<HipervaleWowModalProps> = ({
     } finally {
       setBusy(false);
     }
-  }, [apiCall, beneficiaryName, city, cityLabel, effectiveLines, issueMode, optResult, senderName, voucherFaceBob]);
+  }, [apiBaseUrl, apiCall, beneficiaryName, city, cityLabel, effectiveLines, issueMode, optResult, senderName, voucherFaceBob]);
 
   const simulateBeneficiaryOpen = useCallback(
     async (tokenOverride?: string) => {
@@ -372,25 +449,200 @@ const HipervaleWowModal: React.FC<HipervaleWowModalProps> = ({
           setStatusNotice(`Confirmación de lectura en vivo: ABIERTO_POR_BENEFICIARIO (${viewed.openedByBeneficiaryAtBotIso}).`);
           return;
         }
-        // Offline fallback read receipt
+        // Jarvis P1 #5: NEVER fabricate read receipt when connected to a real backend!
+        if (apiBaseUrl !== undefined) {
+          setStatusNotice("Sin confirmación de lectura (el servidor no respondió).");
+          return;
+        }
+        // Offline standalone preview read receipt ONLY when apiBaseUrl === undefined
         const botNow = new Date().toISOString().replace("Z", "-04:00");
         setIssuedCard((prev) =>
           prev
             ? { ...prev, status: "ABIERTO_POR_BENEFICIARIO", openedByBeneficiaryAtBotIso: botNow }
             : prev
         );
-        setStatusNotice(`Confirmación de lectura en vivo: ABIERTO_POR_BENEFICIARIO (${botNow}).`);
+        setStatusNotice(`Confirmación de lectura (vista previa local): ABIERTO_POR_BENEFICIARIO (${botNow}).`);
       } finally {
         setBusy(false);
       }
     },
-    [apiCall, city, issuedCard?.viewerToken]
+    [apiBaseUrl, apiCall, city, issuedCard?.viewerToken]
   );
+
+  const runVerifyCashierDiffQr = useCallback(
+    async (qrOverride?: string, basketMinorOverride?: number) => {
+      const face = Math.max(50, Math.min(10_000, Math.round(issuedCard?.faceValueBob ?? voucherFaceBob)));
+      const basketMinor = Math.max(100, Math.round(basketMinorOverride ?? diffBasketBsInput * 100));
+      const expectedDiff = Math.max(0, basketMinor - face * 100);
+      const rawQr = (qrOverride ?? diffQrInput).trim();
+      if (!rawQr) {
+        setDiffQrResult({
+          verified: false,
+          blockedByGuardrail: true,
+          voucherFaceBob: face,
+          basketTotalMinor: basketMinor,
+          expectedDifferenceMinor: expectedDiff,
+          cashierQrAmountMinor: null,
+          resolvedMerchantTitular: "QR vacío",
+          fullPurchaseSiat13CreditMinor: Math.round((basketMinor * 13) / 100),
+          reasonEs: "Pega o escanea el código QR del cajero antes de verificar."
+        });
+        return;
+      }
+      setDiffQrInput(rawQr);
+      setBusy(true);
+      try {
+        const res = await apiCall<HipervaleCashierDiffUi>("/api/bolivia/v1/hipervale/verify-difference-qr", "POST", {
+          voucherFaceBob: face,
+          basketTotalMinor: basketMinor,
+          cashierQrPayload: rawQr
+        });
+        if (res) {
+          setDiffQrResult(res);
+          return;
+        }
+        // Jarvis P0 #2: NEVER fail-open when connected to a real backend!
+        if (apiBaseUrl !== undefined) {
+          setDiffQrResult({
+            verified: false,
+            blockedByGuardrail: true,
+            voucherFaceBob: face,
+            basketTotalMinor: basketMinor,
+            expectedDifferenceMinor: expectedDiff,
+            cashierQrAmountMinor: null,
+            resolvedMerchantTitular: "Sin verificación del servidor",
+            fullPurchaseSiat13CreditMinor: Math.round((basketMinor * 13) / 100),
+            reasonEs: "No pudimos verificar el QR del cajero contra el servidor. Bloqueado por seguridad (fail-closed)."
+          });
+          return;
+        }
+        // Offline standalone preview check (strict canonical titular + exact numeric difference!)
+        const parts = rawQr.split("|");
+        const parsedAmt = parts.length >= 4 && /^\d{2,9}$/.test(parts[2] ?? "") ? Number(parts[2]) : null;
+        const parsedMerchant = (parts[3] ?? "DESCONOCIDO").replace(/[._-]+/g, " ").replace(/\s+/g, " ").trim().toUpperCase();
+        const exactHiper = ["HIPERMAXI SA", "HIPERMAXI S A", "HIPERMAXI"].includes(parsedMerchant);
+        const exactAmount = expectedDiff > 0 && parsedAmt !== null && parsedAmt === expectedDiff;
+        const fullSiat13 = Math.round((basketMinor * 13) / 100);
+        setDiffQrResult({
+          verified: exactHiper && exactAmount,
+          blockedByGuardrail: !exactHiper || !exactAmount,
+          voucherFaceBob: face,
+          basketTotalMinor: basketMinor,
+          expectedDifferenceMinor: expectedDiff,
+          cashierQrAmountMinor: parsedAmt,
+          resolvedMerchantTitular: parsedMerchant,
+          fullPurchaseSiat13CreditMinor: fullSiat13,
+          reasonEs: !exactHiper
+            ? `¡Alerta Anti-Quishing en caja! El QR apunta a '${parsedMerchant}' y NO coincide exactamente con HIPERMAXI S.A.`
+            : !exactAmount
+              ? `¡Alerta de monto en caja! El QR cobra ${parsedAmt !== null ? formatMoneyMinor(parsedAmt) : "monto inválido"} pero la diferencia exacta es ${formatMoneyMinor(expectedDiff)}.`
+              : `QR oficial HIPERMAXI S.A. verificado por la diferencia exacta (${formatMoneyMinor(parsedAmt!)}). Tu factura SIAT mantiene crédito 13% (${formatMoneyMinor(fullSiat13)}) sobre toda la compra.`
+        });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [apiBaseUrl, apiCall, diffBasketBsInput, diffQrInput, issuedCard?.faceValueBob, voucherFaceBob]
+  );
+
+  const runScheduleWeeklySeries = useCallback(async () => {
+    setBusy(true);
+    setStatusNotice("");
+    try {
+      const safeTotal = Math.max(100, Math.min(40_000, Math.round(seriesTotalBob)));
+      const safeWeeks = Math.max(2, Math.min(4, Math.round(seriesWeeks)));
+      const res = await apiCall<WeeklyHipervaleSeriesUi>("/api/bolivia/v1/hipervale/schedule-weekly-series", "POST", {
+        city,
+        totalRemittanceBob: safeTotal,
+        weeksCount: safeWeeks,
+        beneficiaryName,
+        senderName,
+        mode: issueMode
+      });
+      if (res) {
+        setSeriesResult(res);
+        return;
+      }
+      // Jarvis P1 #4: NEVER fabricate a weekly series when connected to a real backend!
+      if (apiBaseUrl !== undefined) {
+        setStatusNotice("No pudimos programar la serie semanal en el servidor. Ningún vale fue emitido.");
+        return;
+      }
+      // Offline standalone preview fallback ONLY when apiBaseUrl === undefined
+      const base = Math.floor(safeTotal / safeWeeks);
+      const rem = safeTotal - base * safeWeeks;
+      const { svg, checksum } = buildOfflineCode128BSvg("ZHV-2026-W01");
+      const nowBotMs = Date.now() - 4 * 3_600_000;
+      const nowBot = new Date(nowBotMs);
+      const dayOfWeek = nowBot.getUTCDay();
+      const daysUntilMon = (8 - dayOfWeek) % 7 || 7;
+      const tranches: WeeklyHipervaleTrancheUi[] = Array.from({ length: safeWeeks }, (_, i) => {
+        const w = i + 1;
+        const faceBob = w === 1 ? base + rem : base;
+        const dt = new Date(nowBotMs + (i === 0 ? 0 : (daysUntilMon + (i - 1) * 7) * 86_400_000));
+        const dateIso = dt.toISOString().slice(0, 10);
+        const waText = encodeURIComponent(
+          `Hola ${beneficiaryName}! ${senderName} te envió tu Hipervale Semanal Hipermaxi × Zensy (Vale ${w}/${safeWeeks}) por Bs ${faceBob} sin descargar app.`
+        );
+        return {
+          weekIndex: w,
+          labelSuffix: `(Vale ${w}/${safeWeeks})`,
+          faceValueBob: faceBob,
+          scheduledDateBotIso: dateIso,
+          status: w === 1 ? "EMITIDO_ACTIVO" : "PROGRAMADO_LUNES",
+          issuedCard:
+            w === 1
+              ? {
+                  voucherId: "hv_series_w1",
+                  mode: issueMode,
+                  labelSuffix: `(Vale 1/${safeWeeks})`,
+                  beneficiaryName,
+                  senderName,
+                  city,
+                  branchLabelEs: `Hipermaxi ${cityLabel}`,
+                  faceValueBob: faceBob,
+                  faceValueMinor: faceBob * 100,
+                  estimatedUsdFormatted: `USD ${((faceBob * 100) / 696).toFixed(2)}`,
+                  maskedCodeDisplay: "****W01",
+                  barcodeSvg: svg,
+                  code128Checksum: checksum,
+                  sandboxDemoWatermark: true,
+                  viewerToken: "hv_series_w1.demo.sig",
+                  viewerPath: "/hipervale?token=hv_series_w1.demo.sig",
+                  whatsappZeroAppShareUrl: `https://wa.me/?text=${waText}`,
+                  status: "EMITIDO_EN_ESPERA",
+                  issuedAtBotIso: nowBot.toISOString(),
+                  openedByBeneficiaryAtBotIso: null,
+                  aisleChecklist: [],
+                  singleUseNoticeEs: "Presenta el código de barras Code 128B en caja Hipermaxi."
+                }
+              : null
+        };
+      });
+      setSeriesResult({
+        seriesId: `hvs_demo_${Date.now().toString().slice(-4)}`,
+        mode: issueMode,
+        city,
+        totalRemittanceBob: safeTotal,
+        totalRemittanceMinor: safeTotal * 100,
+        estimatedTotalUsdFormatted: `USD ${((safeTotal * 100) / 696).toFixed(2)}`,
+        beneficiaryName,
+        senderName,
+        tranches,
+        headlineEs: `Serie programada: Bs ${safeTotal} divididos en ${safeWeeks} Hipervales semanales (Vale 1/${safeWeeks} listo hoy y los siguientes cada lunes).`
+      });
+    } finally {
+      setBusy(false);
+    }
+  }, [apiBaseUrl, apiCall, beneficiaryName, city, cityLabel, issueMode, senderName, seriesTotalBob, seriesWeeks]);
 
   useEffect(() => {
     if (!open) {
       setOptResult(null);
       setIssuedCard(null);
+      setDiffQrResult(null);
+      setDiffQrInput("");
+      setSeriesResult(null);
       setCashierFullscreen(false);
       setStatusNotice("");
       if (previousFocusRef.current) {
@@ -399,16 +651,24 @@ const HipervaleWowModal: React.FC<HipervaleWowModalProps> = ({
       }
       return;
     }
+    if (initialFaceBob) setVoucherFaceBob(initialFaceBob);
+    setDiffBasketBsInput(Math.max(Math.round((initialBasketTotalMinor ?? effectiveBasketTotalMinor) / 100), (initialFaceBob ?? voucherFaceBob) + 35));
     previousFocusRef.current = document.activeElement as HTMLElement | null;
     window.setTimeout(() => closeBtnRef.current?.focus(), 0);
     if (publicViewerToken) {
       setTab("issue");
       void simulateBeneficiaryOpen(publicViewerToken);
+    } else if (initialTab === "series") {
+      // Jarvis P1 #3: NEVER auto-issue money on tab open; require explicit confirmation button click!
+      setTab("series");
+    } else if (initialTab === "issue") {
+      setTab("issue");
     } else {
+      setTab("optimize");
       void runOptimize();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, publicViewerToken]);
+  }, [open, publicViewerToken, initialTab, initialFaceBob]);
 
   useEffect(() => {
     if (!open) return;
@@ -566,7 +826,25 @@ const HipervaleWowModal: React.FC<HipervaleWowModalProps> = ({
                 cursor: "pointer"
               }}
             >
-              2. Emitir Hipervale + Código de Barras
+              2. Emitir Hipervale + Código
+            </button>
+            <button
+              type="button"
+              data-testid="hipervale-tab-series"
+              onClick={() => setTab("series")}
+              style={{
+                minHeight: "40px",
+                padding: "7px 14px",
+                borderRadius: "999px",
+                border: `${colors.borderWidth} solid ${tab === "series" ? colors.accent : colors.border}`,
+                backgroundColor: tab === "series" ? colors.accent : colors.solidMoneyBg,
+                color: tab === "series" ? colors.accentText : colors.text,
+                fontWeight: 700,
+                fontSize: "13px",
+                cursor: "pointer"
+              }}
+            >
+              3. Serie Semanal (Vale 1/4)
             </button>
           </div>
         )}
@@ -801,7 +1079,7 @@ const HipervaleWowModal: React.FC<HipervaleWowModalProps> = ({
                   </div>
                 </div>
 
-                {/* Real Code 128 Subset B SVG */}
+                {/* Real Code 128 Subset B SVG rendered safely as <img> data URI (zero dangerouslySetInnerHTML!) */}
                 <div
                   data-testid="hipervale-code128-svg"
                   style={{
@@ -810,11 +1088,23 @@ const HipervaleWowModal: React.FC<HipervaleWowModalProps> = ({
                     borderRadius: "10px",
                     border: "1px solid #CBD5E1",
                     display: "flex",
-                    justifyContent: "center",
+                    flexDirection: "column",
+                    alignItems: "center",
+                    gap: "6px",
                     overflowX: "auto"
                   }}
-                  dangerouslySetInnerHTML={{ __html: issuedCard.barcodeSvg }}
-                />
+                >
+                  <img
+                    src={svgToSafeDataUri(issuedCard.barcodeSvg)}
+                    alt={`Código de barras Code 128B Hipervale ${issuedCard.maskedCodeDisplay}`}
+                    style={{ maxWidth: "100%", height: "auto", display: "block" }}
+                  />
+                  {issuedCard.sandboxDemoWatermark && (
+                    <span style={{ fontSize: "11px", fontFamily: "monospace", fontWeight: 700, color: "#92400E" }}>
+                      DEMO / NO VALIDO EN CAJA · {issuedCard.maskedCodeDisplay}
+                    </span>
+                  )}
+                </div>
 
                 {issuedCard.openedByBeneficiaryAtBotIso && (
                   <div style={{ fontSize: "12px", fontWeight: 700, color: "#166534" }}>
@@ -848,7 +1138,7 @@ const HipervaleWowModal: React.FC<HipervaleWowModalProps> = ({
                     {cashierFullscreen ? "Salir de Modo Caja" : "Modo Caja Pantalla Completa"}
                   </button>
                   <a
-                    href={issuedCard.whatsappZeroAppShareUrl}
+                    href={safeHttpsHref(issuedCard.whatsappZeroAppShareUrl)}
                     target="_blank"
                     rel="noopener noreferrer"
                     data-testid="hipervale-whatsapp-share-link"
@@ -887,6 +1177,129 @@ const HipervaleWowModal: React.FC<HipervaleWowModalProps> = ({
                   >
                     Probar apertura del beneficiario
                   </button>
+                </div>
+
+                {/* F-06: Hybrid Cashier Difference QR Verifier + 13% SIAT Credit (real input + exact difference) */}
+                <div
+                  data-testid="hipervale-diff-qr-verifier"
+                  style={{
+                    borderTop: "1px solid #CBD5E1",
+                    paddingTop: "10px",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "8px"
+                  }}
+                >
+                  <div style={{ fontSize: "12px", fontWeight: 800, color: "#0F172A" }}>
+                    🛡️ Modo Caja Híbrido (F-06): Verificar QR $imple del cajero por la diferencia exacta
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "150px 1fr auto", gap: "6px", alignItems: "end" }}>
+                    <label style={{ fontSize: "11px", fontWeight: 700, color: "#334155" }}>
+                      Total en caja (Bs)
+                      <input
+                        type="number"
+                        data-testid="hipervale-diff-basket-bs-input"
+                        min={1}
+                        max={100000}
+                        step={1}
+                        value={diffBasketBsInput}
+                        onChange={(e) => setDiffBasketBsInput(Number(e.target.value))}
+                        style={{ width: "100%", minHeight: "36px", padding: "6px 8px", borderRadius: "8px", border: "1px solid #94A3B8", backgroundColor: "#FFFFFF", color: "#0F172A", fontSize: "13px", marginTop: "2px" }}
+                      />
+                    </label>
+                    <label style={{ fontSize: "11px", fontWeight: 700, color: "#334155" }}>
+                      Código QR $imple del cajero (pegar o escanear)
+                      <input
+                        type="text"
+                        data-testid="hipervale-diff-qr-input"
+                        value={diffQrInput}
+                        onChange={(e) => setDiffQrInput(e.target.value)}
+                        placeholder="Pega aquí el QR BCB / SIMPLEQR del cajero"
+                        style={{ width: "100%", minHeight: "36px", padding: "6px 8px", borderRadius: "8px", border: "1px solid #94A3B8", backgroundColor: "#FFFFFF", color: "#0F172A", fontSize: "12px", marginTop: "2px" }}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      data-testid="hipervale-verify-diff-submit-btn"
+                      disabled={busy}
+                      onClick={() => void runVerifyCashierDiffQr(diffQrInput, Math.round(diffBasketBsInput * 100))}
+                      style={{ minHeight: "36px", padding: "6px 12px", borderRadius: "8px", border: "none", backgroundColor: "#0F172A", color: "#FFFFFF", fontSize: "12px", fontWeight: 700, cursor: "pointer" }}
+                    >
+                      Verificar QR
+                    </button>
+                  </div>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                    <button
+                      type="button"
+                      data-testid="hipervale-verify-diff-ok-btn"
+                      disabled={busy}
+                      onClick={() => {
+                        const face = issuedCard.faceValueBob;
+                        const basketM = Math.round(diffBasketBsInput * 100);
+                        const diffM = Math.max(0, basketM - face * 100);
+                        void runVerifyCashierDiffQr(`SIMPLEQR|HMX-CAJA-OK|${diffM}|HIPERMAXI_SA`, basketM);
+                      }}
+                      style={{
+                        minHeight: "36px",
+                        padding: "6px 10px",
+                        borderRadius: "8px",
+                        border: "1px solid #15803D",
+                        backgroundColor: "#DCFCE7",
+                        color: "#166534",
+                        fontSize: "12px",
+                        fontWeight: 700,
+                        cursor: "pointer"
+                      }}
+                    >
+                      Probar QR caja oficial Hipermaxi
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="hipervale-verify-diff-fraud-btn"
+                      disabled={busy}
+                      onClick={() => {
+                        const face = issuedCard.faceValueBob;
+                        const basketM = Math.round(diffBasketBsInput * 100);
+                        const overchargeM = Math.max(100, basketM - face * 100) + 5_000;
+                        void runVerifyCashierDiffQr(`SIMPLEQR|FAKE-CAJA|${overchargeM}|CUENTA_EXTERNA`, basketM);
+                      }}
+                      style={{
+                        minHeight: "36px",
+                        padding: "6px 10px",
+                        borderRadius: "8px",
+                        border: "1px solid #991B1B",
+                        backgroundColor: "#FEE2E2",
+                        color: "#991B1B",
+                        fontSize: "12px",
+                        fontWeight: 700,
+                        cursor: "pointer"
+                      }}
+                    >
+                      Probar bloqueo Quishing / sobrecobro
+                    </button>
+                  </div>
+                  {diffQrResult && (
+                    <div
+                      data-testid="hipervale-diff-qr-result"
+                      role="status"
+                      style={{
+                        padding: "10px",
+                        borderRadius: "10px",
+                        backgroundColor: diffQrResult.verified ? "#DCFCE7" : "#FEE2E2",
+                        color: diffQrResult.verified ? "#166534" : "#991B1B",
+                        border: `1px solid ${diffQrResult.verified ? "#15803D" : "#991B1B"}`,
+                        fontSize: "12px",
+                        fontWeight: 700
+                      }}
+                    >
+                      <div>{diffQrResult.reasonEs}</div>
+                      <div style={{ marginTop: "4px", fontWeight: 600 }}>
+                        Diferencia esperada: {formatMoneyMinor(diffQrResult.expectedDifferenceMinor)} · Titular QR:{" "}
+                        {diffQrResult.resolvedMerchantTitular} · Crédito SIAT 13% compra completa:{" "}
+                        {formatMoneyMinor(diffQrResult.fullPurchaseSiat13CreditMinor)}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Interactive Aisle Checklist */}
@@ -928,6 +1341,168 @@ const HipervaleWowModal: React.FC<HipervaleWowModalProps> = ({
                 )}
 
                 <div style={{ fontSize: "11px", color: "#475569" }}>{issuedCard.singleUseNoticeEs}</div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 3: F-07 — SCHEDULED WEEKLY HIPERVALE SERIES */}
+        {tab === "series" && !cashierFullscreen && (
+          <div data-testid="hipervale-series-section" style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+            <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr", gap: "10px" }}>
+              <label style={{ fontSize: "12px", fontWeight: 700 }}>
+                Total a enviar en el mes (Bs)
+                <input
+                  type="number"
+                  data-testid="hipervale-series-total-input"
+                  min={100}
+                  max={40000}
+                  step={50}
+                  value={seriesTotalBob}
+                  onChange={(e) => setSeriesTotalBob(Number(e.target.value))}
+                  style={{ ...inputStyle, marginTop: "4px" }}
+                />
+              </label>
+              <label style={{ fontSize: "12px", fontWeight: 700 }}>
+                Dividir en semanas (cada lunes)
+                <select
+                  data-testid="hipervale-series-weeks-select"
+                  value={seriesWeeks}
+                  onChange={(e) => setSeriesWeeks(Number(e.target.value))}
+                  style={{ ...inputStyle, marginTop: "4px" }}
+                >
+                  <option value={2}>2 semanas (Vale 1/2 y 2/2)</option>
+                  <option value={3}>3 semanas (Vale 1/3 a 3/3)</option>
+                  <option value={4}>4 semanas (Vale 1/4 a 4/4)</option>
+                </select>
+              </label>
+              <label style={{ fontSize: "12px", fontWeight: 700 }}>
+                Beneficiario en Bolivia
+                <input
+                  type="text"
+                  value={beneficiaryName}
+                  onChange={(e) => setBeneficiaryName(e.target.value)}
+                  style={{ ...inputStyle, marginTop: "4px" }}
+                />
+              </label>
+              <label style={{ fontSize: "12px", fontWeight: 700 }}>
+                Enviado por
+                <input
+                  type="text"
+                  value={senderName}
+                  onChange={(e) => setSenderName(e.target.value)}
+                  style={{ ...inputStyle, marginTop: "4px" }}
+                />
+              </label>
+            </div>
+
+            <button
+              type="button"
+              data-testid="hipervale-series-submit-btn"
+              disabled={busy}
+              onClick={() => void runScheduleWeeklySeries()}
+              style={{
+                minHeight: "44px",
+                padding: "10px 16px",
+                borderRadius: "10px",
+                border: "none",
+                backgroundColor: colors.accent,
+                color: colors.accentText,
+                fontWeight: 800,
+                fontSize: "14px",
+                cursor: "pointer"
+              }}
+            >
+              {busy ? "Programando serie semanal..." : "Programar Serie de Hipervales (Emitir Vale 1 ahora)"}
+            </button>
+
+            {seriesResult && (
+              <div
+                data-testid="hipervale-series-result"
+                style={{
+                  backgroundColor: colors.solidMoneyBg,
+                  border: `${colors.borderWidth} solid ${colors.border}`,
+                  borderRadius: "14px",
+                  padding: "14px",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "10px"
+                }}
+              >
+                <div style={{ fontWeight: 800, fontSize: "14px", color: colors.okText }}>
+                  {seriesResult.headlineEs}
+                </div>
+                <div style={{ fontSize: "12px", color: colors.muted }}>
+                  Total: {formatMoneyMinor(seriesResult.totalRemittanceMinor)} ({seriesResult.estimatedTotalUsdFormatted}) · Para{" "}
+                  <strong>{seriesResult.beneficiaryName}</strong>
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "repeat(2, minmax(0, 1fr))", gap: "8px" }}>
+                  {seriesResult.tranches.map((tr) => (
+                    <div
+                      key={tr.weekIndex}
+                      style={{
+                        backgroundColor: colors.subtleBg,
+                        border: `1px solid ${colors.border}`,
+                        borderRadius: "10px",
+                        padding: "10px",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "4px"
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px" }}>
+                        <strong style={{ fontSize: "13px" }}>
+                          {tr.labelSuffix} · Bs {tr.faceValueBob}
+                        </strong>
+                        <span
+                          style={{
+                            fontSize: "11px",
+                            fontWeight: 800,
+                            padding: "2px 7px",
+                            borderRadius: "999px",
+                            backgroundColor: tr.status === "EMITIDO_ACTIVO" ? colors.okBg : colors.warnBg,
+                            color: tr.status === "EMITIDO_ACTIVO" ? colors.okText : colors.warnText
+                          }}
+                        >
+                          {tr.status === "EMITIDO_ACTIVO" ? "Emitido hoy" : "Programado lunes"}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: "11px", color: colors.muted }}>Fecha Bolivia: {tr.scheduledDateBotIso}</div>
+                      {tr.issuedCard && (
+                        <div style={{ marginTop: "4px", display: "flex", flexDirection: "column", gap: "6px" }}>
+                          <div
+                            style={{
+                              backgroundColor: "#FFFFFF",
+                              padding: "6px",
+                              borderRadius: "8px",
+                              border: "1px solid #CBD5E1",
+                              overflowX: "auto"
+                            }}
+                          >
+                            <img
+                              src={svgToSafeDataUri(tr.issuedCard.barcodeSvg)}
+                              alt={`Código de barras Code 128B ${tr.labelSuffix}`}
+                              style={{ maxWidth: "100%", height: "auto", display: "block" }}
+                            />
+                          </div>
+                          <a
+                            href={safeHttpsHref(tr.issuedCard.whatsappZeroAppShareUrl)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style={{
+                              fontSize: "12px",
+                              fontWeight: 700,
+                              color: colors.okText,
+                              textDecoration: "underline"
+                            }}
+                          >
+                            Enviar {tr.labelSuffix} por WhatsApp (Zero-App) ↗
+                          </a>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>

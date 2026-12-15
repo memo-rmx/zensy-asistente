@@ -312,6 +312,74 @@ data class ShoppingPlanBasketHttpReq(
     val occasion: String? = null,
     val peopleCount: Int? = null,
     val allowLlm: Boolean = true,
+    val activePerks: List<String> = emptyList(),
+)
+
+@Serializable
+data class CleanAgentTurnHttpReq(
+    val city: BoliviaCityCode = BoliviaCityCode.SCZ,
+    val messageText: String = "",
+    val audioBase64: String = "",
+    val mimeType: String = "audio/webm",
+    val imageDataUrl: String = "",
+    val attachmentKind: String = "",
+    val attachmentPayload: String = "",
+    val activePerks: List<String> = emptyList(),
+)
+
+@Serializable
+data class PatchBasketHttpReq(
+    val city: BoliviaCityCode = BoliviaCityCode.SCZ,
+    val patchCommandEs: String,
+    val currentItems: List<ShoppingBasketItemReq> = emptyList(),
+    val activePerks: List<String> = emptyList(),
+    val maxBudgetMinor: Long? = null,
+)
+
+@Serializable
+data class WhatsAppQrBridgeHttpReq(
+    val expectedMerchantId: String = "icnorte",
+    val rawQrPayload: String,
+    val quotedMaxAmountMinor: Long? = null,
+)
+
+@Serializable
+data class SplitVaquitaHttpReq(
+    val titleEs: String = "Vaquita Churrasco",
+    val totalAmountMinor: Long,
+    val participantCount: Int = 10,
+    val organizerAlias: String = "Organizador Zensy",
+)
+
+@Serializable
+data class ChronicRefillEnrollHttpReq(
+    val productQuery: String,
+    val cadenceDays: Int = 28,
+    val daysUntilDue: Int = 3,
+)
+
+@Serializable
+data class ContributeSiatXmlHttpReq(
+    val city: BoliviaCityCode = BoliviaCityCode.SCZ,
+    val rawXml: String,
+    val userOptInZeroPii: Boolean = true,
+)
+
+@Serializable
+data class HipervaleDiffQrHttpReq(
+    val voucherFaceBob: Int = 350,
+    val basketTotalMinor: Long,
+    val cashierQrPayload: String,
+)
+
+@Serializable
+data class HipervaleWeeklySeriesHttpReq(
+    val city: BoliviaCityCode = BoliviaCityCode.SCZ,
+    val totalRemittanceBob: Int = 1400,
+    val weeksCount: Int = 4,
+    val beneficiaryName: String = "Mamá en Santa Cruz",
+    val senderName: String = "Remitente Zensy",
+    val mode: String = "B2C_FAMILY_DIASPORA",
 )
 
 @Serializable
@@ -990,7 +1058,170 @@ class BoliviaAiHttpBridgeServer(
                 occasion = req.occasion,
                 peopleCount = req.peopleCount,
                 allowLlm = req.allowLlm,
+                activePerks = req.activePerks,
             ))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/agent/turn") { ex ->
+      if (!allowPublicRateLimit(ex, "agent_turn", maxCalls = 30, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
+      handlePost(ex, maxBytes = 5_500_000) { uid, body ->
+        if (!allowKeyedRateLimit("agent_turn_user:${uid.value}", maxCalls = 24, windowMs = 60_000L)) {
+          throw SecurityException("RATE_LIMIT_EXCEEDED")
+        }
+        val req = json.decodeFromString<CleanAgentTurnHttpReq>(body)
+        val host = ex.requestHeaders.getFirst("Host")?.trim().orEmpty()
+        val baseUrl = if (isHttpsRequest(ex) && host.isNotEmpty()) "https://$host" else ""
+        json.encodeToString(
+            service.handleCleanAgentTurn(
+                userId = uid,
+                city = req.city,
+                messageText = req.messageText,
+                audioBase64 = req.audioBase64,
+                mimeType = req.mimeType,
+                imageDataUrl = req.imageDataUrl,
+                attachmentKind = req.attachmentKind,
+                attachmentPayload = req.attachmentPayload,
+                activePerks = req.activePerks,
+                publicBaseUrl = baseUrl,
+            ))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/shopping/patch-basket") { ex ->
+      if (!allowPublicRateLimit(ex, "patch_basket_ip", maxCalls = 30, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
+      handlePost(ex) { uid, body ->
+        if (!allowKeyedRateLimit("patch_basket:${uid.value}", maxCalls = 24, windowMs = 60_000L)) {
+          throw SecurityException("RATE_LIMIT_EXCEEDED")
+        }
+        val req = json.decodeFromString<PatchBasketHttpReq>(body)
+        json.encodeToString(
+            service.patchActiveShoppingBasket(
+                uid, req.city, req.patchCommandEs, req.currentItems, req.activePerks, req.maxBudgetMinor))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/shopping/whatsapp-qr-bridge") { ex ->
+      if (!allowPublicRateLimit(ex, "wa_qr_ip", maxCalls = 25, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
+      handlePost(ex) { uid, body ->
+        if (!allowKeyedRateLimit("wa_qr:${uid.value}", maxCalls = 20, windowMs = 60_000L)) {
+          throw SecurityException("RATE_LIMIT_EXCEEDED")
+        }
+        val req = json.decodeFromString<WhatsAppQrBridgeHttpReq>(body)
+        json.encodeToString(
+            service.verifyWhatsAppMerchantQr(
+                uid, req.expectedMerchantId, req.rawQrPayload, req.quotedMaxAmountMinor))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/shopping/split-vaquita") { ex ->
+      if (!allowPublicRateLimit(ex, "vaquita_ip", maxCalls = 25, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
+      handlePost(ex) { uid, body ->
+        if (!allowKeyedRateLimit("vaquita:${uid.value}", maxCalls = 20, windowMs = 60_000L)) {
+          throw SecurityException("RATE_LIMIT_EXCEEDED")
+        }
+        val req = json.decodeFromString<SplitVaquitaHttpReq>(body)
+        json.encodeToString(
+            service.createShoppingVaquitaSplit(
+                uid, req.titleEs, req.totalAmountMinor, req.participantCount, req.organizerAlias))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/shopping/household-inflation") { ex ->
+      if (!allowPublicRateLimit(ex, "inflation_ip", maxCalls = 20, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
+      handleGet(ex) { uid ->
+        if (!allowKeyedRateLimit("inflation:${uid.value}", maxCalls = 15, windowMs = 60_000L)) {
+          throw SecurityException("RATE_LIMIT_EXCEEDED")
+        }
+        val params = parseQueryParams(ex)
+        val city =
+            runCatching { BoliviaCityCode.valueOf(params["city"]?.trim()?.uppercase().orEmpty()) }
+                .getOrDefault(BoliviaCityCode.SCZ)
+        json.encodeToString(service.getHouseholdInflationReport(uid, city))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/shopping/chronic-refill-radar") { ex ->
+      if (!allowPublicRateLimit(ex, "refill_ip", maxCalls = 20, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
+      if (ex.requestMethod == "GET") {
+        handleGet(ex) { uid ->
+          if (!allowKeyedRateLimit("refill_get:${uid.value}", maxCalls = 15, windowMs = 60_000L)) {
+            throw SecurityException("RATE_LIMIT_EXCEEDED")
+          }
+          val params = parseQueryParams(ex)
+          val city =
+              runCatching { BoliviaCityCode.valueOf(params["city"]?.trim()?.uppercase().orEmpty()) }
+                  .getOrDefault(BoliviaCityCode.SCZ)
+          json.encodeToString(service.getChronicPharmacyRefillRadar(uid, city))
+        }
+      } else {
+        handlePost(ex) { uid, body ->
+          if (!allowKeyedRateLimit("refill_post:${uid.value}", maxCalls = 12, windowMs = 60_000L)) {
+            throw SecurityException("RATE_LIMIT_EXCEEDED")
+          }
+          val req = json.decodeFromString<ChronicRefillEnrollHttpReq>(body)
+          json.encodeToString(
+              service.enrollChronicPharmacyRefill(
+                  uid, req.productQuery, req.cadenceDays, req.daysUntilDue))
+        }
+      }
+    }
+    srv.createContext("/api/bolivia/v1/shopping/contribute-siat-xml-prices") { ex ->
+      if (!allowPublicRateLimit(ex, "siat_fly_ip", maxCalls = 15, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
+      handlePost(ex, maxBytes = 200_000) { uid, body ->
+        if (!allowKeyedRateLimit("siat_fly:${uid.value}", maxCalls = 10, windowMs = 60_000L)) {
+          throw SecurityException("RATE_LIMIT_EXCEEDED")
+        }
+        val req = json.decodeFromString<ContributeSiatXmlHttpReq>(body)
+        json.encodeToString(
+            service.contributeSiatXmlPricesFlywheel(uid, req.city, req.rawXml, req.userOptInZeroPii))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/hipervale/verify-difference-qr") { ex ->
+      if (!allowPublicRateLimit(ex, "hv_diff_ip", maxCalls = 25, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
+      handlePost(ex) { uid, body ->
+        if (!allowKeyedRateLimit("hv_diff:${uid.value}", maxCalls = 20, windowMs = 60_000L)) {
+          throw SecurityException("RATE_LIMIT_EXCEEDED")
+        }
+        val req = json.decodeFromString<HipervaleDiffQrHttpReq>(body)
+        json.encodeToString(
+            service.verifyHipervaleCashierDifferenceQr(
+                uid, req.voucherFaceBob, req.basketTotalMinor, req.cashierQrPayload))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/hipervale/schedule-weekly-series") { ex ->
+      if (!allowPublicRateLimit(ex, "hv_series_ip", maxCalls = 10, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
+      handlePost(ex) { uid, body ->
+        if (!allowKeyedRateLimit("hv_series:${uid.value}", maxCalls = 5, windowMs = 60_000L)) {
+          throw SecurityException("RATE_LIMIT_EXCEEDED")
+        }
+        val req = json.decodeFromString<HipervaleWeeklySeriesHttpReq>(body)
+        val host = ex.requestHeaders.getFirst("Host")?.trim().orEmpty()
+        val baseUrl = if (isHttpsRequest(ex) && host.isNotEmpty()) "https://$host" else ""
+        json.encodeToString(
+            service.scheduleWeeklyHipervaleSeries(
+                uid, req.city, req.totalRemittanceBob, req.weeksCount, req.beneficiaryName, req.senderName, req.mode, baseUrl))
       }
     }
     srv.createContext("/api/bolivia/v1/shopping/voice-to-basket") { ex ->

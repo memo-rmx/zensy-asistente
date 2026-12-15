@@ -2,6 +2,7 @@ import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } fr
 import type { OperationalAuthMeUi, OperationalModalColors } from "./OperationalAuthBillingLegalModal";
 import type { ThermalReceiptData } from "./ThermalReceiptVoucherModal";
 import type { HipervaleLineUi } from "./HipervaleWowModal";
+import type { AgentChatMessage } from "./ZensyAgenticChatScreen";
 import { QrCodeSvg } from "./QrCodeSvg";
 import { decodeQrFromImageDataUrl, decodeQrFromImageFile } from "./qrImageDecoder";
 import {
@@ -28,13 +29,14 @@ const LazyMarketsAndSavingsPanel = React.lazy(() => import("./ConsumerMarketsAnd
 const LazyBillsAndGroupsPanel = React.lazy(() => import("./ConsumerBillsAndGroupsPanel"));
 const LazySmartBasketCopilotPanel = React.lazy(() => import("./ConsumerSmartBasketCopilotPanel"));
 const LazyHipervaleWowModal = React.lazy(() => import("./HipervaleWowModal"));
+const LazyAgenticChatScreen = React.lazy(() => import("./ZensyAgenticChatScreen"));
 
 export interface ZensyBoliviaConsumerAppProps {
   apiBaseUrl?: string;
   sandboxBearerToken?: string;
 }
 
-type ConsumerTab = "home" | "shop" | "qrs" | "bills";
+type ConsumerTab = "assistant" | "home" | "shop" | "qrs" | "bills";
 type ThemeMode = "light" | "dark" | "sunlight";
 type BoliviaCity = "SCZ" | "LPZ" | "CBBA" | "TJA" | "CHQ" | "ORU" | "PTS" | "BEN" | "PND";
 
@@ -351,11 +353,25 @@ async function stripExifAndEncodeJpeg(file: File, maxDim = 1600): Promise<string
   }
 }
 
+function isAssistantZenInitialRoute(): boolean {
+  if (typeof window === "undefined") return false;
+  const p = window.location.pathname.toLowerCase();
+  const params = new URLSearchParams(window.location.search);
+  return p === "/asistente" || p.startsWith("/asistente/") || params.get("view")?.toLowerCase() === "assistant";
+}
+
 export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = ({
   apiBaseUrl,
   sandboxBearerToken
 }) => {
-  const [activeTab, setActiveTab] = useState<ConsumerTab>("home");
+  const [activeTab, setActiveTab] = useState<ConsumerTab>(() =>
+    isAssistantZenInitialRoute() ? "assistant" : "home"
+  );
+  const [agentZenMode, setAgentZenMode] = useState<boolean>(() => isAssistantZenInitialRoute());
+  const [agentInitialPrompt, setAgentInitialPrompt] = useState<string>("");
+  // Jarvis P1 #7: lift chat conversation + bank perks so toggling Modo Zen NEVER wipes messages!
+  const [agentMessages, setAgentMessages] = useState<AgentChatMessage[]>([]);
+  const [agentActivePerks, setAgentActivePerks] = useState<string[]>([]);
   const [theme, setTheme] = useState<ThemeMode>("light");
   const [spaceMode, setSpaceMode] = useState<"personal" | "business">("personal");
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
@@ -388,7 +404,9 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
   const [copilotInitialPrompt, setCopilotInitialPrompt] = useState<string>("");
   const [hipervaleModalOpen, setHipervaleModalOpen] = useState<boolean>(false);
   const [hipervaleInitialLines, setHipervaleInitialLines] = useState<HipervaleLineUi[]>([]);
-  const [hipervaleInitialTab, setHipervaleInitialTab] = useState<"optimize" | "issue" | "viewer">("optimize");
+  const [hipervaleInitialTab, setHipervaleInitialTab] = useState<"optimize" | "issue" | "viewer" | "series">("optimize");
+  const [hipervaleInitialFaceBob, setHipervaleInitialFaceBob] = useState<number | undefined>(undefined);
+  const [hipervaleBasketTotalMinor, setHipervaleBasketTotalMinor] = useState<number | undefined>(undefined);
   const [hipervaleViewerToken, setHipervaleViewerToken] = useState<string | undefined>(undefined);
   const [shopStep, setShopStep] = useState<1 | 2 | 3 | 4>(1);
   const [shopCity, setShopCity] = useState<BoliviaCity>("SCZ");
@@ -565,6 +583,12 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
       setHipervaleViewerToken(tok);
       setHipervaleInitialTab("viewer");
       setHipervaleModalOpen(true);
+      // Jarvis P2 #15: strip bearer viewer token from URL history immediately after capture
+      try {
+        window.history.replaceState({}, "", isHvPath ? "/hipervale" : window.location.pathname);
+      } catch {
+        // ignore
+      }
     }
   }, []);
 
@@ -1515,23 +1539,22 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
     setAssistantBusy(true);
     try {
       if (/hipervale|vale\s+hipermaxi/i.test(prompt)) {
-        setHipervaleInitialLines([]);
-        setHipervaleInitialTab("optimize");
-        setHipervaleViewerToken(undefined);
-        setHipervaleModalOpen(true);
-        setAssistantReply("Abrí Hipervale × Zensy para exprimir tu vale al 100% o emitir un código de barras Code 128B.");
+        setAgentInitialPrompt(prompt);
+        setActiveTab("assistant");
+        setAgentZenMode(true);
+        setAssistantReply("Abrí tu Asistente IA limpio con Hipervale × Zensy.");
         return;
       }
       const isMultiItemOrSuperPrompt =
-        /coca\s*cola|pepsi|hipermaxi|fidalga|ic\s*norte|icnorte|amarket|supermercado|churrasco|merienda\s+escolar|despensa|lista\s+comparativa|carrito\s+listo/i.test(
+        /coca\s*cola|pepsi|hipermaxi|fidalga|ic\s*norte|icnorte|amarket|supermercado|churrasco|merienda\s+escolar|despensa|lista\s+comparativa|carrito\s+listo|vaquita|inflaci[oó]n|botiqu[ií]n|reposici[oó]n|serie\s+semanal/i.test(
           prompt
         ) || (prompt.includes(",") && /comprar|necesito|quiero|carrito|lista/i.test(prompt));
       if (isMultiItemOrSuperPrompt) {
-        setCopilotInitialPrompt(prompt);
-        setActiveTab("shop");
-        setShopCategory("copilot");
+        setAgentInitialPrompt(prompt);
+        setActiveTab("assistant");
+        setAgentZenMode(true);
         setAssistantReply(
-          "Abrí tu Copiloto de Compras (Hipermaxi · Fidalga · IC Norte · Amarket + Farmacias) con la comparativa y carrito listo."
+          "Abrí tu Asistente IA limpio (4 Supermercados + Farmacias + Voz + Hipervale) con tu pedido."
         );
         return;
       }
@@ -1730,9 +1753,10 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
   const themeLabel = theme === "light" ? "Claro" : theme === "dark" ? "Oscuro" : "Modo Sol";
 
   const navItems: Array<{ id: ConsumerTab; label: string; shortLabel: string; badge?: number }> = [
+    { id: "assistant", label: "Asistente IA", shortLabel: "IA" },
     { id: "home", label: "Inicio", shortLabel: "Inicio" },
     { id: "shop", label: "Comprar", shortLabel: "Comprar", badge: cartLines.reduce((s, l) => s + l.qty, 0) || undefined },
-    { id: "qrs", label: "Mis QRs", shortLabel: "Mis QRs", badge: pendingQrs.length || undefined },
+    { id: "qrs", label: "Mis QRs", shortLabel: "QRs", badge: pendingQrs.length || undefined },
     { id: "bills", label: "Facturas y Pagos", shortLabel: "Facturas", badge: snapshot.siatInvoices.length || undefined }
   ];
 
@@ -1789,6 +1813,152 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
     fontSize: "15px",
     boxSizing: "border-box"
   };
+
+  const openHipervaleFromAgent = useCallback(
+    (
+      lines: HipervaleLineUi[],
+      tab: "optimize" | "issue" | "series" = "optimize",
+      faceBob?: number,
+      basketTotalMinor?: number
+    ) => {
+      setHipervaleInitialLines(lines);
+      setHipervaleInitialTab(tab);
+      setHipervaleInitialFaceBob(faceBob);
+      setHipervaleBasketTotalMinor(basketTotalMinor);
+      setHipervaleViewerToken(undefined);
+      setHipervaleModalOpen(true);
+    },
+    []
+  );
+
+  const enterCleanAssistantZen = useCallback((prompt?: string) => {
+    if (prompt) setAgentInitialPrompt(prompt);
+    setActiveTab("assistant");
+    setAgentZenMode(true);
+    if (typeof window !== "undefined") {
+      try {
+        if (window.location.pathname !== "/asistente") {
+          window.history.pushState({ view: "asistente" }, "", "/asistente");
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
+
+  const exitCleanAssistantZen = useCallback((targetTab: ConsumerTab = "home") => {
+    setAgentZenMode(false);
+    setActiveTab(targetTab);
+    if (typeof window !== "undefined") {
+      try {
+        if (window.location.pathname === "/asistente") {
+          window.history.replaceState({}, "", "/");
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onPop = () => {
+      if (window.location.pathname.toLowerCase().startsWith("/asistente")) {
+        setActiveTab("assistant");
+        setAgentZenMode(true);
+      } else {
+        setAgentZenMode(false);
+      }
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
+  // Full-Screen Independent Clean Conversational AI Experience (/asistente or Zen Mode)
+  if (activeTab === "assistant" && agentZenMode) {
+    return (
+      <div
+        data-testid="zensy-consumer-app-root"
+        style={{
+          minHeight: "100vh",
+          width: "100%",
+          maxWidth: "100vw",
+          overflowX: "hidden",
+          backgroundColor: colors.bg,
+          color: colors.text,
+          fontFamily: "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
+          lineHeight: 1.5,
+          boxSizing: "border-box"
+        }}
+      >
+        <style>{`
+          *, *::before, *::after { box-sizing: border-box; }
+          button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible {
+            outline: 3px solid ${colors.accent};
+            outline-offset: 2px;
+          }
+        `}</style>
+        <Suspense
+          fallback={
+            <main style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center" }}>
+              Cargando Asistente IA Bolivia...
+            </main>
+          }
+        >
+          <LazyAgenticChatScreen
+            city={shopCity}
+            onChangeCity={(next) => setShopCity(next)}
+            availableMinor={snapshot.budgetView.availableToSpendMinor}
+            initialPrompt={agentInitialPrompt}
+            onConsumeInitialPrompt={() => setAgentInitialPrompt("")}
+            messages={agentMessages}
+            onMessagesChange={setAgentMessages}
+            activePerks={agentActivePerks}
+            onActivePerksChange={setAgentActivePerks}
+            zenMode={true}
+            onToggleZenMode={() => exitCleanAssistantZen("assistant")}
+            onExitToDashboard={() => exitCleanAssistantZen("home")}
+            onOpenHipervale={openHipervaleFromAgent}
+            onOpenPharmacySearch={(q) => {
+              exitCleanAssistantZen("shop");
+              setShopQuery(q);
+              setShopCategory("farmacias");
+              setShopStep(1);
+              void runPharmacySearch(q, shopCity);
+            }}
+            onOpenVaultQrs={() => exitCleanAssistantZen("qrs")}
+            onRefreshState={refreshState}
+            isMobile={isMobile}
+            colors={colors}
+            apiBaseUrl={apiBaseUrl}
+            sandboxBearerToken={sandboxBearerToken}
+          />
+        </Suspense>
+        {hipervaleModalOpen && (
+          <Suspense fallback={null}>
+            <LazyHipervaleWowModal
+              open={hipervaleModalOpen}
+              onClose={() => {
+                setHipervaleModalOpen(false);
+                setHipervaleViewerToken(undefined);
+              }}
+              city={shopCity}
+              cityLabel={CITY_LABELS[shopCity]}
+              initialLines={hipervaleInitialLines}
+              initialTab={hipervaleInitialTab}
+              initialFaceBob={hipervaleInitialFaceBob}
+              initialBasketTotalMinor={hipervaleBasketTotalMinor}
+              publicViewerToken={hipervaleViewerToken}
+              colors={colors}
+              apiBaseUrl={apiBaseUrl}
+              sandboxBearerToken={sandboxBearerToken}
+              isMobile={isMobile}
+            />
+          </Suspense>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div
@@ -2106,6 +2276,42 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
             minWidth: 0
           }}
         >
+          {/* ======================== 0. ASISTENTE IA (EMBEDDED MODE) ======================== */}
+          {activeTab === "assistant" && (
+            <Suspense
+              fallback={<div style={{ fontSize: "13px", color: colors.muted }}>Cargando Asistente IA...</div>}
+            >
+              <LazyAgenticChatScreen
+                city={shopCity}
+                onChangeCity={(next) => setShopCity(next)}
+                availableMinor={snapshot.budgetView.availableToSpendMinor}
+                initialPrompt={agentInitialPrompt}
+                onConsumeInitialPrompt={() => setAgentInitialPrompt("")}
+                messages={agentMessages}
+                onMessagesChange={setAgentMessages}
+                activePerks={agentActivePerks}
+                onActivePerksChange={setAgentActivePerks}
+                zenMode={false}
+                onToggleZenMode={() => enterCleanAssistantZen()}
+                onExitToDashboard={() => exitCleanAssistantZen("home")}
+                onOpenHipervale={openHipervaleFromAgent}
+                onOpenPharmacySearch={(q) => {
+                  setShopQuery(q);
+                  setActiveTab("shop");
+                  setShopCategory("farmacias");
+                  setShopStep(1);
+                  void runPharmacySearch(q, shopCity);
+                }}
+                onOpenVaultQrs={() => setActiveTab("qrs")}
+                onRefreshState={refreshState}
+                isMobile={isMobile}
+                colors={colors}
+                apiBaseUrl={apiBaseUrl}
+                sandboxBearerToken={sandboxBearerToken}
+              />
+            </Suspense>
+          )}
+
           {/* ======================== 1. INICIO ======================== */}
           {activeTab === "home" && (
             <>
@@ -2270,7 +2476,7 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                   >
                     <span style={{ fontSize: "15px", fontWeight: 800 }}>Buscar y comprar</span>
                     <span style={{ fontSize: "12px", opacity: 0.92, fontWeight: 500 }}>
-                      Compara Farmacorp y Chávez y paga con QR verificado
+                      4 Supermercados, Farmacias, Voz IA e Hipervale
                     </span>
                   </button>
                   <button
@@ -2295,13 +2501,33 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                 </div>
               </section>
 
-              {/* Calm Assistant Card */}
+              {/* Calm Assistant Card (F-01 unified entry -> independent /asistente Zen screen) */}
               <section aria-label="Asistente Bolivia" style={cardStyle}>
-                <h2 style={{ margin: "0 0 6px", fontSize: "17px", fontWeight: 800 }}>
-                  Pregúntale o anota un gasto
-                </h2>
+                <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "8px", marginBottom: "6px" }}>
+                  <h2 style={{ margin: 0, fontSize: "17px", fontWeight: 800 }}>
+                    Asistente IA · Compras, Voz y Presupuesto
+                  </h2>
+                  <button
+                    type="button"
+                    data-testid="consumer-open-clean-assistant-btn"
+                    onClick={() => enterCleanAssistantZen()}
+                    style={{
+                      minHeight: "38px",
+                      padding: "6px 12px",
+                      borderRadius: "999px",
+                      border: `1px solid ${colors.accent}`,
+                      backgroundColor: colors.accent,
+                      color: colors.accentText,
+                      fontWeight: 700,
+                      fontSize: "12px",
+                      cursor: "pointer"
+                    }}
+                  >
+                    ✨ Pantalla limpia IA →
+                  </button>
+                </div>
                 <p style={{ margin: "0 0 12px", fontSize: "13px", color: colors.muted }}>
-                  Escribe en español boliviano. Siempre te pediremos confirmación antes de guardar o pagar.
+                  Pide listas en 4 supermercados y farmacias, arma vaquitas, exprime Hipervales o anota gastos. Confirmación humana obligatoria.
                 </p>
                 <form
                   onSubmit={(e) => {
@@ -2319,7 +2545,7 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                     type="text"
                     value={assistantInput}
                     onChange={(e) => setAssistantInput(e.target.value)}
-                    placeholder="Ej. Anoté 45 Bs de trufi o Buscar bloqueador solar"
+                    placeholder="Ej. 4 Coca-Colas, 3 Pepsi Black, churrasco 10 pers. o anotar 45 Bs"
                     style={{ ...inputStyle, flex: "1 1 220px" }}
                   />
                   <button
@@ -2358,7 +2584,7 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                       color: voiceRecording ? colors.dangerText : colors.text
                     }}
                   >
-                    {voiceRecording ? "⏹ Detener dictado" : "🎙️ Dictar gasto"}
+                    {voiceRecording ? "⏹ Detener dictado" : "🎙️ Hablar con el Asistente"}
                   </button>
                   <button
                     type="button"
@@ -3840,8 +4066,9 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
             backgroundColor: colors.navBg,
             borderTop: `${colors.borderWidth} solid ${colors.border}`,
             display: "grid",
-            gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
-            padding: "6px 6px"
+            gridTemplateColumns: "repeat(5, minmax(0, 1fr))",
+            padding: "6px 4px",
+            gap: "2px"
           }}
         >
           {navItems.map((n) => {
@@ -3855,12 +4082,16 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                 onClick={() => setActiveTab(n.id)}
                 style={{
                   minHeight: "48px",
+                  minWidth: 0,
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
                   borderRadius: "10px",
                   border: "none",
                   backgroundColor: active ? colors.accent : "transparent",
                   color: active ? colors.accentText : colors.text,
                   fontWeight: active ? 800 : 600,
-                  fontSize: "12px",
+                  fontSize: "11px",
                   cursor: "pointer",
                   padding: "4px 2px"
                 }}
@@ -4014,6 +4245,8 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
             cityLabel={CITY_LABELS[shopCity]}
             initialLines={hipervaleInitialLines}
             initialTab={hipervaleInitialTab}
+            initialFaceBob={hipervaleInitialFaceBob}
+            initialBasketTotalMinor={hipervaleBasketTotalMinor}
             publicViewerToken={hipervaleViewerToken}
             colors={colors}
             apiBaseUrl={apiBaseUrl}

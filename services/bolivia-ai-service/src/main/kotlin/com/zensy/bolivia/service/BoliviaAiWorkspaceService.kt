@@ -172,7 +172,7 @@ class BoliviaAiWorkspaceService(
         System.getenv("BOLIVIA_JDBC_URL")?.trim()?.takeIf { it.isNotEmpty() }
             ?: "jdbc:h2:mem:bolivia_ai_${UUID.randomUUID().toString().take(8)};MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
     val cryptoVault: Aes256GcmEnvelopeVault = Aes256GcmEnvelopeVault.forJdbcUrl(jdbcUrl),
-    private val operatingEnvironment: BoliviaOperatingEnvironment =
+    internal val operatingEnvironment: BoliviaOperatingEnvironment =
         BoliviaOperatingEnvironment.SANDBOX_SYNTHETIC,
     private val serverRegulatorySignoffs: RegulatoryComplianceSignoffs =
         RegulatoryComplianceSignoffs(ds5519AgeticCopySeparationVerified = true),
@@ -1358,6 +1358,7 @@ class BoliviaAiWorkspaceService(
       occasion: String? = null,
       peopleCount: Int? = null,
       allowLlm: Boolean = true,
+      activePerks: List<String> = emptyList(),
   ): AgenticBasketPlanResponseDto {
     ensurePersona(userId)
     return shoppingAndHipervaleEngine.planShoppingBasket(
@@ -1369,6 +1370,7 @@ class BoliviaAiWorkspaceService(
         occasionOverride = occasion,
         peopleCountOverride = peopleCount,
         allowLlm = allowLlm,
+        activePerks = activePerks,
     )
   }
 
@@ -1495,6 +1497,141 @@ class BoliviaAiWorkspaceService(
 
   fun viewSignedHipervalePublic(token: String): HipervalePublicViewerResponseDto =
       shoppingAndHipervaleEngine.openSignedHipervaleViewer(token)
+
+  val conversationAndBlocksEngine: BoliviaAgenticConversationAndBlocksEngine by lazy {
+    BoliviaAgenticConversationAndBlocksEngine(
+        workspace = this,
+        shopping = shoppingAndHipervaleEngine,
+        clock = clock,
+    )
+  }
+
+  fun handleCleanAgentTurn(
+      userId: UserId,
+      city: BoliviaCityCode,
+      messageText: String = "",
+      audioBase64: String = "",
+      mimeType: String = "audio/webm",
+      imageDataUrl: String = "",
+      attachmentKind: String = "",
+      attachmentPayload: String = "",
+      activePerks: List<String> = emptyList(),
+      publicBaseUrl: String = "",
+  ): CleanAgentTurnResponseDto {
+    ensurePersona(userId)
+    return conversationAndBlocksEngine.handleCleanAgentConversationTurn(
+        userId = userId,
+        city = city,
+        messageText = messageText,
+        audioBase64 = audioBase64,
+        mimeType = mimeType,
+        imageDataUrl = imageDataUrl,
+        attachmentKind = attachmentKind,
+        attachmentPayload = attachmentPayload,
+        activePerks = activePerks,
+        publicBaseUrl = publicBaseUrl,
+    )
+  }
+
+  fun patchActiveShoppingBasket(
+      userId: UserId,
+      city: BoliviaCityCode,
+      patchCommandEs: String,
+      currentItems: List<ShoppingBasketItemReq> = emptyList(),
+      activePerks: List<String> = emptyList(),
+      maxBudgetMinor: Long? = null,
+  ): BasketPatchResponseDto {
+    ensurePersona(userId)
+    return conversationAndBlocksEngine.patchShoppingBasket(
+        userId, city, patchCommandEs, currentItems, activePerks, maxBudgetMinor)
+  }
+
+  fun verifyWhatsAppMerchantQr(
+      userId: UserId,
+      expectedMerchantId: String,
+      rawQrPayload: String,
+      quotedMaxAmountMinor: Long? = null,
+  ): WhatsAppQrBridgeResultDto {
+    ensurePersona(userId)
+    return conversationAndBlocksEngine.verifyWhatsAppMerchantQrBridge(
+        userId, expectedMerchantId, rawQrPayload, quotedMaxAmountMinor)
+  }
+
+  fun createShoppingVaquitaSplit(
+      userId: UserId,
+      titleEs: String,
+      totalAmountMinor: Long,
+      participantCount: Int,
+      organizerAlias: String = "Organizador Zensy",
+  ): BasketVaquitaSplitDto {
+    ensurePersona(userId)
+    return conversationAndBlocksEngine.createBasketVaquitaSplit(
+        userId, titleEs, totalAmountMinor, participantCount, organizerAlias)
+  }
+
+  fun verifyHipervaleCashierDifferenceQr(
+      userId: UserId,
+      voucherFaceBob: Int,
+      basketTotalMinor: Long,
+      cashierQrPayload: String,
+  ): HipervaleCashierDiffVerificationDto {
+    ensurePersona(userId)
+    return conversationAndBlocksEngine.verifyHipervaleCashierDifferenceQr(
+        userId, voucherFaceBob, basketTotalMinor, cashierQrPayload)
+  }
+
+  fun scheduleWeeklyHipervaleSeries(
+      userId: UserId,
+      city: BoliviaCityCode,
+      totalRemittanceBob: Int,
+      weeksCount: Int,
+      beneficiaryName: String,
+      senderName: String,
+      mode: String = "B2C_FAMILY_DIASPORA",
+      publicBaseUrl: String = "",
+  ): WeeklyHipervaleSeriesDto {
+    ensurePersona(userId)
+    return conversationAndBlocksEngine.scheduleWeeklyHipervaleSeries(
+        userId, city, totalRemittanceBob, weeksCount, beneficiaryName, senderName, mode, publicBaseUrl)
+  }
+
+  fun getHouseholdInflationReport(
+      userId: UserId,
+      city: BoliviaCityCode,
+  ): HouseholdInflationReportDto {
+    ensurePersona(userId)
+    return conversationAndBlocksEngine.computeHouseholdInflationThermometer(userId, city)
+  }
+
+  fun getChronicPharmacyRefillRadar(
+      userId: UserId,
+      city: BoliviaCityCode,
+  ): ChronicRefillRadarDto {
+    ensurePersona(userId)
+    return conversationAndBlocksEngine.getChronicRefillRadar(userId, city)
+  }
+
+  fun enrollChronicPharmacyRefill(
+      userId: UserId,
+      productQuery: String,
+      cadenceDays: Int = 28,
+      daysUntilDue: Int = 3,
+  ): ChronicRefillRadarDto {
+    ensurePersona(userId)
+    return conversationAndBlocksEngine.enrollChronicRefillItem(
+        userId, productQuery, cadenceDays, daysUntilDue)
+  }
+
+  fun contributeSiatXmlPricesFlywheel(
+      userId: UserId,
+      city: BoliviaCityCode,
+      rawXml: String,
+      userOptInZeroPii: Boolean = true,
+  ): SiatXmlFlywheelResultDto {
+    ensurePersona(userId)
+    return conversationAndBlocksEngine.contributeSiatXmlForBranchPrices(
+        userId, city, rawXml, userOptInZeroPii)
+  }
 
   fun voidOrRectifySiatInvoice(userId: UserId, invoiceId: String): SiatInvoiceRecord {
     ensurePersona(userId)
@@ -1943,6 +2080,7 @@ class BoliviaAiWorkspaceService(
       diasporaReceiptsByUser.remove(uid)
       sqlRepo.purgeUserState(uid)
       shoppingAndHipervaleEngine.clearUserState(userId)
+      conversationAndBlocksEngine.clearUserState(userId)
       operationalEngine.deleteOperationalAccountCompletely(userId)
     }
   }
@@ -2635,6 +2773,7 @@ class BoliviaAiWorkspaceService(
         }
         sqlRepo.purgeUserState(userId.value)
         shoppingAndHipervaleEngine.clearUserState(userId)
+        conversationAndBlocksEngine.clearUserState(userId)
         seedPersona(userId)
       }
     }
