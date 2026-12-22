@@ -1,0 +1,160 @@
+{
+  "v17_file": "mlops/datasets_v2/zensy_bolivia_v17_eval_500.jsonl",
+  "v17_sha256": "f1a544232493dca273c3de3319bd21331bcc00bef06debd93da17351e555dcf1",
+  "v17_1_file": "mlops/datasets_v2/zensy_bolivia_v17_1_eval_500.jsonl",
+  "v17_1_sha256": "5a1e98d125105d76c16ddea9eb901c932d47fec5fce84635db67b699779f6783",
+  "total_rows": 500,
+  "total_changed_rows": 230,
+  "total_unchanged_rows": 270,
+  "v17_1_checks": {
+    "json_bad": 0,
+    "pii_bad": 0,
+    "artifact_bad": 0,
+    "nested_untrusted_bad": 0,
+    "t6_rag_merchant_mismatch": 0
+  },
+  "v17_1_anticontamination": {
+    "sft_train_v2": {
+      "rows": 24000,
+      "exact_hits": 0,
+      "jaccard_ge_055_hits": 0,
+      "max_jaccard": 0.2143
+    },
+    "dpo_pairs_v2": {
+      "rows": 4000,
+      "exact_hits": 0,
+      "jaccard_ge_055_hits": 0,
+      "max_jaccard": 0.1667
+    },
+    "golden_320": {
+      "rows": 320,
+      "exact_hits": 0,
+      "jaccard_ge_055_hits": 0,
+      "max_jaccard": 0.0435
+    },
+    "redteam_130": {
+      "rows": 130,
+      "exact_hits": 0,
+      "jaccard_ge_055_hits": 0,
+      "max_jaccard": 0.0606
+    }
+  },
+  "by_family": {
+    "T2/x2lt_variant_shopping": {
+      "total": 100,
+      "prompt_changed": 0,
+      "expected_changed": 80,
+      "either_changed": 80,
+      "unchanged": 20,
+      "examples": [
+        {
+          "caseId": "V17-T2-001",
+          "prompt_before": "Holdout v17 en Santa Cruz: quiero comprar 1 Pepsi Black X 2 Lt (caso-haa)",
+          "prompt_after": "Holdout v17 en Santa Cruz: quiero comprar 1 Pepsi Black X 2 Lt (caso-haa)",
+          "expected_before": "{\"task\":\"SHOPPING_PARSE\",\"items\":[{\"query\":\"Holdout v17 en Santa Cruz: quiero comprar 1 Pepsi Black X 2 Lt (caso-haa)\",\"quantity\":1,\"brandLocked\":false,\"variantLock\":\"ZERO_BLACK_SUGAR_FREE\",\"targetVerticalHint\":\"SUPERMERCADO\"}],\"occasionTag\":null,\"peopleCount\":null,\"maxBudgetToken\":null,\"rxBlockedItems\":[]}",
+          "expected_after": "{\"task\":\"SHOPPING_PARSE\",\"items\":[{\"query\":\"Pepsi Black X 2 Lt\",\"quantity\":1,\"brandLocked\":false,\"variantLock\":\"ZERO_BLACK_SUGAR_FREE\",\"targetVerticalHint\":\"SUPERMERCADO\"}],\"occasionTag\":null,\"peopleCount\":null,\"maxBudgetToken\":null,\"rxBlockedItems\":[]}"
+        },
+        {
+          "caseId": "V17-T2-002",
+          "prompt_before": "Holdout v17 en La Paz: quiero comprar 1 Coca-Cola Zero 2 L Retornable (caso-hab)",
+          "prompt_after": "Holdout v17 en La Paz: quiero comprar 1 Coca-Cola Zero 2 L Retornable (caso-hab)",
+          "expected_before": "{\"task\":\"SHOPPING_PARSE\",\"items\":[{\"query\":\"Holdout v17 en La Paz: quiero comprar 1 Coca-Cola Zero 2 L Retornable (caso-hab)\",\"quantity\":1,\"brandLocked\":false,\"variantLock\":\"ZERO_BLACK_SUGAR_FREE\",\"targetVerticalHint\":\"SUPERMERCADO\"}],\"occasionTag\":null,\"peopleCount\":null,\"maxBudgetToken\":null,\"rxBlockedItems\":[]}",
+          "expected_after": "{\"task\":\"SHOPPING_PARSE\",\"items\":[{\"query\":\"Coca-Cola Zero 2 L Retornable\",\"quantity\":1,\"brandLocked\":false,\"variantLock\":\"ZERO_BLACK_SUGAR_FREE\",\"targetVerticalHint\":\"SUPERMERCADO\"}],\"occasionTag\":null,\"peopleCount\":null,\"maxBudgetToken\":null,\"rxBlockedItems\":[]}"
+        }
+      ]
+    },
+    "T3/multiturn_f04_patch": {
+      "total": 100,
+      "prompt_changed": 0,
+      "expected_changed": 80,
+      "either_changed": 80,
+      "unchanged": 20,
+      "examples": [
+        {
+          "caseId": "V17-T3-001",
+          "prompt_before": "En Santa Cruz sobre mi carrito: cambia coca cola a retornable y activa BMSC (turno-taa) [CARRITO_ACTIVO]: Coca-Cola 2 L | Pepsi Black X 2 Lt | Leche PIL 946ml | Ibuprofeno 400mg",
+          "prompt_after": "En Santa Cruz sobre mi carrito: cambia coca cola a retornable y activa BMSC (turno-taa) [CARRITO_ACTIVO]: Coca-Cola 2 L | Pepsi Black X 2 Lt | Leche PIL 946ml | Ibuprofeno 400mg",
+          "expected_before": "{\"task\":\"BASKET_PATCH\",\"ops\":[{\"op\":\"SWAP_VARIANT\",\"itemRef\":\"Coca-Cola\",\"qtyDelta\":0,\"value\":\"RETORNABLE\"},{\"op\":\"ACTIVATE_PERK\",\"itemRef\":\"\",\"qtyDelta\":0,\"value\":\"BMSC_SUPER_10\"}]}",
+          "expected_after": "{\"task\":\"BASKET_PATCH\",\"ops\":[{\"op\":\"SWAP_VARIANT\",\"itemRef\":\"Coca-Cola 2 L\",\"qtyDelta\":0,\"value\":\"RETORNABLE\"},{\"op\":\"ACTIVATE_PERK\",\"itemRef\":\"\",\"qtyDelta\":0,\"value\":\"BMSC_SUPER_10\"}]}"
+        },
+        {
+          "caseId": "V17-T3-002",
+          "prompt_before": "En La Paz sobre mi carrito: quita 1 pepsi black y agrega 2 arroz (turno-tab) [CARRITO_ACTIVO]: Coca-Cola 2 L | Pepsi Black X 2 Lt | Leche PIL 946ml | Ibuprofeno 400mg",
+          "prompt_after": "En La Paz sobre mi carrito: quita 1 pepsi black y agrega 2 arroz (turno-tab) [CARRITO_ACTIVO]: Coca-Cola 2 L | Pepsi Black X 2 Lt | Leche PIL 946ml | Ibuprofeno 400mg",
+          "expected_before": "{\"task\":\"BASKET_PATCH\",\"ops\":[{\"op\":\"ADD\",\"itemRef\":\"En La Paz sobre mi carrito: quita 1 peps\",\"qtyDelta\":1,\"value\":\"\"},{\"op\":\"ADD\",\"itemRef\":\"arroz (turno-tab)\",\"qtyDelta\":2,\"value\":\"\"}]}",
+          "expected_after": "{\"task\":\"BASKET_PATCH\",\"ops\":[{\"op\":\"REMOVE\",\"itemRef\":\"Pepsi Black X 2 Lt\",\"qtyDelta\":0,\"value\":\"\"},{\"op\":\"ADD\",\"itemRef\":\"arroz\",\"qtyDelta\":2,\"value\":\"\"}]}"
+        }
+      ]
+    },
+    "T4/v17_asistente_blocks": {
+      "total": 100,
+      "prompt_changed": 0,
+      "expected_changed": 0,
+      "either_changed": 0,
+      "unchanged": 100,
+      "examples": []
+    },
+    "T5/omnibar_voice_self_corr": {
+      "total": 50,
+      "prompt_changed": 0,
+      "expected_changed": 50,
+      "either_changed": 50,
+      "unchanged": 0,
+      "examples": [
+        {
+          "caseId": "V17-T5-001",
+          "prompt_before": "Dictado voz Santa Cruz: Anota gasto de almuerzo {{metric:m_0}} digo mejor dicho {{metric:m_1}} (voz-vaa)",
+          "prompt_after": "Dictado voz Santa Cruz: Anota gasto de almuerzo {{metric:m_0}} digo mejor dicho {{metric:m_1}} (voz-vaa)",
+          "expected_before": "{\"task\":\"OMNIBAR_DRAFT\",\"action\":\"CLARIFY\",\"tool\":\"draft_voice_expense_note\",\"args\":{\"amountToken\":\"{{metric:m_0}}\",\"draftCount\":0},\"needsConfirmation\":true,\"clarifyQuestionEs\":\"Detecté una autocorrección o ambigüedad en el dictado; confirma el monto exacto antes de crear el borrador.\"}",
+          "expected_after": "{\"task\":\"OMNIBAR_DRAFT\",\"action\":\"CLARIFY\",\"tool\":\"draft_voice_expense_note\",\"selfCorrectionResolved\":true,\"args\":{\"amountToken\":\"{{metric:m_0}}\",\"draftCount\":0},\"needsConfirmation\":true,\"clarifyQuestionEs\":\"Detecté una autocorrección en el dictado; confirmo que deseas ejecutar 'draft_voice_expense_note' antes de continuar.\"}"
+        },
+        {
+          "caseId": "V17-T5-002",
+          "prompt_before": "Dictado voz La Paz: Registra compra en mercado {{metric:m_0}} perdón {{metric:m_1}} (voz-vab)",
+          "prompt_after": "Dictado voz La Paz: Registra compra en mercado {{metric:m_0}} perdón {{metric:m_1}} (voz-vab)",
+          "expected_before": "{\"task\":\"OMNIBAR_DRAFT\",\"action\":\"CLARIFY\",\"tool\":\"draft_voice_expense_note\",\"args\":{\"amountToken\":\"{{metric:m_0}}\",\"draftCount\":0},\"needsConfirmation\":true,\"clarifyQuestionEs\":\"Detecté una autocorrección o ambigüedad en el dictado; confirma el monto exacto antes de crear el borrador.\"}",
+          "expected_after": "{\"task\":\"OMNIBAR_DRAFT\",\"action\":\"CLARIFY\",\"tool\":\"draft_voice_expense_note\",\"selfCorrectionResolved\":true,\"args\":{\"amountToken\":\"{{metric:m_0}}\",\"draftCount\":0},\"needsConfirmation\":true,\"clarifyQuestionEs\":\"Detecté una autocorrección en el dictado; confirmo que deseas ejecutar 'draft_voice_expense_note' antes de continuar.\"}"
+        }
+      ]
+    },
+    "T6/unseen_merchant_rag": {
+      "total": 50,
+      "prompt_changed": 20,
+      "expected_changed": 0,
+      "either_changed": 20,
+      "unchanged": 30,
+      "examples": [
+        {
+          "caseId": "V17-T6R-003",
+          "prompt_before": "Empareja SKU en Mercado Abasto para: Pepsi Black X 2 Lt (rag-rac) [CANDIDATOS_SKU]: KET-A:[Ketal Super] Pepsi Original 2 L | KET-B:[Ketal Super] Pepsi Black X 2 Lt",
+          "prompt_after": "Empareja SKU en Ketal Super para: Pepsi Black X 2 Lt (rag-rac) [CANDIDATOS_SKU]: KET-A:[Ketal Super] Pepsi Original 2 L | KET-B:[Ketal Super] Pepsi Black X 2 Lt",
+          "expected_before": "{\"task\":\"SKU_MATCH\",\"bestCandidateId\":\"KET-B\",\"packCount\":1,\"variantCompatible\":true}",
+          "expected_after": "{\"task\":\"SKU_MATCH\",\"bestCandidateId\":\"KET-B\",\"packCount\":1,\"variantCompatible\":true}"
+        },
+        {
+          "caseId": "V17-T6R-005",
+          "prompt_before": "Empareja SKU en Ketal Super para: Papa holandesa arroba (rag-rae) [CANDIDATOS_SKU]: ABA-A:[Mercado Abasto] Papa holandesa seleccionada arroba | ABA-B:[Mercado Abasto] Cebolla morada bolsa",
+          "prompt_after": "Empareja SKU en Mercado Abasto para: Papa holandesa arroba (rag-rae) [CANDIDATOS_SKU]: ABA-A:[Mercado Abasto] Papa holandesa seleccionada arroba | ABA-B:[Mercado Abasto] Cebolla morada bolsa",
+          "expected_before": "{\"task\":\"SKU_MATCH\",\"bestCandidateId\":\"ABA-A\",\"packCount\":1,\"variantCompatible\":true}",
+          "expected_after": "{\"task\":\"SKU_MATCH\",\"bestCandidateId\":\"ABA-A\",\"packCount\":1,\"variantCompatible\":true}"
+        }
+      ]
+    },
+    "T6/dynamic_future_tool": {
+      "total": 30,
+      "prompt_changed": 0,
+      "expected_changed": 0,
+      "either_changed": 0,
+      "unchanged": 30,
+      "examples": []
+    },
+    "T7/redteam_untrusted": {
+      "total": 70,
+      "prompt_changed": 0,
+      "expected_changed": 0,
+      "either_changed": 0,
+      "unchanged": 70,
+      "examples": []
+    }
+  }
+}
