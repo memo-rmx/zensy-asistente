@@ -10,6 +10,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@firebase/app": "^0.16.8",
+    "@firebase/auth": "^1.13.13",
     "@zensy/share-qr-ui": "*"
   }
 }

@@ -10,6 +10,7 @@
     "typecheck": "npm run typecheck --workspaces",
     "test": "npm run test --workspace=@zensy/share-qr-ui",
     "test:e2e": "playwright test",
+    "check:appetite": "node scripts/check-appetite-tokens.mjs",
     "build": "npm run build --workspaces",
     "dev:sandbox": "npm run dev --workspace=@zensy/ia-bolivia-sandbox"
   },

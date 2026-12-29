@@ -603,9 +603,10 @@ class PrivateVoiceExpenseDraftEngine {
 // JB-04 & REQ-B35: Diaspora Direct Family Bill Payment (`USD -> BOB` via `quote-service`)
 // ============================================================================
 
-class DeterministicDiasporaBillEngine : DiasporaQuoteAndBillPort {
+class DeterministicDiasporaBillEngine(
+    private val fxRateService: ZensyLiveFxRateService = ZensyLiveFxRateService(enableLiveNetwork = false),
+) : DiasporaQuoteAndBillPort {
   companion object {
-    const val OFFICIAL_RATE_SCALED_10000 = 69_600L // 6.9600 BOB / USD
     const val SERVICE_FEE_BPS = 150 // 1.50% transparent remittance fee, min USD 0.99
   }
 
@@ -629,12 +630,13 @@ class DeterministicDiasporaBillEngine : DiasporaQuoteAndBillPort {
     require(cleanRef.length in 3..32) { "INVALID_CUSTOMER_REFERENCE" }
 
     // Principal in USD cents: strict CEILING so converted USD always covers full BOB bill (`Codex
-    // P2`)
+    // P2`) using Zensy's live flexible FX service (`zensy-cfo-trading-desk-api` / BCB TCO flexible).
     val normalizedBiller = billerCode.trim().uppercase()
+    val activeRateScaled10000 = fxRateService.currentQuote().rateScaled10000
     val principalUsdMinor =
         BigDecimal(billAmountBobMinor)
             .multiply(BigDecimal(10_000))
-            .divide(BigDecimal(OFFICIAL_RATE_SCALED_10000), 0, RoundingMode.CEILING)
+            .divide(BigDecimal(activeRateScaled10000), 0, RoundingMode.CEILING)
             .longValueExact()
     val feeUsdMinor =
         maxOf(
@@ -657,7 +659,7 @@ class DeterministicDiasporaBillEngine : DiasporaQuoteAndBillPort {
         billerCode = normalizedBiller,
         customerReferenceMasked = maskedRef,
         billAmountBobMinor = billAmountBobMinor,
-        fxRateBobPerUsdScaled10000 = OFFICIAL_RATE_SCALED_10000,
+        fxRateBobPerUsdScaled10000 = activeRateScaled10000,
         senderFeeUsdMinor = feeUsdMinor,
         totalChargedUsdMinor = Math.addExact(principalUsdMinor, feeUsdMinor),
         senderReceiptCode = "R-SIM-EXT-$quoteHash",
@@ -715,6 +717,10 @@ data class PharmacyComparedOfferDto(
     val dataSourceBadgeEs: String,
     val officialProductUrl: String,
     val safetyCategory: ProductSafetyCategory,
+    val presentationLabelEs: String = "",
+    val normalizedUnitPriceMinor: Long? = null,
+    val normalizedUnitLabelEs: String = "",
+    val volumeConfirmedOnWeb: Boolean = true,
 )
 
 @Serializable
@@ -1026,6 +1032,16 @@ class ChavezAndFarmacorpCatalogAdapter(
     }
   }
 
+  private fun enrichPharmacyOffer(raw: PharmacyComparedOfferDto): PharmacyComparedOfferDto {
+    val norm = UnitPriceNormalizer.quote(raw.sanitizedTitle, raw.unitPriceMinor)
+    return raw.copy(
+        presentationLabelEs = norm.presentation.displayMeasureEs,
+        normalizedUnitPriceMinor = norm.normalizedUnitPriceMinor,
+        normalizedUnitLabelEs = norm.normalizedUnitLabelEs,
+        volumeConfirmedOnWeb = norm.presentation.measureDeclaredInTitle,
+    )
+  }
+
   private fun parseBsPriceToMinor(rawPrice: String?): Long? {
     val s = rawPrice?.trim()?.replace(",", ".") ?: return null
     return runCatching {
@@ -1127,20 +1143,21 @@ class ChavezAndFarmacorpCatalogAdapter(
                     safetyCategory = ProductSafetyCategory.WELLNESS_OTC_SAFE,
                 ))
             offers.add(
-                PharmacyComparedOfferDto(
-                    merchantId = "farmacorp",
-                    merchantDisplayName = "Farmacorp S.A.",
-                    sku = sku,
-                    ean13 = ean13,
-                    sanitizedTitle = cleanTitle,
-                    unitPriceMinor = priceMinor,
-                    deliveryFeeMinor = delivery,
-                    totalDeliveredMinor = Math.addExact(priceMinor, delivery),
-                    available = available,
-                    dataSourceBadgeEs = "Web Pública Farmacorp · Cache 30m",
-                    officialProductUrl = productUrl,
-                    safetyCategory = ProductSafetyCategory.WELLNESS_OTC_SAFE,
-                ))
+                enrichPharmacyOffer(
+                    PharmacyComparedOfferDto(
+                        merchantId = "farmacorp",
+                        merchantDisplayName = "Farmacorp S.A.",
+                        sku = sku,
+                        ean13 = ean13,
+                        sanitizedTitle = cleanTitle,
+                        unitPriceMinor = priceMinor,
+                        deliveryFeeMinor = delivery,
+                        totalDeliveredMinor = Math.addExact(priceMinor, delivery),
+                        available = available,
+                        dataSourceBadgeEs = "Web Pública Farmacorp · Cache 30m",
+                        officialProductUrl = productUrl,
+                        safetyCategory = ProductSafetyCategory.WELLNESS_OTC_SAFE,
+                    )))
           }
           if (offers.isNotEmpty()) {
             if (liveCache.size >= MAX_CACHE_ENTRIES) liveCache.clear()
@@ -1306,20 +1323,21 @@ class ChavezAndFarmacorpCatalogAdapter(
                     safetyCategory = ProductSafetyCategory.WELLNESS_OTC_SAFE,
                 ))
             offers.add(
-                PharmacyComparedOfferDto(
-                    merchantId = "chavez",
-                    merchantDisplayName = "Farmacias Chávez S.A.",
-                    sku = sku,
-                    ean13 = ean13,
-                    sanitizedTitle = cleanTitle,
-                    unitPriceMinor = priceMinor,
-                    deliveryFeeMinor = delivery,
-                    totalDeliveredMinor = Math.addExact(priceMinor, delivery),
-                    available = true,
-                    dataSourceBadgeEs = "Web Pública Chávez · Cache 30m",
-                    officialProductUrl = productUrl,
-                    safetyCategory = ProductSafetyCategory.WELLNESS_OTC_SAFE,
-                ))
+                enrichPharmacyOffer(
+                    PharmacyComparedOfferDto(
+                        merchantId = "chavez",
+                        merchantDisplayName = "Farmacias Chávez S.A.",
+                        sku = sku,
+                        ean13 = ean13,
+                        sanitizedTitle = cleanTitle,
+                        unitPriceMinor = priceMinor,
+                        deliveryFeeMinor = delivery,
+                        totalDeliveredMinor = Math.addExact(priceMinor, delivery),
+                        available = true,
+                        dataSourceBadgeEs = "Web Pública Chávez · Cache 30m",
+                        officialProductUrl = productUrl,
+                        safetyCategory = ProductSafetyCategory.WELLNESS_OTC_SAFE,
+                    )))
           }
 
           if (offers.isNotEmpty()) {
@@ -1392,20 +1410,23 @@ class ChavezAndFarmacorpCatalogAdapter(
                     10,
                     ProductSafetyCategory.PERSONAL_CARE,
                 ))
-            PharmacyComparedOfferDto(
-                merchantId = "chavez",
-                merchantDisplayName = "Farmacias Chávez S.A.",
-                sku = sku,
-                ean13 = "7770002000000",
-                sanitizedTitle = title,
-                unitPriceMinor = priceMinor,
-                deliveryFeeMinor = delivery,
-                totalDeliveredMinor = Math.addExact(priceMinor, delivery),
-                available = true,
-                dataSourceBadgeEs = "Feed Partner Oficial · Cache 30m",
-                officialProductUrl = "https://www.farmaciaschavez.com.bo",
-                safetyCategory = ProductSafetyCategory.PERSONAL_CARE,
-            )
+            enrichPharmacyOffer(
+                PharmacyComparedOfferDto(
+                    merchantId = "chavez",
+                    merchantDisplayName = "Farmacias Chávez S.A.",
+                    sku = sku,
+                    ean13 = "7770002000000",
+                    sanitizedTitle = title,
+                    unitPriceMinor = priceMinor,
+                    deliveryFeeMinor = delivery,
+                    totalDeliveredMinor = Math.addExact(priceMinor, delivery),
+                    available = true,
+                    dataSourceBadgeEs = "Feed Partner Oficial · Cache 30m",
+                    officialProductUrl =
+                        PoliteFourSupermarketsCatalogAdapter.buildOfficialStoreProductPermalink(
+                            "chavez", city, "", title),
+                    safetyCategory = ProductSafetyCategory.PERSONAL_CARE,
+                ))
           }
         }
         .getOrElse { if (nowMs < 0L) emptyList() else emptyList() }
@@ -1418,25 +1439,25 @@ class ChavezAndFarmacorpCatalogAdapter(
   ): PharmacyComparedOfferDto {
     val isChavez = item.merchantId.equals("chavez", ignoreCase = true)
     val deliv = deliveryFeeFor(item.merchantId, city)
-    val qEnc = URLEncoder.encode(cleanQuery.ifEmpty { item.sanitizedTitle }, StandardCharsets.UTF_8)
-    return PharmacyComparedOfferDto(
-        merchantId = item.merchantId,
-        merchantDisplayName = if (isChavez) "Farmacias Chávez S.A." else "Farmacorp S.A.",
-        sku = item.sku,
-        ean13 = item.ean13,
-        sanitizedTitle = item.sanitizedTitle,
-        unitPriceMinor = item.unitPriceMinor,
-        deliveryFeeMinor = deliv,
-        totalDeliveredMinor = Math.addExact(item.unitPriceMinor, deliv),
-        available = item.stockAvailable > 0,
-        dataSourceBadgeEs =
-            if (isChavez) "Catálogo Referencial Lab · 0 Scraping"
-            else "Catálogo Referencial Lab (Fallback)",
-        officialProductUrl =
-            if (isChavez) "https://www.farmaciaschavez.com.bo"
-            else "https://farmacorp.com/search?q=$qEnc",
-        safetyCategory = item.safetyCategory,
-    )
+    return enrichPharmacyOffer(
+        PharmacyComparedOfferDto(
+            merchantId = item.merchantId,
+            merchantDisplayName = if (isChavez) "Farmacias Chávez S.A." else "Farmacorp S.A.",
+            sku = item.sku,
+            ean13 = item.ean13,
+            sanitizedTitle = item.sanitizedTitle,
+            unitPriceMinor = item.unitPriceMinor,
+            deliveryFeeMinor = deliv,
+            totalDeliveredMinor = Math.addExact(item.unitPriceMinor, deliv),
+            available = item.stockAvailable > 0,
+            dataSourceBadgeEs =
+                if (isChavez) "Catálogo Referencial Lab · 0 Scraping"
+                else "Catálogo Referencial Lab (Fallback)",
+            officialProductUrl =
+                PoliteFourSupermarketsCatalogAdapter.buildOfficialStoreProductPermalink(
+                    item.merchantId, city, "", cleanQuery.ifEmpty { item.sanitizedTitle }),
+            safetyCategory = item.safetyCategory,
+        ))
   }
 
   private fun queryPoliteFarmaciasBoliviaWc(
@@ -1522,20 +1543,21 @@ class ChavezAndFarmacorpCatalogAdapter(
                     o["permalink"]?.jsonPrimitive?.contentOrNull?.takeIf {
                       it.startsWith("https://farmaciasbolivia.com.bo/")
                     } ?: "https://farmaciasbolivia.com.bo/"
-                PharmacyComparedOfferDto(
-                    merchantId = "farmaciasbolivia",
-                    merchantDisplayName = "Farmacias Bolivia",
-                    sku = "FB-WC-$skuRaw",
-                    ean13 = "7770003000000",
-                    sanitizedTitle = title,
-                    unitPriceMinor = priceMinor,
-                    deliveryFeeMinor = delivery,
-                    totalDeliveredMinor = Math.addExact(priceMinor, delivery),
-                    available = o["is_in_stock"]?.jsonPrimitive?.booleanOrNull ?: true,
-                    dataSourceBadgeEs = "Web Pública Farmacias Bolivia · Cache 30m",
-                    officialProductUrl = permalink,
-                    safetyCategory = ProductSafetyCategory.WELLNESS_OTC_SAFE,
-                )
+                enrichPharmacyOffer(
+                    PharmacyComparedOfferDto(
+                        merchantId = "farmaciasbolivia",
+                        merchantDisplayName = "Farmacias Bolivia",
+                        sku = "FB-WC-$skuRaw",
+                        ean13 = "7770003000000",
+                        sanitizedTitle = title,
+                        unitPriceMinor = priceMinor,
+                        deliveryFeeMinor = delivery,
+                        totalDeliveredMinor = Math.addExact(priceMinor, delivery),
+                        available = o["is_in_stock"]?.jsonPrimitive?.booleanOrNull ?: true,
+                        dataSourceBadgeEs = "Web Pública Farmacias Bolivia · Cache 30m",
+                        officialProductUrl = permalink,
+                        safetyCategory = ProductSafetyCategory.WELLNESS_OTC_SAFE,
+                    ))
               }
           if (offers.isNotEmpty()) {
             if (liveCache.size >= MAX_CACHE_ENTRIES) liveCache.clear()

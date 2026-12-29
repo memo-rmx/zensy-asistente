@@ -1,5 +1,6 @@
 import React, { useRef, useState } from "react";
 import { decodeQrFromImageFile } from "./qrImageDecoder";
+import { AppetiteAvatarGroup, AppetiteProgressRing } from "./appetite";
 import { SAMPLE_SIAT_XML_CRE_HOME } from "./syntheticBoliviaState";
 import {
   BoliviaWorkspaceSnapshot,
@@ -399,6 +400,20 @@ const ConsumerBillsAndGroupsPanel: React.FC<ConsumerBillsAndGroupsPanelProps> = 
                 {formatMoneyMinor(snapshot.budgetView.fiscalBackedPortionMinor)}
               </div>
             </div>
+          </div>
+
+          <div style={{ ...moneyCardStyle, marginBottom: "16px", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "12px" }}>
+            <AppetiteProgressRing
+              percent={
+                snapshot.budgetView.postedExpensesMinor > 0
+                  ? Math.min(100, (snapshot.budgetView.fiscalBackedPortionMinor / snapshot.budgetView.postedExpensesMinor) * 100)
+                  : snapshot.siatInvoices.length > 0
+                    ? 100
+                    : 0
+              }
+              label="Respaldo fiscal Form. 110"
+              sublabel={`${snapshot.siatInvoices.length} factura(s) vigentes · 13% RC-IVA: ${formatMoneyMinor(snapshot.valid120dRcIva13Minor)}`}
+            />
           </div>
 
           {/* Upload Photo (OpenAI Vision store=false) + Upload .XML */}
@@ -832,6 +847,12 @@ const ConsumerBillsAndGroupsPanel: React.FC<ConsumerBillsAndGroupsPanelProps> = 
                 placeholder="Ej. Elena, Carlos, Sofía, Diego"
                 style={inputStyle}
               />
+              <AppetiteAvatarGroup
+                labels={pasanakuParticipants
+                  .split(",")
+                  .map((s) => s.trim())
+                  .filter(Boolean)}
+              />
               <button
                 type="button"
                 onClick={() => {
@@ -900,8 +921,16 @@ const ConsumerBillsAndGroupsPanel: React.FC<ConsumerBillsAndGroupsPanelProps> = 
                   />
                 </label>
               </div>
-              <div style={{ fontSize: "15px", fontWeight: 800, color: colors.okText }}>
-                Toca {formatMoneyMinor(perPersonMinor)} por persona (directo a tu cuenta)
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
+                <div style={{ fontSize: "15px", fontWeight: 800, color: colors.okText }}>
+                  Toca {formatMoneyMinor(perPersonMinor)} por persona (directo a tu cuenta)
+                </div>
+                <AppetiteAvatarGroup
+                  labels={Array.from(
+                    { length: Math.min(12, Math.max(1, Number(splitPeople) || 1)) },
+                    (_, i) => `P${i + 1}`
+                  )}
+                />
               </div>
               <button
                 type="button"

@@ -6,6 +6,19 @@ import type { AgentChatMessage } from "./ZensyAgenticChatScreen";
 import { QrCodeSvg } from "./QrCodeSvg";
 import { decodeQrFromImageDataUrl, decodeQrFromImageFile } from "./qrImageDecoder";
 import {
+  AppetiteAmbientCanvas,
+  AppetiteBridge,
+  AppetiteChartDonut,
+  AppetiteGlassLayer,
+  AppetiteIcon,
+  AppetiteLiveCardSteps,
+  AppetiteMotionConfetti,
+  AppetitePlatform,
+  AppetiteProgressSteps,
+  triggerAppetiteHaptic,
+  useAppetiteTheme
+} from "./appetite";
+import {
   createInitialSyntheticSnapshot,
   recomputeBudgetSnapshot
 } from "./syntheticBoliviaState";
@@ -51,6 +64,9 @@ interface PharmacyOffer {
   available: boolean;
   dataSourceBadgeEs: string;
   officialProductUrl: string;
+  presentationLabelEs?: string;
+  normalizedUnitLabelEs?: string;
+  volumeConfirmedOnWeb?: boolean;
 }
 
 interface PharmacyCompareResp {
@@ -179,7 +195,11 @@ function deliveryFeeFor(merchant: "farmacorp" | "chavez", city: BoliviaCity): nu
   return isTroncal ? 1_200 : 1_600;
 }
 
-function getThemeColors(theme: ThemeMode): OperationalModalColors & {
+function getThemeColors(
+  theme: ThemeMode,
+  platform: AppetitePlatform = "ios",
+  bridge: AppetiteBridge = "brand"
+): OperationalModalColors & {
   subtleBg: string;
   heroBg: string;
   heroBorder: string;
@@ -201,7 +221,7 @@ function getThemeColors(theme: ThemeMode): OperationalModalColors & {
       muted: "#1A1A1A",
       border: "#000000",
       borderWidth: "2px",
-      accent: "#003B2F",
+      accent: "#000000",
       accentText: "#FFFFFF",
       okBg: "#E6F7ED",
       okText: "#003B2F",
@@ -213,53 +233,55 @@ function getThemeColors(theme: ThemeMode): OperationalModalColors & {
       badgeText: "#000000"
     };
   }
+  const isGlass = platform === "ios";
+  const isNative = bridge === "native";
   if (theme === "dark") {
     return {
-      bg: "#0B1120",
-      panel: "#111C2E",
-      solidMoneyBg: "#0F172A",
-      subtleBg: "#162236",
-      heroBg: "#111C2E",
-      heroBorder: "#24344D",
-      navBg: "#0E1729",
+      bg: "#0B0D14",
+      panel: isGlass ? "rgba(22, 25, 38, 0.58)" : "#1D1B20",
+      solidMoneyBg: isGlass ? "rgba(30, 34, 50, 0.74)" : "#26232B",
+      subtleBg: isGlass ? "rgba(38, 43, 62, 0.66)" : "#2B2930",
+      heroBg: isGlass ? "rgba(26, 29, 44, 0.62)" : "#1D1B20",
+      heroBorder: isNative ? "rgba(124, 180, 255, 0.30)" : "rgba(255, 126, 179, 0.28)",
+      navBg: isGlass ? "rgba(16, 18, 28, 0.52)" : "#211F26",
       text: "#F8FAFC",
       muted: "#CBD5E1",
-      border: "#2A3B55",
+      border: isGlass ? "rgba(255, 255, 255, 0.16)" : "#49454F",
       borderWidth: "1px",
-      accent: "#34D399",
-      accentText: "#042F2E",
+      accent: isNative ? "#7CB4FF" : "#FF7EB3",
+      accentText: "#0B0C10",
       okBg: "#064E3B",
       okText: "#D1FAE5",
       warnBg: "#78350F",
       warnText: "#FEF3C7",
       dangerBg: "#7F1D1D",
       dangerText: "#FEE2E2",
-      badgeBg: "#1E293B",
-      badgeText: "#E2E8F0"
+      badgeBg: isNative ? "#1E293B" : "#3B1528",
+      badgeText: isNative ? "#E2E8F0" : "#FBCFE8"
     };
   }
   return {
-    bg: "#F4F7FA",
-    panel: "#FFFFFF",
-    solidMoneyBg: "#FFFFFF",
-    subtleBg: "#F8FAFC",
-    heroBg: "#FFFFFF",
-    heroBorder: "#D6E2EC",
-    navBg: "#FFFFFF",
-    text: "#0F172A",
-    muted: "#475569",
-    border: "#D8E2EC",
+    bg: "#F2F4F9",
+    panel: isGlass ? "rgba(255, 255, 255, 0.58)" : "#FFFFFF",
+    solidMoneyBg: isGlass ? "rgba(255, 255, 255, 0.76)" : "#F8F5FA",
+    subtleBg: isGlass ? "rgba(241, 243, 250, 0.66)" : "#F3EFF7",
+    heroBg: isGlass ? "rgba(255, 255, 255, 0.62)" : "#FFFFFF",
+    heroBorder: isNative ? "rgba(21, 93, 252, 0.24)" : "rgba(200, 0, 83, 0.24)",
+    navBg: isGlass ? "rgba(255, 255, 255, 0.48)" : "#F7F2FA",
+    text: "#0E0E12",
+    muted: "#434654",
+    border: isGlass ? "rgba(148, 163, 184, 0.36)" : "#D8D2E1",
     borderWidth: "1px",
-    accent: "#0B5E4F",
+    accent: isNative ? "#155DFC" : "#B00048",
     accentText: "#FFFFFF",
-    okBg: "#E6F7F1",
-    okText: "#0B5E4F",
+    okBg: "#DCFCE7",
+    okText: "#065F46",
     warnBg: "#FEF3C7",
     warnText: "#78350F",
     dangerBg: "#FEE2E2",
     dangerText: "#991B1B",
-    badgeBg: "#EDF2F7",
-    badgeText: "#1E293B"
+    badgeBg: isNative ? "#DBEAFE" : "#FCE7F0",
+    badgeText: isNative ? "#1E3A8A" : "#880036"
   };
 }
 
@@ -496,7 +518,25 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
     };
   }, []);
 
-  const colors = useMemo(() => getThemeColors(theme), [theme]);
+  const { setTheme: setAppetiteTheme, platform, bridge, togglePlatform } = useAppetiteTheme();
+  const colors = useMemo(() => getThemeColors(theme, platform, bridge), [theme, platform, bridge]);
+  const modalColors = useMemo(
+    () =>
+      platform === "ios" && theme !== "sunlight"
+        ? {
+            ...colors,
+            panel: theme === "dark" ? "rgba(20, 22, 34, 0.92)" : "rgba(255, 255, 255, 0.92)",
+            solidMoneyBg: theme === "dark" ? "rgba(28, 31, 46, 0.96)" : "rgba(255, 255, 255, 0.96)",
+            subtleBg: theme === "dark" ? "rgba(38, 43, 62, 0.92)" : "rgba(241, 243, 250, 0.94)"
+          }
+        : colors,
+    [colors, platform, theme]
+  );
+  const isGlass = platform === "ios" && theme !== "sunlight";
+  const isAndroidM3 = platform === "android" && theme !== "sunlight";
+  useEffect(() => {
+    setAppetiteTheme(theme);
+  }, [theme, setAppetiteTheme]);
   const isDesktop = viewportWidth >= 1024;
   const isFoldOrTablet = viewportWidth >= 740 && viewportWidth < 1024;
   const isMobile = viewportWidth < 740;
@@ -1178,14 +1218,12 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
               const transcript = res.transcriptEsBo?.trim() ?? "";
               if (
                 transcript &&
-                /comprar|coca|pepsi|leche|arroz|aceite|churrasco|hipermaxi|fidalga|ic\s*norte|amarket|lista|carrito|bloqueador|ibuprofeno|aspirina|hipervale/i.test(
+                /comprar|coca|pepsi|leche|arroz|aceite|churrasco|hipermaxi|fidalga|ic\s*norte|amarket|pedidos\s*ya\s*market|lista|carrito|bloqueador|ibuprofeno|aspirina|hipervale|men[uú]|semanal|cocin|receta|almuerzo|cena|lonchera|familia\s+de\s+\d|feria/i.test(
                   transcript
                 )
               ) {
-                setCopilotInitialPrompt(transcript);
-                setActiveTab("shop");
-                setShopCategory("copilot");
-                setAssistantReply(`Escuchamos tu lista: "${transcript}". Abrí el Copiloto Comparativo con tu carrito listo.`);
+                enterCleanAssistantZen(transcript);
+                setAssistantReply(`Escuchamos tu pedido: "${transcript}". Abrí tu Copiloto Zensy con el plan listo.`);
                 return;
               }
               setAssistantReply(res.errorEs ?? "No detectamos un único monto claro en bolivianos.");
@@ -1546,15 +1584,13 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
         return;
       }
       const isMultiItemOrSuperPrompt =
-        /coca\s*cola|pepsi|hipermaxi|fidalga|ic\s*norte|icnorte|amarket|supermercado|churrasco|merienda\s+escolar|despensa|lista\s+comparativa|carrito\s+listo|vaquita|inflaci[oó]n|botiqu[ií]n|reposici[oó]n|serie\s+semanal/i.test(
+        /coca\s*cola|pepsi|hipermaxi|fidalga|ic\s*norte|icnorte|amarket|pedidos\s*ya\s*market|supermercado|churrasco|merienda\s+escolar|despensa|lista\s+comparativa|carrito\s+listo|vaquita|inflaci[oó]n|botiqu[ií]n|reposici[oó]n|serie\s+semanal|men[uú]|cocin|receta|almuerzo|cena|desayuno|lonchera|comida\s+para|comer\s+toda\s+la\s+semana|familia\s+de\s+\d|feria/i.test(
           prompt
-        ) || (prompt.includes(",") && /comprar|necesito|quiero|carrito|lista/i.test(prompt));
+        ) || (prompt.includes(",") && /comprar|necesito|quiero|carrito|lista|presupuesto|semana|familia/i.test(prompt));
       if (isMultiItemOrSuperPrompt) {
-        setAgentInitialPrompt(prompt);
-        setActiveTab("assistant");
-        setAgentZenMode(true);
+        enterCleanAssistantZen(prompt);
         setAssistantReply(
-          "Abrí tu Asistente IA limpio (4 Supermercados + Farmacias + Voz + Hipervale) con tu pedido."
+          "Abrí tu Copiloto del Hogar Zensy (Menús + 5 Supermercados + Sobre Feria + Farmacias + Hipervale) con tu pedido."
         );
         return;
       }
@@ -1567,8 +1603,11 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
         setAssistantReply("Abrí Comprar con el catálogo actualizado de Farmacorp y Farmacias Chávez.");
         return;
       }
-      const looksLikeDraft = /\b\d{1,5}(?:[.,]\d{1,2})?\s*(?:bs|bolivianos?)\b/i.test(prompt);
-      if (looksLikeDraft) {
+      // Only route explicit bookkeeping notes to omnibar-parse (never hijack household budgets like "1500 bolivianos para la semana")
+      const looksLikeExpenseNote =
+        /\b\d{1,5}(?:[.,]\d{1,2})?\s*(?:bs|bolivianos?)\b/i.test(prompt) &&
+        /\b(?:gast[eé]|anot[aá](?:me)?|pagu[eé]|vend[ií]|ingres[oó]|cobr[eé]|apunt[aá]|recibo\s+de\s+luz|mercader[ií]a)\b/i.test(prompt);
+      if (looksLikeExpenseNote) {
         if (apiBaseUrl !== undefined) {
           const parsed = await apiCallJson<{
             accepted?: boolean;
@@ -1602,13 +1641,47 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
         }
       }
       if (apiBaseUrl !== undefined) {
-        const res = await apiCallJson<{ replyMarkdown?: string; replyEs?: string }>("/api/bolivia/v1/assistant", "POST", {
-          prompt,
-          aiEnabled: true
+        const agentTurn = await apiCallJson<{
+          turnId?: string;
+          intentKind?: string;
+          replyTextEs?: string;
+          cardKind?: string;
+        }>("/api/bolivia/v1/agent/turn", "POST", {
+          city: shopCity,
+          messageText: prompt,
+          activePerks: agentActivePerks
         });
-        const replyText = res?.replyMarkdown ?? res?.replyEs;
-        if (replyText) {
-          setAssistantReply(replyText);
+        if (agentTurn?.replyTextEs) {
+          const richCards = new Set([
+            "MEAL_BUDGET_PLAN",
+            "BASKET_PLAN",
+            "HIPERVALE_SERIES",
+            "HIPERVALE_OPT",
+            "VAQUITA_SPLIT",
+            "INFLATION_REPORT",
+            "REFILL_RADAR"
+          ]);
+          if (agentTurn.cardKind && richCards.has(agentTurn.cardKind)) {
+            const nowId = Date.now();
+            setAgentMessages((prev) => [
+              ...prev,
+              { id: `u_${nowId}`, role: "user", text: prompt },
+              { id: `a_${nowId + 1}`, role: "agent", text: agentTurn.replyTextEs!, turn: agentTurn as AgentChatMessage["turn"] }
+            ]);
+            setActiveTab("assistant");
+            setAgentZenMode(true);
+            if (typeof window !== "undefined") {
+              try {
+                if (window.location.pathname !== "/asistente") {
+                  window.history.pushState({ view: "asistente" }, "", "/asistente");
+                }
+              } catch {
+                // ignore
+              }
+            }
+            return;
+          }
+          setAssistantReply(agentTurn.replyTextEs);
           return;
         }
       }
@@ -1752,61 +1825,83 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
   };
   const themeLabel = theme === "light" ? "Claro" : theme === "dark" ? "Oscuro" : "Modo Sol";
 
-  const navItems: Array<{ id: ConsumerTab; label: string; shortLabel: string; badge?: number }> = [
-    { id: "assistant", label: "Asistente IA", shortLabel: "IA" },
-    { id: "home", label: "Inicio", shortLabel: "Inicio" },
-    { id: "shop", label: "Comprar", shortLabel: "Comprar", badge: cartLines.reduce((s, l) => s + l.qty, 0) || undefined },
-    { id: "qrs", label: "Mis QRs", shortLabel: "QRs", badge: pendingQrs.length || undefined },
-    { id: "bills", label: "Facturas y Pagos", shortLabel: "Facturas", badge: snapshot.siatInvoices.length || undefined }
+  const navItems: Array<{ id: ConsumerTab; label: string; shortLabel: string; icon: string; badge?: number }> = [
+    { id: "assistant", label: "Asistente IA", shortLabel: "IA", icon: "sparkles" },
+    { id: "home", label: "Inicio", shortLabel: "Inicio", icon: "house" },
+    { id: "shop", label: "Comprar", shortLabel: "Comprar", icon: "shopping-bag", badge: cartLines.reduce((s, l) => s + l.qty, 0) || undefined },
+    { id: "qrs", label: "Mis QRs", shortLabel: "QRs", icon: "qr-code", badge: pendingQrs.length || undefined },
+    { id: "bills", label: "Facturas y Pagos", shortLabel: "Facturas", icon: "receipt-text", badge: snapshot.siatInvoices.length || undefined }
   ];
+
+  const glassCardShadow =
+    theme === "dark"
+      ? "inset 0 1px 0 0 rgba(255,255,255,0.28), inset 1px 0 0 0 rgba(255,255,255,0.13), inset 0 -1px 0 0 rgba(255,126,179,0.14), 0 14px 32px -8px rgba(0,0,0,0.50)"
+      : "inset 0 1.5px 0 0 rgba(255,255,255,0.92), inset 1px 0 0 0 rgba(255,255,255,0.50), inset 0 -1px 0 0 rgba(200,0,83,0.10), inset 0 0 22px 0 rgba(255,255,255,0.30), 0 12px 28px -8px rgba(15,23,42,0.11)";
+
+  const glassPillShadow =
+    theme === "dark"
+      ? "inset 0 1px 0 0 rgba(255,255,255,0.22), 0 4px 12px -4px rgba(0,0,0,0.40)"
+      : "inset 0 1px 0 0 rgba(255,255,255,0.88), 0 4px 12px -4px rgba(15,23,42,0.09)";
 
   const cardStyle: React.CSSProperties = {
     backgroundColor: colors.panel,
     border: `${colors.borderWidth} solid ${colors.border}`,
-    borderRadius: "16px",
+    borderRadius: "24px",
     padding: isMobile ? "16px" : "22px",
     boxSizing: "border-box",
-    minWidth: 0
+    minWidth: 0,
+    backdropFilter: isGlass ? "blur(20px) saturate(185%)" : undefined,
+    WebkitBackdropFilter: isGlass ? "blur(20px) saturate(185%)" : undefined,
+    boxShadow: isGlass ? glassCardShadow : isAndroidM3 ? "var(--ap-drop-shadow-sm)" : undefined
   };
 
   const moneyCardStyle: React.CSSProperties = {
     backgroundColor: colors.solidMoneyBg,
     border: `${colors.borderWidth} solid ${colors.border}`,
-    borderRadius: "14px",
+    borderRadius: "18px",
     padding: "14px 16px",
     boxSizing: "border-box",
-    minWidth: 0
+    minWidth: 0,
+    backdropFilter: isGlass ? "blur(14px) saturate(175%)" : undefined,
+    WebkitBackdropFilter: isGlass ? "blur(14px) saturate(175%)" : undefined,
+    boxShadow: isGlass ? glassPillShadow : undefined
   };
 
   const primaryBtnStyle: React.CSSProperties = {
     minHeight: "46px",
     padding: "10px 18px",
-    borderRadius: "12px",
+    borderRadius: "999px",
     border: theme === "sunlight" ? `2px solid ${colors.border}` : "none",
     backgroundColor: colors.accent,
     color: colors.accentText,
     fontWeight: 700,
     fontSize: "14px",
-    cursor: "pointer"
+    cursor: "pointer",
+    boxShadow: isGlass
+      ? "inset 0 1px 0 0 rgba(255,255,255,0.36), 0 8px 20px -6px rgba(176,0,72,0.38)"
+      : undefined
   };
 
   const secondaryBtnStyle: React.CSSProperties = {
     minHeight: "44px",
     padding: "9px 14px",
-    borderRadius: "12px",
+    borderRadius: "999px",
     border: `${colors.borderWidth} solid ${colors.border}`,
     backgroundColor: colors.solidMoneyBg,
     color: colors.text,
     fontWeight: 600,
     fontSize: "14px",
-    cursor: "pointer"
+    cursor: "pointer",
+    backdropFilter: isGlass ? "blur(12px) saturate(170%)" : undefined,
+    WebkitBackdropFilter: isGlass ? "blur(12px) saturate(170%)" : undefined,
+    boxShadow: isGlass ? glassPillShadow : undefined
   };
 
   const inputStyle: React.CSSProperties = {
     width: "100%",
     minHeight: "44px",
-    padding: "10px 12px",
-    borderRadius: "10px",
+    padding: "10px 14px",
+    borderRadius: "14px",
     border: `${colors.borderWidth} solid ${colors.border}`,
     backgroundColor: colors.solidMoneyBg,
     color: colors.text,
@@ -1880,17 +1975,19 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
       <div
         data-testid="zensy-consumer-app-root"
         style={{
+          position: "relative",
           minHeight: "100vh",
           width: "100%",
           maxWidth: "100vw",
           overflowX: "hidden",
           backgroundColor: colors.bg,
           color: colors.text,
-          fontFamily: "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
+          fontFamily: "var(--ap-font-body, 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif)",
           lineHeight: 1.5,
           boxSizing: "border-box"
         }}
       >
+        <AppetiteAmbientCanvas />
         <style>{`
           *, *::before, *::after { box-sizing: border-box; }
           button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible {
@@ -1898,6 +1995,7 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
             outline-offset: 2px;
           }
         `}</style>
+        <div style={{ position: "relative", zIndex: 1 }}>
         <Suspense
           fallback={
             <main style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center" }}>
@@ -1949,13 +2047,14 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
               initialFaceBob={hipervaleInitialFaceBob}
               initialBasketTotalMinor={hipervaleBasketTotalMinor}
               publicViewerToken={hipervaleViewerToken}
-              colors={colors}
+              colors={modalColors}
               apiBaseUrl={apiBaseUrl}
               sandboxBearerToken={sandboxBearerToken}
               isMobile={isMobile}
             />
           </Suspense>
         )}
+        </div>
       </div>
     );
   }
@@ -1964,24 +2063,30 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
     <div
       data-testid="zensy-consumer-app-root"
       style={{
+        position: "relative",
         minHeight: "100vh",
         width: "100%",
         maxWidth: "100vw",
         overflowX: "hidden",
         backgroundColor: colors.bg,
         color: colors.text,
-        fontFamily: "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
+        fontFamily: "var(--ap-font-body, 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif)",
         lineHeight: 1.5,
         boxSizing: "border-box",
         display: "flex",
         flexDirection: isDesktop ? "row" : "column"
       }}
     >
+      <AppetiteAmbientCanvas />
       <style>{`
         *, *::before, *::after { box-sizing: border-box; }
         button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible {
           outline: 3px solid ${colors.accent};
           outline-offset: 2px;
+        }
+        html[data-platform^="ios"]:not([data-theme="sunlight"]) [data-testid="zensy-consumer-app-root"] main section {
+          -webkit-backdrop-filter: blur(20px) saturate(185%);
+          backdrop-filter: blur(20px) saturate(185%);
         }
       `}</style>
 
@@ -1992,7 +2097,7 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
           style={{
             width: "248px",
             flexShrink: 0,
-            backgroundColor: colors.navBg,
+            backgroundColor: isGlass ? "transparent" : colors.navBg,
             borderRight: `${colors.borderWidth} solid ${colors.border}`,
             padding: "24px 16px",
             display: "flex",
@@ -2000,16 +2105,35 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
             justifyContent: "space-between",
             position: "sticky",
             top: 0,
+            zIndex: 30,
             height: "100vh"
           }}
         >
-          <div>
-            <div style={{ padding: "0 8px 20px" }}>
-              <div style={{ fontSize: "18px", fontWeight: 800, letterSpacing: "-0.02em" }}>
-                Zensy Asistente
+          {isGlass && <AppetiteGlassLayer variant="regular" borderRadius="0px" />}
+          <div style={{ position: "relative", zIndex: 1 }}>
+            <div style={{ padding: "0 8px 20px", display: "flex", alignItems: "center", gap: "10px" }}>
+              <div
+                aria-hidden="true"
+                style={{
+                  width: "36px",
+                  height: "36px",
+                  borderRadius: "12px",
+                  backgroundColor: colors.accent,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  flexShrink: 0
+                }}
+              >
+                <AppetiteIcon name="Icon / Animated / sparkles-twinkle" size={19} color={colors.accentText} />
               </div>
-              <div style={{ fontSize: "12px", color: colors.muted, marginTop: "2px" }}>
-                Bolivia · Bs 0,00 en custodia
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontFamily: "var(--ap-font-heading)", fontSize: "17px", fontWeight: 700, letterSpacing: "-0.02em" }}>
+                  Zensy Asistente
+                </div>
+                <div style={{ fontSize: "12px", color: colors.muted, marginTop: "1px" }}>
+                  Bolivia · Bs 0,00 en custodia
+                </div>
               </div>
             </div>
             <nav aria-label="Secciones" style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
@@ -2021,7 +2145,10 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                     type="button"
                     data-testid={`consumer-nav-${n.id}`}
                     aria-current={active ? "page" : undefined}
-                    onClick={() => setActiveTab(n.id)}
+                    onClick={() => {
+                      triggerAppetiteHaptic("selection");
+                      setActiveTab(n.id);
+                    }}
                     style={{
                       display: "flex",
                       alignItems: "center",
@@ -2029,7 +2156,7 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                       width: "100%",
                       minHeight: "46px",
                       padding: "10px 14px",
-                      borderRadius: "12px",
+                      borderRadius: "999px",
                       border: active ? `1px solid ${colors.accent}` : "1px solid transparent",
                       backgroundColor: active ? colors.accent : "transparent",
                       color: active ? colors.accentText : colors.text,
@@ -2039,7 +2166,10 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                       textAlign: "left"
                     }}
                   >
-                    <span>{n.label}</span>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: "10px" }}>
+                      <AppetiteIcon name={n.icon} size={18} color={active ? colors.accentText : colors.muted} />
+                      <span>{n.label}</span>
+                    </span>
                     {n.badge ? (
                       <span
                         style={{
@@ -2060,7 +2190,7 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
             </nav>
           </div>
 
-          <div style={{ display: "flex", flexDirection: "column", gap: "10px", paddingTop: "16px", borderTop: `1px solid ${colors.border}` }}>
+          <div style={{ position: "relative", zIndex: 1, display: "flex", flexDirection: "column", gap: "10px", paddingTop: "16px", borderTop: `1px solid ${colors.border}` }}>
             <button
               type="button"
               onClick={() => setAccountModalSection("plans")}
@@ -2087,18 +2217,24 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
       {/* Main Column */}
       <div
         style={{
+          position: "relative",
+          zIndex: 1,
           flex: 1,
           minWidth: 0,
           display: "flex",
           flexDirection: "column",
-          paddingBottom: isMobile ? "84px" : "24px"
+          paddingBottom: isMobile ? "92px" : "24px"
         }}
       >
-        {/* Minimal Clean Header */}
+        {/* Sticky Frosted Liquid Glass Header (Appetite 2.6 iOS Glass / Android M3 Elevation) */}
         <header
           style={{
-            backgroundColor: colors.navBg,
+            position: "sticky",
+            top: 0,
+            zIndex: 35,
+            backgroundColor: isGlass ? "transparent" : colors.navBg,
             borderBottom: `${colors.borderWidth} solid ${colors.border}`,
+            boxShadow: isAndroidM3 ? "var(--ap-drop-shadow-xs)" : undefined,
             padding: isMobile ? "12px 14px" : "14px 28px",
             display: "flex",
             flexWrap: "wrap",
@@ -2107,8 +2243,9 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
             gap: "10px"
           }}
         >
-          <div style={{ minWidth: 0 }}>
-            <h1 style={{ margin: 0, fontSize: isMobile ? "17px" : "20px", fontWeight: 800 }}>
+          {isGlass && <AppetiteGlassLayer variant="regular" borderRadius="0px" />}
+          <div style={{ position: "relative", zIndex: 1, minWidth: 0 }}>
+            <h1 style={{ margin: 0, fontFamily: "var(--ap-font-heading)", fontSize: isMobile ? "17px" : "20px", fontWeight: 700, letterSpacing: "-0.02em" }}>
               Zensy Asistente Bolivia
             </h1>
             <div style={{ fontSize: "12px", color: colors.muted }}>
@@ -2116,14 +2253,20 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
             </div>
           </div>
 
-          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
+          <div style={{ position: "relative", zIndex: 1, display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
             <button
               type="button"
               data-testid="consumer-freeze-toggle-btn"
               aria-pressed={freezeActive}
-              onClick={() => void handleToggleFreeze()}
+              onClick={() => {
+                triggerAppetiteHaptic("warning");
+                void handleToggleFreeze();
+              }}
               style={{
                 ...secondaryBtnStyle,
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
                 padding: "8px 12px",
                 fontSize: "13px",
                 backgroundColor: freezeActive ? colors.dangerBg : colors.solidMoneyBg,
@@ -2131,26 +2274,68 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                 borderColor: freezeActive ? colors.dangerText : colors.border
               }}
             >
-              {freezeActive ? "🔒 Pagos congelados" : "Congelar pagos"}
+              <AppetiteIcon name={freezeActive ? "lock" : "shield"} size={15} color={freezeActive ? colors.dangerText : colors.text} />
+              <span>{freezeActive ? "Pagos congelados" : "Congelar pagos"}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="consumer-platform-toggle-btn"
+              onClick={() => {
+                triggerAppetiteHaptic("selection");
+                togglePlatform();
+              }}
+              aria-label={`Alternar estilo de plataforma. Actual: ${platform === "ios" ? "iOS Glass" : "Android M3"}`}
+              style={{
+                ...secondaryBtnStyle,
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+                padding: "8px 12px",
+                fontSize: "13px"
+              }}
+            >
+              <AppetiteIcon name={platform === "ios" ? "smartphone" : "tablet-smartphone"} size={15} color={colors.text} />
+              <span>{platform === "ios" ? "iOS Glass" : "Android M3"}</span>
             </button>
             <button
               type="button"
               data-testid="consumer-theme-cycle-btn"
-              onClick={cycleTheme}
+              onClick={() => {
+                triggerAppetiteHaptic("selection");
+                cycleTheme();
+              }}
               aria-label={`Cambiar tema visual. Tema actual: ${themeLabel}`}
-              style={{ ...secondaryBtnStyle, padding: "8px 12px", fontSize: "13px" }}
+              style={{
+                ...secondaryBtnStyle,
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+                padding: "8px 12px",
+                fontSize: "13px"
+              }}
             >
-              Tema: {themeLabel}
+              <AppetiteIcon name={theme === "dark" ? "moon" : "sun"} size={15} color={colors.text} />
+              <span>Tema: {themeLabel}</span>
             </button>
             <button
               type="button"
               data-testid="consumer-account-btn"
               onClick={() => setAccountModalSection("auth")}
-              style={{ ...primaryBtnStyle, padding: "8px 14px", fontSize: "13px" }}
+              style={{
+                ...primaryBtnStyle,
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+                padding: "8px 14px",
+                fontSize: "13px"
+              }}
             >
-              {authMe.authenticated && authMe.user && !authMe.user.isGuestDemo
-                ? authMe.user.displayName
-                : "Mi Cuenta"}
+              <AppetiteIcon name="user-check" size={15} color={colors.accentText} />
+              <span>
+                {authMe.authenticated && authMe.user && !authMe.user.isGuestDemo
+                  ? authMe.user.displayName
+                  : "Mi Cuenta"}
+              </span>
             </button>
           </div>
         </header>
@@ -2448,6 +2633,73 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                   </div>
                 )}
 
+                {/* Appetite Donut Visualization: Single-Count Budget / Gremial Breakdown */}
+                <div
+                  style={{
+                    ...moneyCardStyle,
+                    marginTop: "14px",
+                    padding: "14px 16px"
+                  }}
+                >
+                  <AppetiteChartDonut
+                    testId="consumer-budget-donut-chart"
+                    size={132}
+                    ariaLabel={
+                      spaceMode === "personal"
+                        ? "Distribución de tu saldo disponible, QRs pendientes y crédito 13% F-110"
+                        : "Distribución de ventas QR, reposición de mercadería y margen libre del negocio"
+                    }
+                    centerLabel={spaceMode === "personal" ? "Disponible" : "Margen"}
+                    centerValue={
+                      spaceMode === "personal"
+                        ? snapshot.budgetView.availableToSpendMinor !== null
+                          ? formatMoneyMinor(snapshot.budgetView.availableToSpendMinor)
+                          : "—"
+                        : formatMoneyMinor(snapshot.gremialSummary.netMerchantMarginMinor)
+                    }
+                    slices={
+                      spaceMode === "personal"
+                        ? [
+                            {
+                              label: "Disponible para gastar",
+                              value: Math.max(0, snapshot.budgetView.availableToSpendMinor ?? 0),
+                              displayValue:
+                                snapshot.budgetView.availableToSpendMinor !== null
+                                  ? formatMoneyMinor(snapshot.budgetView.availableToSpendMinor)
+                                  : "Bs 0,00"
+                            },
+                            {
+                              label: "Reservado en QRs",
+                              value: Math.max(0, snapshot.budgetView.reservedCommitmentsMinor),
+                              displayValue: formatMoneyMinor(snapshot.budgetView.reservedCommitmentsMinor)
+                            },
+                            {
+                              label: "Crédito 13% F-110",
+                              value: Math.max(0, snapshot.valid120dRcIva13Minor),
+                              displayValue: formatMoneyMinor(snapshot.valid120dRcIva13Minor)
+                            }
+                          ]
+                        : [
+                            {
+                              label: "Margen libre negocio",
+                              value: Math.max(0, snapshot.gremialSummary.netMerchantMarginMinor),
+                              displayValue: formatMoneyMinor(snapshot.gremialSummary.netMerchantMarginMinor)
+                            },
+                            {
+                              label: "Reposición mercadería",
+                              value: Math.max(0, snapshot.gremialSummary.merchantRestockCogsMinor),
+                              displayValue: formatMoneyMinor(snapshot.gremialSummary.merchantRestockCogsMinor)
+                            },
+                            {
+                              label: "Traspaso hogar",
+                              value: Math.max(0, snapshot.gremialSummary.internalMarginTransferredToHomeMinor),
+                              displayValue: formatMoneyMinor(snapshot.gremialSummary.internalMarginTransferredToHomeMinor)
+                            }
+                          ]
+                    }
+                  />
+                </div>
+
                 {/* 2 Primary Quick Actions */}
                 <div
                   style={{
@@ -2476,7 +2728,7 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                   >
                     <span style={{ fontSize: "15px", fontWeight: 800 }}>Buscar y comprar</span>
                     <span style={{ fontSize: "12px", opacity: 0.92, fontWeight: 500 }}>
-                      4 Supermercados, Farmacias, Voz IA e Hipervale
+                      5 Supermercados (incl. PedidosYa Market), Farmacias, Voz IA e Hipervale
                     </span>
                   </button>
                   <button
@@ -2527,7 +2779,7 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                   </button>
                 </div>
                 <p style={{ margin: "0 0 12px", fontSize: "13px", color: colors.muted }}>
-                  Pide listas en 4 supermercados y farmacias, arma vaquitas, exprime Hipervales o anota gastos. Confirmación humana obligatoria.
+                  Pide listas en 5 supermercados (incl. PedidosYa Market) y farmacias, arma vaquitas, exprime Hipervales o anota gastos. Confirmación humana obligatoria.
                 </p>
                 <form
                   onSubmit={(e) => {
@@ -2712,7 +2964,7 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
               >
                 {[
                   { id: "copilot" as const, label: "Lista Voz & IA" },
-                  { id: "super" as const, label: "Supermercados (4)" },
+                  { id: "super" as const, label: "Supermercados (5)" },
                   { id: "farmacias" as const, label: "Farmacias" },
                   { id: "electro" as const, label: "Electro y Cuotas" },
                   { id: "savings" as const, label: "Ahorro Hogar" }
@@ -2805,53 +3057,14 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                   </p>
                 </div>
 
-                {/* 4-Step Progress Indicator */}
-                <ol
-                  aria-label="Pasos de compra"
-                  style={{
-                    listStyle: "none",
-                    padding: 0,
-                    margin: "0 0 20px",
-                    display: "grid",
-                    gridTemplateColumns: isMobile ? "repeat(2, minmax(0, 1fr))" : "repeat(4, minmax(0, 1fr))",
-                    gap: "8px"
-                  }}
-                >
-                  {[
-                    { step: 1 as const, label: "1. Buscar" },
-                    { step: 2 as const, label: "2. Tu pedido" },
-                    { step: 3 as const, label: "3. Pagar QR" },
-                    { step: 4 as const, label: "4. Factura 13%" }
-                  ].map((s) => {
-                    const isCurrent = shopStep === s.step;
-                    const isDone = shopStep > s.step;
-                    return (
-                      <li
-                        key={s.step}
-                        style={{
-                          padding: "8px 10px",
-                          borderRadius: "10px",
-                          fontSize: "13px",
-                          fontWeight: isCurrent || isDone ? 700 : 600,
-                          textAlign: "center",
-                          backgroundColor: isCurrent
-                            ? colors.accent
-                            : isDone
-                              ? colors.okBg
-                              : colors.subtleBg,
-                          color: isCurrent
-                            ? colors.accentText
-                            : isDone
-                              ? colors.okText
-                              : colors.muted,
-                          border: `${colors.borderWidth} solid ${isCurrent ? colors.accent : colors.border}`
-                        }}
-                      >
-                        {isDone ? `✓ ${s.label}` : s.label}
-                      </li>
-                    );
-                  })}
-                </ol>
+                {/* 4-Step Progress Indicator (Appetite Progress Steps) */}
+                <div style={{ marginBottom: "20px" }}>
+                  <AppetiteProgressSteps
+                    testId="consumer-farmacias-progress-steps"
+                    steps={["Buscar", "Factura NIT", "QR Verificado", "Recibo F-110"]}
+                    activeIndex={shopStep - 1}
+                  />
+                </div>
 
                 {/* STEP 1: SEARCH & COMPARE */}
                 {shopStep === 1 && (
@@ -2982,6 +3195,16 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                                         Total {formatMoneyMinor(offer.totalDeliveredMinor)}
                                       </span>
                                     </div>
+                                    {offer.volumeConfirmedOnWeb === false ? (
+                                      <div style={{ fontSize: "11px", fontWeight: 700, color: colors.warnText }}>
+                                        Tamaño sin confirmar en web
+                                      </div>
+                                    ) : offer.normalizedUnitLabelEs ? (
+                                      <div style={{ fontSize: "11px", fontWeight: 700, color: colors.accent }}>
+                                        {offer.presentationLabelEs ? `${offer.presentationLabelEs} · ` : ""}
+                                        {offer.normalizedUnitLabelEs}
+                                      </div>
+                                    ) : null}
                                       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
                                         <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
                                           <button
@@ -3044,6 +3267,12 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                                   <div style={{ fontSize: "15px", fontWeight: 800, marginTop: "4px" }}>
                                     {formatMoneyMinor(o.unitPriceMinor)} · Total {formatMoneyMinor(o.totalDeliveredMinor)}
                                   </div>
+                                  {o.normalizedUnitLabelEs && (
+                                    <div style={{ fontSize: "11px", fontWeight: 700, color: colors.accent, marginTop: "2px" }}>
+                                      {o.presentationLabelEs ? `${o.presentationLabelEs} · ` : ""}
+                                      {o.normalizedUnitLabelEs}
+                                    </div>
+                                  )}
                                   <a href={o.officialProductUrl} target="_blank" rel="noopener noreferrer" style={{ fontSize: "12px", color: colors.accent }}>
                                     Ver en Farmacias Bolivia ↗
                                   </a>
@@ -3560,6 +3789,7 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                 {/* STEP 4: RECEIPT + AUTO-ISSUED 13% SIAT INVOICE */}
                 {shopStep === 4 && step4Receipt && (
                   <div data-testid="consumer-shop-step-4" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+                    <AppetiteMotionConfetti active={true} />
                     <div
                       style={{
                         padding: "18px",
@@ -3873,33 +4103,17 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                                 </span>
                               </label>
                             )}
-                            {/* 3-Milestone EN_PROCESO (50–70s) progress bar */}
+                            {/* 3-Milestone EN_PROCESO (50–70s) Appetite Live Card Steps */}
                             {item.state === "EN_PROCESO" && (
-                              <div
-                                aria-label="Progreso de pago en proceso"
-                                style={{
-                                  display: "grid",
-                                  gridTemplateColumns: "repeat(3, 1fr)",
-                                  gap: "4px",
-                                  marginTop: "8px"
-                                }}
-                              >
-                                {["1. Recibido", "2. Cámara ACH/QR", "3. Conciliado"].map((st, idx) => (
-                                  <span
-                                    key={st}
-                                    style={{
-                                      padding: "4px 6px",
-                                      borderRadius: "6px",
-                                      fontSize: "11px",
-                                      fontWeight: 700,
-                                      textAlign: "center",
-                                      backgroundColor: idx < 2 ? colors.warnBg : colors.subtleBg,
-                                      color: idx < 2 ? colors.warnText : colors.muted
-                                    }}
-                                  >
-                                    {st}
-                                  </span>
-                                ))}
+                              <div style={{ marginTop: "10px" }}>
+                                <AppetiteLiveCardSteps
+                                  title="Conciliación ACH/QR en curso (50–70s)"
+                                  steps={[
+                                    { label: "1. Recibido", state: "done" },
+                                    { label: "2. Cámara ACH/QR", state: "active" },
+                                    { label: "3. Conciliado", state: "pending" }
+                                  ]}
+                                />
                               </div>
                             )}
                           </div>
@@ -4053,24 +4267,28 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
         )}
       </div>
 
-      {/* Mobile Fixed Bottom Navigation Bar */}
+      {/* Mobile Fixed Floating Liquid Glass Capsule Dock (iOS Glass) / Edge Bar (Android M3 & Sunlight) */}
       {isMobile && (
         <nav
           aria-label="Navegación inferior"
           style={{
             position: "fixed",
-            bottom: 0,
-            left: 0,
-            right: 0,
+            bottom: isGlass ? "8px" : 0,
+            left: isGlass ? "6px" : 0,
+            right: isGlass ? "6px" : 0,
             zIndex: 40,
-            backgroundColor: colors.navBg,
-            borderTop: `${colors.borderWidth} solid ${colors.border}`,
+            backgroundColor: isGlass ? "transparent" : colors.navBg,
+            border: isGlass ? `1px solid ${colors.border}` : undefined,
+            borderTop: isGlass ? undefined : `${colors.borderWidth} solid ${colors.border}`,
+            borderRadius: isGlass ? "24px" : "0px",
+            boxShadow: isAndroidM3 ? "var(--ap-drop-shadow-lg)" : undefined,
             display: "grid",
             gridTemplateColumns: "repeat(5, minmax(0, 1fr))",
             padding: "6px 4px",
             gap: "2px"
           }}
         >
+          {isGlass && <AppetiteGlassLayer variant="tinted" borderRadius="24px" />}
           {navItems.map((n) => {
             const active = activeTab === n.id;
             return (
@@ -4079,25 +4297,36 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
                 type="button"
                 data-testid={`consumer-nav-${n.id}`}
                 aria-current={active ? "page" : undefined}
-                onClick={() => setActiveTab(n.id)}
+                onClick={() => {
+                  triggerAppetiteHaptic("selection");
+                  setActiveTab(n.id);
+                }}
                 style={{
-                  minHeight: "48px",
+                  position: "relative",
+                  zIndex: 1,
+                  minHeight: "50px",
                   minWidth: 0,
                   overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                  borderRadius: "10px",
+                  borderRadius: isGlass ? "16px" : "10px",
                   border: "none",
                   backgroundColor: active ? colors.accent : "transparent",
                   color: active ? colors.accentText : colors.text,
                   fontWeight: active ? 800 : 600,
-                  fontSize: "11px",
+                  fontSize: "10px",
                   cursor: "pointer",
-                  padding: "4px 2px"
+                  padding: "4px 2px",
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: "2px"
                 }}
               >
-                {n.shortLabel}
-                {n.badge ? ` (${n.badge})` : ""}
+                <AppetiteIcon name={n.icon} size={16} color={active ? colors.accentText : colors.text} />
+                <span style={{ maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {n.shortLabel}
+                  {n.badge ? ` (${n.badge})` : ""}
+                </span>
               </button>
             );
           })}
@@ -4114,7 +4343,9 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
             position: "fixed",
             inset: 0,
             zIndex: 60,
-            backgroundColor: "rgba(15, 23, 42, 0.65)",
+            backgroundColor: "rgba(15, 23, 42, 0.58)",
+            backdropFilter: isGlass ? "blur(12px)" : undefined,
+            WebkitBackdropFilter: isGlass ? "blur(12px)" : undefined,
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
@@ -4124,6 +4355,7 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
           <div
             style={{
               ...cardStyle,
+              backgroundColor: modalColors.panel,
               width: "100%",
               maxWidth: "460px",
               maxHeight: "90vh",
@@ -4248,7 +4480,7 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
             initialFaceBob={hipervaleInitialFaceBob}
             initialBasketTotalMinor={hipervaleBasketTotalMinor}
             publicViewerToken={hipervaleViewerToken}
-            colors={colors}
+            colors={modalColors}
             apiBaseUrl={apiBaseUrl}
             sandboxBearerToken={sandboxBearerToken}
             isMobile={isMobile}
@@ -4261,7 +4493,7 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
         <Suspense fallback={null}>
           <LazyThermalVoucherModal
             receipt={thermalVoucherData}
-            colors={colors}
+            colors={modalColors}
             apiBaseUrl={apiBaseUrl}
             sandboxBearerToken={sandboxBearerToken}
             onClose={() => setThermalVoucherData(null)}
@@ -4279,7 +4511,7 @@ export const ZensyBoliviaConsumerApp: React.FC<ZensyBoliviaConsumerAppProps> = (
             authMe={authMe}
             apiBaseUrl={apiBaseUrl}
             sandboxBearerToken={sandboxBearerToken}
-            colors={colors}
+            colors={modalColors}
             onClose={() => setAccountModalSection(null)}
             onAuthMeUpdated={(next, msg) => {
               setAuthMe(next);

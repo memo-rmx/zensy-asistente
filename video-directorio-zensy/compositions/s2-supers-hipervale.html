@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="es-BO">
+  <head>
+    <meta charset="UTF-8" />
+  </head>
+  <body>
+    <template>
+      <style>
+        @font-face {
+          font-family: "InterDisplay";
+          src: url("assets/fonts/InterDisplay-SemiBold.ttf") format("truetype");
+          font-weight: 600;
+          font-style: normal;
+        }
+        @font-face {
+          font-family: "Inter";
+          src: url("assets/fonts/Inter-Regular.otf") format("opentype");
+          font-weight: 400;
+          font-style: normal;
+        }
+        @font-face {
+          font-family: "Inter";
+          src: url("assets/fonts/Inter-SemiBold.otf") format("opentype");
+          font-weight: 600;
+          font-style: normal;
+        }
+        #root {
+          position: absolute;
+          inset: 0;
+          width: 100%;
+          height: 100%;
+          overflow: hidden;
+          background: #f2f4f9;
+          color: #0e0e12;
+          font-family: "Inter", sans-serif;
+        }
+        .s2-wrap {
+          position: absolute;
+          inset: 0;
+          padding: 72px 96px;
+          display: flex;
+          align-items: center;
+          gap: 56px;
+        }
+        .s2-copy {
+          width: 41%;
+          display: flex;
+          flex-direction: column;
+          gap: 24px;
+        }
+        .s2-eyebrow {
+          display: inline-flex;
+          align-self: flex-start;
+          background: #ffffff;
+          border: 2px solid #c80053;
+          color: #c80053;
+          padding: 8px 20px;
+          border-radius: 999px;
+          font-size: 28px;
+          font-weight: 600;
+        }
+        .s2-h1 {
+          margin: 0;
+          font-family: "InterDisplay", sans-serif;
+          font-size: 66px;
+          font-weight: 600;
+          line-height: 1.06;
+          letter-spacing: -0.025em;
+          color: #0e0e12;
+        }
+        .s2-accent {
+          color: #c80053;
+        }
+        .s2-stat-stack {
+          display: flex;
+          flex-direction: column;
+          gap: 16px;
+        }
+        .s2-stat-card {
+          background: #ffffff;
+          border: 2px solid #cbd2e1;
+          border-radius: 22px;
+          padding: 20px 24px;
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          box-shadow: 0 12px 30px rgba(14, 14, 18, 0.08);
+        }
+        .s2-stat-card-hi {
+          border-color: #065f46;
+          background: #dcfce7;
+        }
+        .s2-stat-k {
+          font-size: 28px;
+          font-weight: 600;
+          color: #0e0e12;
+        }
+        .s2-stat-v {
+          font-family: "InterDisplay", sans-serif;
+          font-size: 34px;
+          font-weight: 600;
+          color: #c80053;
+          white-space: nowrap;
+        }
+        .s2-stat-v-ok {
+          color: #065f46;
+        }
+        .s2-visual {
+          width: 59%;
+          height: 880px;
+          border-radius: 30px;
+          overflow: hidden;
+          border: 3px solid #cbd2e1;
+          background: #ffffff;
+          box-shadow: 0 28px 64px rgba(14, 14, 18, 0.14);
+          position: relative;
+        }
+        .s2-screen {
+          width: 100%;
+          height: 100%;
+          object-fit: cover;
+          object-position: top center;
+          display: block;
+        }
+        .s2-ribbon {
+          position: absolute;
+          left: 28px;
+          right: 28px;
+          bottom: 28px;
+          background: #0e0e12;
+          color: #ffffff;
+          border-radius: 20px;
+          padding: 20px 26px;
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 16px;
+          box-shadow: 0 18px 40px rgba(14, 14, 18, 0.28);
+        }
+        .s2-ribbon-text {
+          font-size: 28px;
+          font-weight: 600;
+          color: #ffffff;
+        }
+        .s2-ribbon-pill {
+          background: #c80053;
+          color: #ffffff;
+          padding: 8px 18px;
+          border-radius: 999px;
+          font-size: 28px;
+          font-weight: 600;
+          white-space: nowrap;
+        }
+      </style>
+
+      <div id="root" data-composition-id="s2-supers-hipervale" data-width="1920" data-height="1080">
+        <div class="s2-wrap">
+          <div class="s2-copy">
+            <div id="s2-eye" class="s2-eyebrow">SUPERMERCADOS Y FARMACIAS</div>
+            <h1 id="s2-title" class="s2-h1">
+              6 cadenas por <span class="s2-accent">Bs/Litro</span>.
+            </h1>
+            <div class="s2-stat-stack">
+              <div id="s2-c1" class="s2-stat-card">
+                <span class="s2-stat-k">Hipermaxi · Fidalga · IC Norte · Amarket</span>
+                <span class="s2-stat-v">En vivo</span>
+              </div>
+              <div id="s2-c2" class="s2-stat-card">
+                <span class="s2-stat-k">Descuento bancario BMSC</span>
+                <span class="s2-stat-v">-10%</span>
+              </div>
+              <div id="s2-c3" class="s2-stat-card s2-stat-card-hi">
+                <span class="s2-stat-k">Hipervale Hipermaxi exprimido</span>
+                <span class="s2-stat-v s2-stat-v-ok">99% uso</span>
+              </div>
+            </div>
+          </div>
+
+          <div id="s2-frame" class="s2-visual" data-layout-allow-overflow>
+            <img
+              id="s2-img"
+              class="s2-screen"
+              src="assets/screens/screen-02-basket-6cadenas.png"
+              alt="Comparativa real de 6 cadenas en Zensy"
+            />
+            <div id="s2-ribbon" class="s2-ribbon" data-layout-allow-overlap>
+              <span class="s2-ribbon-text">Hipermaxi + Farmacorp · Crédito SIAT 13%</span>
+              <span class="s2-ribbon-pill">Bs 27,02</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <script>
+        const tl = gsap.timeline({ paused: true });
+        tl.fromTo("#s2-eye", { opacity: 0.75, y: 12 }, { opacity: 1, y: 0, duration: 0.35, ease: "expo.out" }, 0);
+        tl.fromTo("#s2-title", { opacity: 0.65, y: 14 }, { opacity: 1, y: 0, duration: 0.38, ease: "power4.out" }, 0);
+        tl.fromTo("#s2-frame", { opacity: 0.8, x: 36 }, { opacity: 1, x: 0, duration: 0.5, ease: "expo.out" }, 0);
+
+        // Timed to Marcus's exact narrative beats
+        tl.fromTo("#s2-c1", { opacity: 0, x: -34 }, { opacity: 1, x: 0, duration: 0.45, ease: "power4.out" }, 1.6);
+        tl.fromTo("#s2-c2", { opacity: 0, x: -34 }, { opacity: 1, x: 0, duration: 0.45, ease: "power4.out" }, 4.5);
+        tl.fromTo("#s2-c3", { opacity: 0, scale: 0.94 }, { opacity: 1, scale: 1.0, duration: 0.5, ease: "expo.out" }, 6.8);
+
+        // Smooth pan down the real 6-chain UI screenshot so viewer reads all 6 chains + bottom total
+        tl.fromTo("#s2-img", { scale: 1.02, y: 0 }, { scale: 1.08, y: -56, duration: 8.6, ease: "power2.inOut" }, 1.2);
+        tl.fromTo("#s2-ribbon", { opacity: 0, y: 36 }, { opacity: 1, y: 0, duration: 0.48, ease: "expo.out" }, 8.4);
+
+        window.__timelines["s2-supers-hipervale"] = tl;
+        tl.seek(0);
+      </script>
+    </template>
+  </body>
+</html>

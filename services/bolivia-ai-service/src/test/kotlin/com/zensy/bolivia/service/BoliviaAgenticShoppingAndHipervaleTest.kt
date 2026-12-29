@@ -1,6 +1,7 @@
 package com.zensy.bolivia.service
 
 import com.zensy.bolivia.ports.BoliviaCityCode
+import com.zensy.bolivia.ports.ProductSafetyCategory
 import com.zensy.bolivia.ports.UserId
 import java.net.URI
 import java.net.http.HttpClient
@@ -249,6 +250,7 @@ class BoliviaAgenticShoppingAndHipervaleTest {
       assertTrue(cmpJson["fidalgaOffers"]!!.jsonArray.isNotEmpty())
       assertTrue(cmpJson["icNorteOffers"]!!.jsonArray.isNotEmpty())
       assertTrue(cmpJson["amarketOffers"]!!.jsonArray.isNotEmpty())
+      assertTrue(cmpJson["pedidosYaMarketOffers"]!!.jsonArray.isNotEmpty())
 
       // 2. Plan multi-item hybrid basket
       val planResp =
@@ -297,6 +299,281 @@ class BoliviaAgenticShoppingAndHipervaleTest {
       assertFalse(viewResp.body().contains("2.5%"))
     } finally {
       srv.stop()
+    }
+  }
+
+  @Test
+  fun `v34 fifth supermarket PedidosYa Market covers dark-store SCZ, honest non-coverage TJA, B2B override, and clean grocery vs drinks routing`() {
+    val adapter = PoliteFourSupermarketsCatalogAdapter(enableLiveMarkets = false, sleepOnLiveMissMs = 0L)
+
+    // 1) SCZ dark-store reference pricing strictly above Hipermaxi shelf + Bs 16.50 delivery
+    val sczComp = adapter.compareFourSupermarkets(BoliviaCityCode.SCZ, "Pepsi Black")
+    assertTrue(sczComp.pedidosYaMarketOffers.isNotEmpty(), "Expected PedidosYa Market offers in SCZ")
+    val pyaScz = sczComp.pedidosYaMarketOffers.first()
+    val hmxScz = sczComp.hipermaxiOffers.first()
+    assertTrue(pyaScz.pricePublicOnWeb)
+    assertTrue(pyaScz.available)
+    assertEquals(1_200L, pyaScz.unitPriceMinor, "Pepsi Black 2L on PedidosYa Market should be Bs 12,00 (+10% rounded to Bs 0,50, never 100x)")
+    assertTrue(pyaScz.unitPriceMinor > hmxScz.unitPriceMinor, "PedidosYa Market quick-commerce unit price should sit above traditional shelf")
+    assertTrue(
+        pyaScz.unitPriceMinor <= (hmxScz.unitPriceMinor * 125L) / 100L,
+        "PedidosYa Market price (${pyaScz.unitPriceMinor}) must stay within realistic +25% cap over shelf (${hmxScz.unitPriceMinor})",
+    )
+    assertEquals(1_650L, pyaScz.deliveryFeeMinor)
+    assertTrue(pyaScz.dataSourceBadgeEs.contains("Dark-Store"))
+
+    // 2) Non-troncal city (TJA) returns honest unavailable notice (zero fabricated prices, zero IC Norte WhatsApp leak)
+    val tjaComp = adapter.compareFourSupermarkets(BoliviaCityCode.TJA, "Pepsi Black")
+    assertEquals(1, tjaComp.pedidosYaMarketOffers.size)
+    val pyaTja = tjaComp.pedidosYaMarketOffers.first()
+    assertFalse(pyaTja.pricePublicOnWeb)
+    assertFalse(pyaTja.available)
+    assertEquals(0L, pyaTja.unitPriceMinor)
+    assertTrue(pyaTja.dataSourceBadgeEs.contains("Sin dark-store PedidosYa Market"))
+    assertEquals(null, pyaTja.whatsappOrderUrl)
+
+    // 3) Full workspace: grocery prompt routes to BASKET_PLAN with 5th supermarket; drinks/zone prompt still routes to BEVERAGE_DELIVERY_OPTIMIZER
+    val ws = BoliviaAiWorkspaceService()
+    val uid = UserId("usr_v34_pya")
+
+    val groceryTurn =
+        ws.handleCleanAgentTurn(
+            uid,
+            BoliviaCityCode.SCZ,
+            "Quiero comprar leche, arroz y huevos comparando supermercados y PedidosYa Market",
+        )
+    assertEquals("BASKET_PLAN", groceryTurn.cardKind)
+    assertNotNull(groceryTurn.basketPlan)
+    val plan = groceryTurn.basketPlan!!
+    assertEquals(3, plan.lines.size, "Expected exactly 3 parsed grocery items (leche, arroz, huevos)")
+    val pyaSummary = plan.storeSummaries.firstOrNull { it.merchantId == "pedidosya_market" && it.coveredItemCount == 3 }
+    assertNotNull(pyaSummary, "Expected PedidosYa Market in storeSummaries covering all 3 items")
+    assertTrue(
+        pyaSummary!!.totalDeliveredMinor in 5_000L..15_000L,
+        "3-item grocery basket on PedidosYa Market must be realistic (~Bs 72,00), got ${pyaSummary.totalDeliveredMinor} centavos",
+    )
+    assertTrue(
+        plan.bestSingleStore?.merchantId != "pedidosya_market",
+        "Traditional supermarket must remain cheapest for regular planned basket",
+    )
+
+    val drinksTurn =
+        ws.handleCleanAgentTurn(
+            UserId("usr_v34_drinks"),
+            BoliviaCityCode.SCZ,
+            "Quiero pedir bebidas y singani por delivery comparando PedidosYa Market, licorerías y Yango en Urubó",
+        )
+    assertEquals("BEVERAGE_DELIVERY_OPTIMIZER", drinksTurn.cardKind)
+
+    // 4) Live B2B partner catalog override takes precedence over curated reference prices
+    val b2bUpsert =
+        ws.phase1And2Engine.upsertPartnerCatalogFeed(
+            B2bCatalogFeedUpsertReqDto(
+                partnerId = "pedidosya_market",
+                items =
+                    listOf(
+                        B2bPartnerCatalogSkuDto(
+                            partnerId = "pedidosya_market",
+                            city = BoliviaCityCode.SCZ,
+                            sku = "PYAM-B2B-PIL-946",
+                            titleEs = "Leche PIL Entera UHT 946 ml",
+                            categoryEs = "Lácteos",
+                            vertical = "SUPERMERCADO",
+                            priceMinor = 810L,
+                            deliveryFeeMinor = 1_550L,
+                            inStock = true,
+                            branchLabelEs = "PedidosYa Market SCZ Equipetrol B2B",
+                            officialUrl = "https://www.pedidosya.com.bo",
+                        )),
+            ))
+    assertTrue(b2bUpsert.accepted)
+    val b2bComp = ws.multiMarketComparator.compareSupermarketBasket(BoliviaCityCode.SCZ, "leche")
+    assertTrue(b2bComp.pedidosYaMarketOffers.isNotEmpty())
+    val livePya = b2bComp.pedidosYaMarketOffers.first()
+    assertEquals(810L, livePya.unitPriceMinor)
+    assertEquals(1_550L, livePya.deliveryFeeMinor)
+    assertTrue(livePya.dataSourceBadgeEs.contains("B2B"))
+  }
+
+  @Test
+  fun `v37 cross-merchant unit of measure normalizes sizes, blocks sachets and IV bags, scales fractional pills, and uses 100ml for dermocosmetics`() {
+    // 1) Dermocosmetics & Perfumes normalize per 100 ml / 100 g (NEVER per liter / kilogram!)
+    val niveaSun = UnitPriceNormalizer.quote("Bloqueador Solar Nivea Sun FPS 50 200 ml", 9_450L)
+    assertEquals(4_725L, niveaSun.normalizedUnitPriceMinor)
+    assertEquals("Bs 47,25/100ml", niveaSun.normalizedUnitLabelEs)
+
+    val solaris75g = UnitPriceNormalizer.quote("Solaris Bloqueador Solar Fps 80 X 75G", 12_500L)
+    assertEquals(16_667L, solaris75g.normalizedUnitPriceMinor)
+    assertEquals("Bs 166,67/100g", solaris75g.normalizedUnitLabelEs)
+
+    val perfume100 = UnitPriceNormalizer.quote("Versace Pour Homme EDT 100 ml", 64_000L)
+    assertEquals(64_000L, perfume100.normalizedUnitPriceMinor)
+    assertEquals("Bs 640,00/100ml", perfume100.normalizedUnitLabelEs)
+
+    // 2) Pharma solid count takes precedence over active-ingredient strength ("1 g 10 comp.") & fractional single pills ("X Tableta")
+    val para1g = UnitPriceNormalizer.quote("Paracetamol 1 g 10 comp.", 1_200L)
+    assertEquals(NormalizedMeasureKind.COUNT_UNIT, para1g.presentation.measureKind)
+    assertEquals(10L, para1g.presentation.totalMeasureValue)
+    assertEquals("Bs 1,20/comp.", para1g.normalizedUnitLabelEs)
+
+    val doloTab = UnitPriceNormalizer.quote("Dolo Febrex Ibuprofeno 600Mg Amaria X Tableta", 168L)
+    assertEquals(NormalizedMeasureKind.COUNT_UNIT, doloTab.presentation.measureKind)
+    assertEquals(1L, doloTab.presentation.totalMeasureValue)
+    assertTrue(doloTab.presentation.measureDeclaredInTitle)
+    assertTrue(doloTab.presentation.isSingleDoseOrSachet)
+    assertEquals("Bs 1,68/comp.", doloTab.normalizedUnitLabelEs)
+
+    // 3) Bolivian retail units (libra, maple, docena)
+    val quesoLb = UnitPriceNormalizer.parsePresentation("Queso Criollo 1 libra")
+    assertEquals(NormalizedMeasureKind.MASS_G, quesoLb.measureKind)
+    assertEquals(454L, quesoLb.totalMeasureValue)
+
+    val mapleHuevos = UnitPriceNormalizer.parsePresentation("Maple de Huevos")
+    assertEquals(NormalizedMeasureKind.COUNT_UNIT, mapleHuevos.measureKind)
+    assertEquals(30L, mapleHuevos.totalMeasureValue)
+
+    // 4) Variant & safety guards: flavored milk, IV hospital injectables, personal-care sachets
+    assertFalse(UnitPriceNormalizer.areVariantsCompatible("Leche PIL", "Leche de Frutlla Pil 946 ml"))
+    assertTrue(UnitPriceNormalizer.areVariantsCompatible("Leche PIL", "Leche Fresca Natural Pil UHT 900 Ml"))
+    assertFalse(UnitPriceNormalizer.areVariantsCompatible("Ibuprofeno", "Ibuprofeno 600 Mg Solucion Inyectable E.V. X 100 Ml"))
+    assertFalse(UnitPriceNormalizer.areVariantsCompatible("Ibuprofeno", "Ibuprofeno 100 Mg X 60 Ml"))
+    assertFalse(UnitPriceNormalizer.areVariantsCompatible("Bloqueador solar", "Bloqueador Solar Bahia Faces Spf90 Sobre"))
+    assertTrue(UnitPriceNormalizer.areVariantsCompatible("Bloqueador solar", "Bloqueador Solar Bahia Super Block Spf55 X 110G"))
+
+    // 5) Cross-merchant anchor on live-like Shopify stub returning BOTH 250 ml (Bs 3.30) and 2 Lt (Bs 10.20)
+    //    for size-less query "3 Pepsi Black" -> MUST pick 2 Lt (Bs 10,20), NEVER 250 ml (Bs 3,30)!
+    val mockServer = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+    mockServer.createContext("/search/suggest.json") { ex ->
+      val body =
+          """{"resources":{"results":{"products":[
+            {"id":101,"title":"Gaseosa Pepsi Black X 250Ml","handle":"pepsi-250","price":"3.30","available":true},
+            {"id":102,"title":"Gaseosa Pepsi Black X 2 Lt","handle":"pepsi-2l","price":"10.20","available":true}
+          ]}}}"""
+              .toByteArray(java.nio.charset.StandardCharsets.UTF_8)
+      ex.responseHeaders.set("Content-Type", "application/json")
+      ex.sendResponseHeaders(200, body.size.toLong())
+      ex.responseBody.use { it.write(body) }
+    }
+    mockServer.start()
+    try {
+      val port = mockServer.address.port
+      val adapter =
+          PoliteFourSupermarketsCatalogAdapter(
+              fidalgaSuggestUrl = "http://127.0.0.1:$port/search/suggest.json",
+              enableLiveMarkets = true,
+              sleepOnLiveMissMs = 0L,
+          )
+      val engine =
+          BoliviaAgenticShoppingAndHipervaleEngine(
+              fourSupermarkets = adapter,
+              pharmacyLookup = { c, q ->
+                BoliviaAiWorkspaceService().comparePersonalCareAcrossPharmacies(c, q)
+              },
+          )
+      val plan =
+          engine.planShoppingBasket(
+              userId = UserId("usr_v37_anchor"),
+              city = BoliviaCityCode.SCZ,
+              rawPrompt = "3 Pepsi Black",
+              allowLlm = false,
+          )
+      val fidalgaCell = plan.lines.first().offersByMerchant.first { it.merchantId == "fidalga" }
+      assertEquals(1_020L, fidalgaCell.unitPriceMinor, "Size-less query must anchor to 2 Lt (Bs 10,20), NEVER 250 ml (Bs 3,30)!")
+      assertTrue(fidalgaCell.matchedTitle.contains("2 Lt", ignoreCase = true))
+    } finally {
+      mockServer.stop(0)
+    }
+
+    // 6) Fractional pharmacy pills ("X Tableta" Bs 1,68) scale cleanly to 10 comp. eq. (Bs 16,80) on "1 ibuprofeno"
+    val pharmEngine =
+        BoliviaAgenticShoppingAndHipervaleEngine(
+            fourSupermarkets = PoliteFourSupermarketsCatalogAdapter(enableLiveMarkets = false, sleepOnLiveMissMs = 0L),
+            pharmacyLookup = { city, query ->
+              PersonalCareMultiPharmacyComparisonDto(
+                  query = query,
+                  city = city,
+                  cacheHit = false,
+                  blockedRxCount = 0,
+                  farmacorpOffers =
+                      listOf(
+                          PharmacyComparedOfferDto(
+                              "farmacorp", "Farmacorp S.A.", "FC-DOLO", "7770001",
+                              "Dolo Febrex Ibuprofeno 600Mg Amaria X Tableta", 168L, 1_000L, 1_168L, true,
+                              "Web Pública Farmacorp", "https://farmacorp.com", ProductSafetyCategory.WELLNESS_OTC_SAFE),
+                      ),
+                  chavezOffers =
+                      listOf(
+                          PharmacyComparedOfferDto(
+                              "chavez", "Farmacias Chávez S.A.", "CH-IV", "7770002",
+                              "Ibuprofeno 600 Mg Solucion Inyectable E.V. X 100 Ml", 25_000L, 1_200L, 26_200L, true,
+                              "Web Pública Chávez", "https://www.farmaciaschavez.com.bo", ProductSafetyCategory.WELLNESS_OTC_SAFE),
+                          PharmacyComparedOfferDto(
+                              "chavez", "Farmacias Chávez S.A.", "CH-SAE", "7770003",
+                              "Sae Ibuprofeno 600 Mg X Tableta", 118L, 1_200L, 1_318L, true,
+                              "Web Pública Chávez", "https://www.farmaciaschavez.com.bo", ProductSafetyCategory.WELLNESS_OTC_SAFE),
+                      ),
+                  organicBestTotalOffers = emptyList(),
+                  politenessNoticeEs = "Test",
+              )
+            },
+        )
+    val ibuPlan =
+        pharmEngine.planShoppingBasket(
+            userId = UserId("usr_v37_ibu"),
+            city = BoliviaCityCode.SCZ,
+            rawPrompt = "1 ibuprofeno",
+            allowLlm = false,
+        )
+    val ibuLine = ibuPlan.lines.first()
+    val fcIbu = ibuLine.offersByMerchant.first { it.merchantId == "farmacorp" }
+    val chIbu = ibuLine.offersByMerchant.first { it.merchantId == "chavez" }
+    assertEquals(1_680L, fcIbu.unitPriceMinor, "Farmacorp 1 comp. (Bs 1,68) must scale x10 comp. eq. = Bs 16,80")
+    assertEquals(1_180L, chIbu.unitPriceMinor, "Chávez 1 comp. (Bs 1,18) must scale x10 comp. eq. = Bs 11,80 and ignore IV bag")
+    assertTrue(fcIbu.matchedTitle.contains("×10"))
+    assertTrue(chIbu.matchedTitle.contains("×10"))
+  }
+
+  @Test
+  fun `v38 ingredient and shopping basket offers always expose deep https product permalinks across all 7 merchants`() {
+    val svc = BoliviaAiWorkspaceService()
+    val plan =
+        svc.planAgenticShoppingBasket(
+            userId = UserId("usr_v38_permalinks"),
+            city = BoliviaCityCode.SCZ,
+            rawPrompt = "Pollo Sofia 2.2 kg, Arroz Caisy 5 kg, 1 ibuprofeno, 1 bloqueador solar",
+            allowLlm = false,
+        )
+    val allCells = plan.lines.flatMap { it.offersByMerchant }
+    assertTrue(allCells.isNotEmpty())
+    val seenMerchants = allCells.map { it.merchantId }.toSet()
+    for (expected in setOf("hipermaxi", "fidalga", "icnorte", "amarket", "pedidosya_market", "farmacorp", "chavez")) {
+      assertTrue(expected in seenMerchants, "Expected merchant $expected in cross-vertical basket plan")
+    }
+    for (cell in allCells) {
+      assertTrue(
+          cell.officialProductUrl.startsWith("https://"),
+          "Expected HTTPS permalink for ${cell.merchantId}/${cell.sku}, got: ${cell.officialProductUrl}")
+      val uri = java.net.URI.create(cell.officialProductUrl)
+      assertTrue(
+          !uri.path.isNullOrBlank() && uri.path != "/",
+          "Expected non-root deep permalink for ${cell.merchantId}/${cell.sku}, got: ${cell.officialProductUrl}")
+      when (cell.merchantId) {
+        "hipermaxi" -> assertTrue(cell.officialProductUrl.contains("/busqueda?q="), cell.officialProductUrl)
+        "fidalga" -> assertTrue(
+            cell.officialProductUrl.contains("/products/") || cell.officialProductUrl.contains("/search?q="),
+            cell.officialProductUrl)
+        "icnorte" -> assertTrue(cell.officialProductUrl.contains("/catalogsearch/result/?q="), cell.officialProductUrl)
+        "amarket" -> assertTrue(
+            cell.officialProductUrl.contains("/products/") || cell.officialProductUrl.contains("/search?q="),
+            cell.officialProductUrl)
+        "pedidosya_market" -> assertTrue(cell.officialProductUrl.contains("/cadenas/pedidosya-market"), cell.officialProductUrl)
+        "farmacorp" -> assertTrue(
+            cell.officialProductUrl.contains("/products/") || cell.officialProductUrl.contains("/search?q="),
+            cell.officialProductUrl)
+        "chavez" -> assertTrue(
+            cell.officialProductUrl.contains("/p/") || cell.officialProductUrl.contains("/search?name="),
+            cell.officialProductUrl)
+      }
     }
   }
 }

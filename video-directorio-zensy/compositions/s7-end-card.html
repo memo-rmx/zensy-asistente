@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="es-BO">
+  <head>
+    <meta charset="UTF-8" />
+  </head>
+  <body>
+    <template>
+      <style>
+        @font-face {
+          font-family: "InterDisplay";
+          src: url("assets/fonts/InterDisplay-SemiBold.ttf") format("truetype");
+          font-weight: 600;
+          font-style: normal;
+        }
+        @font-face {
+          font-family: "Inter";
+          src: url("assets/fonts/Inter-Regular.otf") format("opentype");
+          font-weight: 400;
+          font-style: normal;
+        }
+        @font-face {
+          font-family: "Inter";
+          src: url("assets/fonts/Inter-SemiBold.otf") format("opentype");
+          font-weight: 600;
+          font-style: normal;
+        }
+        #root {
+          position: absolute;
+          inset: 0;
+          width: 100%;
+          height: 100%;
+          overflow: hidden;
+          background: #f2f4f9;
+          color: #0e0e12;
+          font-family: "Inter", sans-serif;
+        }
+        .s7-center {
+          position: absolute;
+          inset: 0;
+          padding: 108px 192px;
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          justify-content: center;
+          gap: 36px;
+          text-align: center;
+        }
+        .s7-lockup {
+          display: inline-flex;
+          align-items: center;
+          gap: 28px;
+          background: #ffffff;
+          border: 3px solid #cbd2e1;
+          border-radius: 36px;
+          padding: 26px 46px;
+          box-shadow: 0 26px 64px rgba(14, 14, 18, 0.12);
+        }
+        .s7-icon {
+          width: 96px;
+          height: 96px;
+          border-radius: 24px;
+          display: block;
+        }
+        .s7-wordmark {
+          font-family: "InterDisplay", sans-serif;
+          font-size: 62px;
+          font-weight: 600;
+          letter-spacing: -0.025em;
+          color: #0e0e12;
+        }
+        .s7-wordmark-accent {
+          color: #c80053;
+        }
+        .s7-claim {
+          margin: 0;
+          font-family: "InterDisplay", sans-serif;
+          font-size: 56px;
+          font-weight: 600;
+          line-height: 1.12;
+          letter-spacing: -0.02em;
+          color: #0e0e12;
+          max-width: 1280px;
+        }
+        .s7-rule {
+          width: 480px;
+          height: 4px;
+          background: #c80053;
+          border-radius: 999px;
+        }
+        .s7-cta {
+          display: inline-flex;
+          align-items: center;
+          gap: 18px;
+          background: #c80053;
+          color: #ffffff;
+          border-radius: 999px;
+          padding: 20px 40px;
+          font-size: 32px;
+          font-weight: 600;
+          box-shadow: 0 18px 42px rgba(200, 0, 83, 0.28);
+        }
+        .s7-meta {
+          font-size: 28px;
+          font-weight: 600;
+          color: #373b4a;
+        }
+      </style>
+
+      <div id="root" data-composition-id="s7-end-card" data-width="1920" data-height="1080" data-hold="true">
+        <div class="s7-center">
+          <div id="s7-lockup" class="s7-lockup">
+            <img id="s7-icon" class="s7-icon" src="assets/brand/zensy-bo-icon.svg" alt="Marca Zensy Bolivia" />
+            <span id="s7-wordmark" class="s7-wordmark">
+              Zensy <span class="s7-wordmark-accent">Asistente Bolivia</span>
+            </span>
+          </div>
+
+          <h1 id="s7-claim" class="s7-claim">
+            Todo el comercio diario de Bolivia, protegido y pagado con Zensy.
+          </h1>
+
+          <div id="s7-rule" class="s7-rule" data-layout-ignore></div>
+
+          <div id="s7-cta" class="s7-cta">
+            Demo en vivo Directorio · /directorio
+          </div>
+
+          <div id="s7-meta" class="s7-meta">
+            SSO Zensy · 6 Cadenas · Bebidas por Zona · Anti-Quishing BCB · SIAT 13%
+          </div>
+        </div>
+      </div>
+
+      <script>
+        const tl = gsap.timeline({ paused: true });
+        // Performed lockup entrance from frame 0, then dead still through final hold!
+        tl.fromTo("#s7-lockup", { opacity: 0.78, scale: 0.94, y: 14 }, { opacity: 1, scale: 1.0, y: 0, duration: 0.55, ease: "expo.out" }, 0);
+        tl.fromTo("#s7-icon", { scale: 0.82 }, { scale: 1.0, duration: 0.5, ease: "expo.out" }, 0.05);
+        tl.fromTo("#s7-claim", { opacity: 0, y: 16 }, { opacity: 1, y: 0, duration: 0.45, ease: "power4.out" }, 0.9);
+        tl.fromTo("#s7-rule", { scaleX: 0 }, { scaleX: 1, duration: 0.6, ease: "power2.inOut" }, 2.2);
+        tl.fromTo("#s7-cta", { opacity: 0, y: 20 }, { opacity: 1, y: 0, duration: 0.55, ease: "expo.out" }, 3.8);
+        tl.fromTo("#s7-meta", { opacity: 0 }, { opacity: 1, duration: 0.45, ease: "power2.out" }, 5.2);
+
+        window.__timelines["s7-end-card"] = tl;
+        tl.seek(0);
+      </script>
+    </template>
+  </body>
+</html>

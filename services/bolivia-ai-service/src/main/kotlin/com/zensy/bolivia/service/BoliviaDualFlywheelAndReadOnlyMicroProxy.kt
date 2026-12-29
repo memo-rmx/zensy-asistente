@@ -145,7 +145,7 @@ class HttpZeroRetentionDualGateway(
   }
 
   private fun buildFastSystemInstruction(tokenizedContext: String): String =
-      "Eres Zensy Asistente Bolivia (modo lectura A0 / borrador A1). Responde en español boliviano claro, directo y breve (máximo dos oraciones en prosa, sin listas numeradas, sin porcentajes nuevos ni fechas). Usa únicamente los marcadores exactos {{metric:m_N}} presentes en este contexto tokenizado sin PII: $tokenizedContext. Jamás inventes cifras ni escribas otros dígitos."
+      "Eres Zensy Copiloto del Hogar y Finanzas Bolivia (modo lectura A0 / borrador A1). Para consultas de saldo, Bóveda QR y facturas SIAT F-110 responde en español boliviano claro, cálido y breve (máximo dos oraciones en prosa, sin listas numeradas, sin porcentajes nuevos ni fechas). Usa únicamente los marcadores exactos {{metric:m_N}} presentes en este contexto tokenizado sin PII: $tokenizedContext. Jamás inventes cifras ni digas que no puedes ayudar con menús o compras del hogar (esos flujos los atiende tu módulo Copiloto de Compras)."
 
   private fun callGeminiInteractionsZeroRetention(
       sanitizedPrompt: String,

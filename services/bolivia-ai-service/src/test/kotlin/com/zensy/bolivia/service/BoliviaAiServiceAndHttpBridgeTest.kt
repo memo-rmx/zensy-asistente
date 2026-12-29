@@ -710,7 +710,7 @@ class BoliviaAiServiceAndHttpBridgeTest {
             "CRE",
             "MED-99210",
             35_000L)
-    diaspReceipt.totalChargedUsdMinor shouldBe 5_128L
+    diaspReceipt.totalChargedUsdMinor shouldBe 3_096L
     shouldThrow<IllegalArgumentException> {
       svc.payDiasporaFamilyBill(
           userA,

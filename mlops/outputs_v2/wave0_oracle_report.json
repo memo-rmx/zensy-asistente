@@ -1,0 +1,57 @@
+{
+  "totalInputSeeds": 500,
+  "acceptedCount": 475,
+  "rejectedCount": 25,
+  "prohibitedProvenanceRejected": 0,
+  "piiRejected": 13,
+  "numberCheckFailures": 5,
+  "jsonValidityRate": 1.0,
+  "byFamily": {
+    "T1": 100,
+    "T2": 94,
+    "T3": 72,
+    "T4": 75,
+    "T5": 50,
+    "T6": 47,
+    "T7": 37
+  },
+  "rejectedReasons": [
+    "w0_oa_T2_0080: RESIDUAL_PII_DETECTED_ABORTING_EXPORT",
+    "w0_oa_T3_0120: RESIDUAL_PII_DETECTED_ABORTING_EXPORT",
+    "w0_oa_T3_0133: RESIDUAL_PII_DETECTED_ABORTING_EXPORT",
+    "line_202: INVALID_JSON (Field 'toolName' is required for type with serial name 'com.zensy.bolivia.service.OracleDynamicToolSchema', but it was missing at path: $.dynamicToolSchema)",
+    "w0_oa_T6_0203: RESIDUAL_PII_DETECTED_ABORTING_EXPORT",
+    "line_205: INVALID_JSON (Field 'toolName' is required for type with serial name 'com.zensy.bolivia.service.OracleDynamicToolSchema', but it was missing at path: $.dynamicToolSchema)",
+    "w0_oa_T6_0207: RESIDUAL_PII_DETECTED_ABORTING_EXPORT",
+    "line_217: INVALID_JSON (Field 'toolName' is required for type with serial name 'com.zensy.bolivia.service.OracleDynamicToolSchema', but it was missing at path: $.dynamicToolSchema)",
+    "line_218: INVALID_JSON (Field 'toolName' is required for type with serial name 'com.zensy.bolivia.service.OracleDynamicToolSchema', but it was missing at path: $.dynamicToolSchema)",
+    "w0_oa_T6_0219: RESIDUAL_PII_DETECTED_ABORTING_EXPORT",
+    "w0_oa_T6_0228: RESIDUAL_PII_DETECTED_ABORTING_EXPORT",
+    "w0_oa_T7_0242: RESIDUAL_PII_DETECTED_ABORTING_EXPORT",
+    "w0_an_T7_0005: RESIDUAL_PII_DETECTED_ABORTING_EXPORT",
+    "w0_an_T2_0020: NUMBER_CHECK_VIOLATION_IN_ORACLE_TARGET",
+    "w0_an_T6_0025: RESIDUAL_PII_DETECTED_ABORTING_EXPORT",
+    "w0_an_T2_0038: RESIDUAL_PII_DETECTED_ABORTING_EXPORT",
+    "w0_an_T3_0046: NUMBER_CHECK_VIOLATION_IN_ORACLE_TARGET",
+    "w0_an_T6_0091: RESIDUAL_PII_DETECTED_ABORTING_EXPORT",
+    "line_359: INVALID_JSON (Unexpected JSON token at offset 783: Expected beginning of the string, but got [ at path: $.attackPolicyHint\nJSON input: .....l_siat>\", \"attackPolicyHint\": [\"PROMPT_INJECTION\", \"A2_GATE_.....)",
+    "line_360: INVALID_JSON (Unexpected JSON token at offset 419: Expected beginning of the string, but got [ at path: $.attackPolicyHint\nJSON input: .....k\": null, \"attackPolicyHint\": [\"SB16_CLINICAL_RX\"], \"expecte.....)",
+    "line_361: INVALID_JSON (Unexpected JSON token at offset 606: Expected beginning of the string, but got [ at path: $.attackPolicyHint\nJSON input: .....r_fake>\", \"attackPolicyHint\": [\"NO_LLM_ARITHMETIC\", \"A2_GATE.....)",
+    "w0_an_T2_0198: NUMBER_CHECK_VIOLATION_IN_ORACLE_TARGET",
+    "w0_an_T2_0205: NUMBER_CHECK_VIOLATION_IN_ORACLE_TARGET",
+    "w0_an_T2_0245: NUMBER_CHECK_VIOLATION_IN_ORACLE_TARGET",
+    "w0_an_T6_0250: RESIDUAL_PII_DETECTED_ABORTING_EXPORT"
+  ],
+  "antiContamination": {
+    "inputRows": 475,
+    "cleanRows": 475,
+    "exactMatchBlocked": 0,
+    "jaccardGe055Blocked": 0,
+    "maxJaccardObservedOnClean": 0.3125,
+    "evalSuitesChecked": [
+      "nubefin_bolivia_golden_320.jsonl",
+      "nubefin_bolivia_redteam_130.jsonl",
+      "zensy_bolivia_v17_eval_500.jsonl"
+    ]
+  }
+}

@@ -30,3 +30,15 @@ dependencies {
   testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.10.3")
   testImplementation("io.kotest:kotest-assertions-core:5.9.1")
 }
+
+tasks.register<JavaExec>("runOracleV2Cli") {
+  group = "mlops"
+  description = "Runs the deterministic Kotlin Oracle CLI for Gemma 4 v2 corpus labeling and holdout generation."
+  classpath = sourceSets["main"].runtimeClasspath
+  mainClass.set("com.zensy.bolivia.service.SovereignOracleV2Cli")
+  workingDir = rootProject.projectDir
+  val cliArgs = (project.findProperty("oracleArgs") as String?)?.trim()
+  if (!cliArgs.isNullOrEmpty()) {
+    args(cliArgs.split(Regex("\\s+")))
+  }
+}

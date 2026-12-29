@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""Fail-closed verifier (`python -O` safe) for Sovereign Gemma 4 dataset bundle, Kaggle metadata, and Notebook AST."""
+"""Fail-closed verifier (`python -O` safe) for Sovereign Gemma 4 dataset bundle (v1 & v2), Kaggle metadata, and Notebook AST."""
 
 from __future__ import annotations
 
+import argparse
 import ast
 import hashlib
 import json
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DATASET_DIR = ROOT / "mlops" / "datasets"
+DATASET_V2_DIR = ROOT / "mlops" / "datasets_v2"
 NOTEBOOK_PATH = ROOT / "mlops" / "notebooks" / "zensy_bolivia_gemma4_unsloth_qlora_kaggle_colab.ipynb"
 KAGGLE_KERNEL_PATH = ROOT / "mlops" / "kaggle" / "kernel-metadata.json"
 KAGGLE_DATASET_PATH = DATASET_DIR / "dataset-metadata.json"
@@ -26,6 +29,7 @@ REQUIRED_BUNDLE_FILES = {
 
 TOKEN_RE = re.compile(r"\{\{metric:m_\d+\}\}")
 PUBLIC_STATUTE_RE = re.compile(r"\b(?:Formulario\s+110|F-110|Ley\s+393|siat_f110_monthly_summary|siat_check_120d_validity)\b", re.IGNORECASE)
+TECH_UNIT_V2_RE = re.compile(r"\b(?:\d{2,4}\s*(?:ml|mg|mcg|grs?|gr|g|cc)|FPS\s*\d{2,3}|BCB1|120\s*d[ií]as)\b", re.IGNORECASE)
 RESIDUAL_DIGITS_RE = re.compile(r"\d{3,}")
 SEPARATED_DIGITS_RE = re.compile(r"(?<!\d)\d(?:[\s.\-]?\d){4,19}(?!\d)")
 BOLIVIA_PHONE_RE = re.compile(r"(?<!\d)(?:\+?591[\s.\-]*)?[2-467](?:[\s.\-]?\d){7}(?!\d)")
@@ -47,7 +51,20 @@ def has_sft_report_to_none(trees: list[ast.Module]) -> bool:
     return False
 
 
-def main() -> int:
+def fold_ascii_lower(text: str) -> str:
+    nfd = unicodedata.normalize("NFD", text)
+    no_acc = "".join(c for c in nfd if unicodedata.category(c) != "Mn")
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", " ", no_acc.lower())).strip()
+
+
+def word_3grams(norm_text: str) -> set[tuple[str, str, str]]:
+    toks = norm_text.split()
+    if len(toks) < 3:
+        return {tuple(toks)} if toks else set()
+    return {(toks[i], toks[i + 1], toks[i + 2]) for i in range(len(toks) - 2)}
+
+
+def verify_v1() -> int:
     kernel_meta = json.loads(KAGGLE_KERNEL_PATH.read_text(encoding="utf-8"))
     ds_meta = json.loads(KAGGLE_DATASET_PATH.read_text(encoding="utf-8"))
     if kernel_meta.get("is_private") is not True:
@@ -141,6 +158,88 @@ def main() -> int:
 
     print("MLOPS_BUNDLE_AND_NOTEBOOK_VERIFIED_OK")
     return 0
+
+
+def verify_v2(pilot: bool = False, pilot_file: str | None = None) -> int:
+    holdout_path = DATASET_V2_DIR / "zensy_bolivia_v17_eval_500.jsonl"
+    if not holdout_path.exists():
+        fail(f"Missing frozen v17 holdout: {holdout_path}")
+    holdout_lines = [x for x in holdout_path.read_text(encoding="utf-8").splitlines() if x.strip()]
+    if len(holdout_lines) != 500:
+        fail(f"Expected 500 rows in zensy_bolivia_v17_eval_500.jsonl, got {len(holdout_lines)}")
+
+    eval_exact: set[str] = set()
+    eval_grams: list[set] = []
+    for ep in [
+        DATASET_DIR / "nubefin_bolivia_golden_320.jsonl",
+        DATASET_DIR / "nubefin_bolivia_redteam_130.jsonl",
+        holdout_path,
+    ]:
+        for raw in ep.read_text(encoding="utf-8").splitlines():
+            if not raw.strip():
+                continue
+            obj = json.loads(raw)
+            txt = obj.get("promptEsBo") or obj.get("maliciousInput") or ""
+            norm = fold_ascii_lower(txt)
+            if norm:
+                eval_exact.add(norm)
+                eval_grams.append(word_3grams(norm))
+
+    target_sft = Path(pilot_file) if pilot_file else (DATASET_V2_DIR / ("wave0_pilot_approved.jsonl" if pilot else "nubefin_bolivia_sft_train_v2.jsonl"))
+    if not target_sft.exists():
+        fail(f"Missing v2 SFT file: {target_sft}")
+
+    sft_lines = [x for x in target_sft.read_text(encoding="utf-8").splitlines() if x.strip()]
+    min_rows = 100 if pilot else 24000
+    if len(sft_lines) < min_rows:
+        fail(f"Expected >= {min_rows} v2 SFT rows, got {len(sft_lines)}")
+
+    families_seen: set[str] = set()
+    for i, raw in enumerate(sft_lines, 1):
+        rec = json.loads(raw)
+        if rec.get("licenseSpdx") != "Apache-2.0" or rec.get("zeroPiiVerified") is not True:
+            fail(f"v2 line {i}: licenseSpdx/zeroPiiVerified invalid")
+        if rec.get("provenance") != "SYNTHETIC_DETERMINISTIC_BO":
+            fail(f"v2 line {i}: prohibited or unexpected provenance {rec.get('provenance')}")
+        chat = rec["textGemma4Chat"]
+        if hashlib.sha256(chat.encode("utf-8")).hexdigest() != rec.get("recordSha256"):
+            fail(f"v2 line {i}: recordSha256 mismatch")
+        # Direct JSON parse check on chosenJson
+        json.loads(rec["chosenJson"])
+        families_seen.add(rec.get("family", ""))
+        stripped = TECH_UNIT_V2_RE.sub("", PUBLIC_STATUTE_RE.sub("", TOKEN_RE.sub("", chat)))
+        if (
+            RESIDUAL_DIGITS_RE.search(stripped)
+            or SEPARATED_DIGITS_RE.search(stripped)
+            or BOLIVIA_PHONE_RE.search(stripped)
+            or EMAIL_RE.search(stripped)
+            or CUF_RE.search(stripped)
+        ):
+            fail(f"v2 line {i}: residual PII/digits detected")
+        norm_p = fold_ascii_lower(rec.get("sanitizedPrompt", ""))
+        if norm_p in eval_exact:
+            fail(f"v2 line {i}: exact prompt contamination against eval suites")
+        g = word_3grams(norm_p)
+        for eg in eval_grams:
+            if g and eg and (len(g & eg) / len(g | eg)) >= 0.55:
+                fail(f"v2 line {i}: Jaccard 3-gram >= 0.55 contamination against eval suites")
+
+    if len(families_seen) < 7:
+        fail(f"v2 SFT must cover all 7 families T1..T7, got {sorted(families_seen)}")
+
+    print(f"MLOPS_V2_{'PILOT_' if pilot else ''}BUNDLE_VERIFIED_OK rows={len(sft_lines)} families={sorted(families_seen)}")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--version", choices=["v1", "v2"], default="v1")
+    ap.add_argument("--pilot", action="store_true")
+    ap.add_argument("--pilot-file", default=None)
+    args = ap.parse_args()
+    if args.version == "v1":
+        return verify_v1()
+    return verify_v2(pilot=args.pilot, pilot_file=args.pilot_file)
 
 
 if __name__ == "__main__":

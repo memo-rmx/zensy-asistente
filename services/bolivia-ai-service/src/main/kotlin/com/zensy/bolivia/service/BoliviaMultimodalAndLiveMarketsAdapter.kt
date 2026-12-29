@@ -678,6 +678,21 @@ data class SupermarketComparisonDto(
     val hipermaxiOffers: List<LiveSupermarketOfferDto> = emptyList(),
     val icNorteOffers: List<LiveSupermarketOfferDto> = emptyList(),
     val amarketOffers: List<LiveSupermarketOfferDto> = emptyList(),
+    val pedidosYaMarketOffers: List<LiveSupermarketOfferDto> = emptyList(),
+)
+
+@Serializable
+data class LiveLifestyleExternalOfferDto(
+    val merchantId: String, // cosmet | multicenter | casaideas | dismac
+    val merchantDisplayName: String,
+    val sku: String,
+    val sanitizedTitle: String,
+    val priceMinor: Long,
+    val deliveryFeeMinor: Long,
+    val totalDeliveredMinor: Long,
+    val attributesBadgeEs: String,
+    val dataSourceBadgeEs: String,
+    val officialProductUrl: String,
 )
 
 class PoliteBoliviaMultiMarketComparator(
@@ -693,7 +708,18 @@ class PoliteBoliviaMultiMarketComparator(
     private val fidalgaSuggestUrl: String =
         System.getenv("BOLIVIA_FIDALGA_SUGGEST_URL")?.trim()?.ifEmpty { null }
             ?: "https://www.fidalga.com/search/suggest.json",
+    private val cosmetSuggestUrl: String =
+        System.getenv("BOLIVIA_COSMET_SUGGEST_URL")?.trim()?.ifEmpty { null }
+            ?: "https://www.cosmet.com.bo/search/ajax/suggest/",
+    private val multicenterVtexSearchUrl: String =
+        System.getenv("BOLIVIA_MULTICENTER_VTEX_URL")?.trim()?.ifEmpty { null }
+            ?: "https://www.multicenter.com/api/catalog_system/pub/products/search/",
+    private val casaideasSearchApiUrl: String =
+        System.getenv("BOLIVIA_CASAIDEAS_SEARCH_URL")?.trim()?.ifEmpty { null }
+            ?: "https://c37feb3lnj.execute-api.sa-east-1.amazonaws.com/api/search",
     private val clockMs: () -> Long = { System.currentTimeMillis() },
+    val fxRateService: ZensyLiveFxRateService =
+        ZensyLiveFxRateService(enableLiveNetwork = enableLiveMarkets, clockMs = clockMs),
 ) {
   companion object {
     private const val CACHE_TTL_MS = 30L * 60L * 1_000L
@@ -703,11 +729,153 @@ class PoliteBoliviaMultiMarketComparator(
     private const val MAX_POLITE_BODY_BYTES = 524_288 // Strict 512 KB cap (`SB-11`)
     private const val POLITE_UA =
         "ZensyAsistenteBolivia/1.0 (+https://zensy.bo; polite-cached-lookup)"
+    private const val POLITE_BROWSER_UA =
+        "Mozilla/5.0 (compatible; ZensyAsistenteBolivia/1.0; +https://zensy.bo)"
+    private val COSMET_PRICE_ATTR_RE = Regex("""data-price-amount=["'](\d+(?:[.,]\d+)?)["']""")
+    private val COSMET_PRICE_USD_RE = Regex("""\$\s*(\d+(?:[.,]\d+)?)""")
+    private val GENERIC_PERFUME_QUERY_STOPWORDS =
+        setOf(
+            "perfume",
+            "perfumes",
+            "fragancia",
+            "fragancias",
+            "colonia",
+            "parecido",
+            "parecidos",
+            "similar",
+            "similares",
+            "para",
+            "hombre",
+            "mujer",
+            "unisex",
+            "eau",
+            "parfum",
+            "toilette",
+            "edp",
+            "edt",
+            "cosmet",
+            "dismac",
+            "aroma",
+            "frasco",
+            "botella",
+        )
+    private val NON_FRAGRANCE_KEYWORDS =
+        listOf(
+            "concealer",
+            "correcteur",
+            "corrector",
+            "foundation",
+            "base de maquillaje",
+            "teint idole",
+            "touche eclat",
+            "labial",
+            "lipstick",
+            "lip gloss",
+            "lip balm",
+            "rubor",
+            "cheek blush",
+            "blush stick",
+            "blush subtile",
+            "eyeshadow",
+            "sombras de ojos",
+            "delineador",
+            "eyeliner",
+            "mascara de pestanas",
+            "brow",
+            "cejas",
+            "polvo compacto",
+            "powder",
+            "primer facial",
+            "serum",
+            "suero",
+            "shampoo",
+            "champu",
+            "acondicionador",
+            "conditioner",
+            "cicaflash",
+            "kerastase",
+            "mascarilla",
+            "hair mask",
+            "cabello",
+            "shower gel",
+            "gel de ducha",
+            "desodorante",
+            "deodorant",
+            "deo stick",
+            "after shave",
+            "aftershave",
+            "locion corporal",
+            "body lotion",
+            "crema corporal",
+            "crema facial",
+            "crema de ojos",
+            "contorno de ojos",
+            "cleanser",
+            "limpiador",
+            "protector solar",
+            "brocha",
+            "esponja",
+            "esmalte",
+        )
+    private val MULTICENTER_NON_ROOM_KEYWORDS =
+        listOf(
+            "raqueta",
+            "mosquito",
+            "insect",
+            "camping",
+            "playa",
+            "auto",
+            "vehiculo",
+            "motocicleta",
+            "infantil",
+            "juguete",
+            "bebe",
+            "escolar",
+            "herramienta",
+            "taladro",
+            "amoladora",
+            "linterna",
+            "reflector",
+            "piscina",
+            "inodoro",
+            "sanitario",
+            "lavamanos",
+            "ducha",
+        )
+    private val CASAIDEAS_NON_ROOM_KEYWORDS =
+        listOf(
+            "de bano",
+            "bano",
+            "ducha",
+            "inodoro",
+            "infantil",
+            "nino",
+            "nina",
+            "mascota",
+            "perro",
+            "gato",
+            "bebe",
+            "escolar",
+            "lonchera",
+            "guante",
+            "delantal",
+            "escobilla",
+            "toalla",
+            "juguete",
+            "mochila",
+            "sarten",
+            "olla",
+        )
   }
 
   private data class CachedElectro(val fetchedAtMs: Long, val offers: List<LiveElectroOfferDto>)
 
   private data class CachedSuper(val fetchedAtMs: Long, val offers: List<LiveSupermarketOfferDto>)
+
+  private data class CachedLifestyle(
+      val fetchedAtMs: Long,
+      val offers: List<LiveLifestyleExternalOfferDto>,
+  )
 
   private val json = Json { ignoreUnknownKeys = true }
   private val httpClient: HttpClient by lazy {
@@ -718,12 +886,19 @@ class PoliteBoliviaMultiMarketComparator(
   }
   private val electroCache = ConcurrentHashMap<String, CachedElectro>()
   private val superCache = ConcurrentHashMap<String, CachedSuper>()
+  private val lifestyleCache = ConcurrentHashMap<String, CachedLifestyle>()
   private val slotsDismac = ArrayDeque<Long>()
   private val slotsTiendaAmiga = ArrayDeque<Long>()
   private val slotsFidalga = ArrayDeque<Long>()
+  private val slotsCosmet = ArrayDeque<Long>()
+  private val slotsMulticenter = ArrayDeque<Long>()
+  private val slotsCasaideas = ArrayDeque<Long>()
   private val circuitDismac = AtomicLong(0L)
   private val circuitTiendaAmiga = AtomicLong(0L)
   private val circuitFidalga = AtomicLong(0L)
+  private val circuitCosmet = AtomicLong(0L)
+  private val circuitMulticenter = AtomicLong(0L)
+  private val circuitCasaideas = AtomicLong(0L)
   val fourSupermarketsAdapter: PoliteFourSupermarketsCatalogAdapter by lazy {
     PoliteFourSupermarketsCatalogAdapter(
         enableLiveMarkets = enableLiveMarkets,
@@ -742,7 +917,18 @@ class PoliteBoliviaMultiMarketComparator(
     val uri = runCatching { URI.create(url) }.getOrNull() ?: return false
     val host = uri.host?.lowercase().orEmpty()
     if (uri.scheme == "https" &&
-        host in setOf("www.dismac.com.bo", "www.tiendaamiga.com.bo", "www.fidalga.com")) {
+        host in
+            setOf(
+                "www.dismac.com.bo",
+                "www.tiendaamiga.com.bo",
+                "www.fidalga.com",
+                "www.cosmet.com.bo",
+                "cosmet.com.bo",
+                "www.multicenter.com",
+                "multicenter.com",
+                "c37feb3lnj.execute-api.sa-east-1.amazonaws.com",
+                "www.casaideas.com.bo",
+            )) {
       return true
     }
     return System.getenv("K_SERVICE").isNullOrBlank() && uri.scheme == "http" && host == "127.0.0.1"
@@ -939,6 +1125,516 @@ class PoliteBoliviaMultiMarketComparator(
         .getOrElse { emptyList<LiveElectroOfferDto>() to false }
   }
 
+  fun queryDismacOnlyPolite(
+      city: BoliviaCityCode,
+      rawQuery: String,
+  ): List<LiveElectroOfferDto> {
+    val cleanQ =
+        UntrustedTextSanitizer.sanitizeForDisplay(rawQuery).trim().take(64).ifEmpty { "perfume" }
+    val (dismac, _) =
+        queryMagentoGraphQl(
+            merchantId = "dismac",
+            displayName = "Dismac",
+            baseSiteUrl = "https://www.dismac.com.bo",
+            graphQlUrl = dismacGraphQlUrl,
+            slots = slotsDismac,
+            circuitUntil = circuitDismac,
+            cleanQuery = cleanQ,
+            city = city,
+        )
+    return dismac
+  }
+
+  private fun parseDecimalToBigDecimal(raw: String?): BigDecimal? {
+    val trimmed = raw?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    val normalized =
+        when {
+          trimmed.contains('.') && trimmed.contains(',') &&
+              trimmed.lastIndexOf(',') > trimmed.lastIndexOf('.') ->
+              trimmed.replace(".", "").replace(",", ".")
+          trimmed.contains(',') && !trimmed.contains('.') -> trimmed.replace(",", ".")
+          else -> trimmed.replace(",", "")
+        }
+    return runCatching { BigDecimal(normalized) }.getOrNull()
+  }
+
+  private fun formatTitleIfAllCaps(raw: String): String {
+    val letters = raw.filter { it.isLetter() }
+    if (letters.isEmpty()) return raw
+    val upperCount = letters.count { it.isUpperCase() }
+    if (upperCount * 10 < letters.length * 7) return raw
+    val smallWords = setOf("de", "del", "la", "el", "los", "las", "y", "con", "en", "para", "sin")
+    return raw.lowercase()
+        .split(Regex("\\s+"))
+        .mapIndexed { idx, token ->
+          if (idx > 0 && token in smallWords) token
+          else token.replaceFirstChar { ch -> ch.titlecase() }
+        }
+        .joinToString(" ")
+  }
+
+  private fun slugifyPathSegment(raw: String): String =
+      foldAsciiLower(raw)
+          .replace(Regex("[^a-z0-9]+"), "-")
+          .trim('-')
+          .take(72)
+          .ifBlank { "producto" }
+
+  private fun casaideasStoreIdForCity(city: BoliviaCityCode): Int =
+      when (city) {
+        BoliviaCityCode.SCZ -> 60
+        BoliviaCityCode.LPZ -> 59
+        BoliviaCityCode.CBBA -> 61
+        BoliviaCityCode.CHQ -> 181
+        else -> 59
+      }
+
+  /**
+   * Polite live catalog search on Cosmet Bolivia (`www.cosmet.com.bo/search/ajax/suggest/`).
+   * - Lightweight JSON (~4 KB), 30m cache, <= 6 req/min, 10m circuit breaker, 512 KB cap.
+   * - Prices on cosmet.com.bo are USD (`$`): converts via Zensy's live flexible FX service
+   *   (`zensy-cfo-trading-desk-api` / BCB TCO flexible, `HALF_EVEN`) to BOB centavos — NEVER fixed historical rate.
+   * - Rejects non-fragrance makeup/hair/shower-gel items and enforces token overlap against title/URL.
+   */
+  fun queryCosmetLivePolite(
+      city: BoliviaCityCode,
+      rawQuery: String,
+      fragrancesOnly: Boolean = true,
+  ): List<LiveLifestyleExternalOfferDto> {
+    val cleanQ =
+        UntrustedTextSanitizer.sanitizeForDisplay(rawQuery)
+            .replace(Regex("[^A-Za-z0-9 áéíóúñÁÉÍÓÚÑ\\-&]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(56)
+    if (cleanQ.length < 2) return emptyList()
+
+    val nowMs = clockMs()
+    val delivery = 1_500L
+    val cacheKey =
+        "cosmet:${if (fragrancesOnly) "frag" else "all"}:" +
+            foldAsciiLower(cleanQ).replace(Regex("\\s+"), " ").trim()
+
+    lifestyleCache[cacheKey]?.let { c ->
+      if (nowMs - c.fetchedAtMs < CACHE_TTL_MS) return c.offers
+      lifestyleCache.remove(cacheKey)
+    }
+
+    if (!enableLiveMarkets ||
+        !isAllowedEndpoint(cosmetSuggestUrl) ||
+        nowMs < circuitCosmet.get() ||
+        !tryAcquireSlot(slotsCosmet, nowMs)) {
+      return emptyList()
+    }
+
+    val sep = if (cosmetSuggestUrl.contains('?')) "&" else "?"
+    val fullUrl = "$cosmetSuggestUrl${sep}q=${URLEncoder.encode(cleanQ, StandardCharsets.UTF_8)}"
+    val queryTokens =
+        foldAsciiLower(cleanQ)
+            .split(Regex("[^a-z0-9]+"))
+            .filter { tok ->
+              (tok.length >= 3 || tok == "y") && tok !in GENERIC_PERFUME_QUERY_STOPWORDS
+            }
+            .distinct()
+
+    return runCatching {
+          val req =
+              HttpRequest.newBuilder(URI.create(fullUrl))
+                  .timeout(Duration.ofMillis(5_000L))
+                  .header("User-Agent", POLITE_BROWSER_UA)
+                  .header("Accept", "application/json, text/javascript, */*; q=0.01")
+                  .header("X-Requested-With", "XMLHttpRequest")
+                  .GET()
+                  .build()
+          val resp = httpClient.send(req, HttpResponse.BodyHandlers.ofInputStream())
+          if (resp.statusCode() == 429 || resp.statusCode() == 403 || resp.statusCode() >= 500) {
+            circuitCosmet.set(nowMs + CIRCUIT_COOLDOWN_MS)
+            resp.body().close()
+            return@runCatching emptyList<LiveLifestyleExternalOfferDto>()
+          }
+          if (resp.statusCode() !in 200..299) {
+            resp.body().close()
+            return@runCatching emptyList<LiveLifestyleExternalOfferDto>()
+          }
+          val body = readBoundedString(resp.body())
+          val arr = json.parseToJsonElement(body) as? JsonArray ?: return@runCatching emptyList()
+          val seenUrls = mutableSetOf<String>()
+
+          val offers =
+              arr.mapNotNull { el ->
+                    val obj = el as? JsonObject ?: return@mapNotNull null
+                    val type = obj["type"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+                    if (type != "product") return@mapNotNull null
+
+                    val rawTitle =
+                        UntrustedTextSanitizer.sanitizeForDisplay(
+                                obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty())
+                            .trim()
+                            .take(110)
+                    val title = formatTitleIfAllCaps(rawTitle)
+                    val rawUrl = obj["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (title.length < 3 ||
+                        !rawUrl.startsWith("https://www.cosmet.com.bo/", ignoreCase = true) ||
+                        !rawUrl.endsWith(".html", ignoreCase = true)) {
+                      return@mapNotNull null
+                    }
+                    if (!seenUrls.add(rawUrl)) return@mapNotNull null
+
+                    val foldedCombined = foldAsciiLower("$rawTitle $rawUrl")
+                    if (fragrancesOnly && NON_FRAGRANCE_KEYWORDS.any { foldedCombined.contains(it) }) {
+                      return@mapNotNull null
+                    }
+
+                    if (queryTokens.isNotEmpty()) {
+                      val itemTokens =
+                          foldedCombined.split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }.toSet()
+                      val hasMatch =
+                          queryTokens.any { qt ->
+                            if (qt.length <= 2) qt in itemTokens
+                            else qt in itemTokens || itemTokens.any { it.startsWith(qt) && it.length <= qt.length + 3 }
+                          }
+                      if (!hasMatch) return@mapNotNull null
+                    }
+
+                    val priceHtml = obj["price"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val usdRaw =
+                        COSMET_PRICE_ATTR_RE.find(priceHtml)?.groupValues?.getOrNull(1)
+                            ?: COSMET_PRICE_USD_RE.find(priceHtml)?.groupValues?.getOrNull(1)
+                    val usdBd = parseDecimalToBigDecimal(usdRaw) ?: return@mapNotNull null
+                    if (usdBd < BigDecimal("5") || usdBd > BigDecimal("800")) return@mapNotNull null
+
+                    val fxQuote = fxRateService.currentQuote()
+                    val bobMinor = fxRateService.convertUsdToBobMinorHalfEven(usdBd)
+                    if (bobMinor < 3_000L || bobMinor > 1_500_000L) return@mapNotNull null
+
+                    val usdFormatted = usdBd.setScale(2, RoundingMode.HALF_EVEN).toPlainString()
+                    val skuSlug =
+                        rawUrl
+                            .substringAfterLast('/')
+                            .substringBeforeLast(".html")
+                            .replace(Regex("[^A-Za-z0-9_\\-]"), "")
+                            .take(28)
+                            .ifBlank { Sha256Hex.of(rawUrl).take(10) }
+
+                    LiveLifestyleExternalOfferDto(
+                        merchantId = "cosmet",
+                        merchantDisplayName = "Cosmet",
+                        sku = "CSM-$skuSlug",
+                        sanitizedTitle = title,
+                        priceMinor = bobMinor,
+                        deliveryFeeMinor = delivery,
+                        totalDeliveredMinor = Math.addExact(bobMinor, delivery),
+                        attributesBadgeEs = "Perfumería original · USD $usdFormatted · ${fxQuote.shortBadgeEs}",
+                        dataSourceBadgeEs = "Catálogo Cosmet en línea (${city.name}) · USD $usdFormatted",
+                        officialProductUrl = rawUrl,
+                    )
+                  }
+                  .take(6)
+
+          if (offers.isNotEmpty()) {
+            if (lifestyleCache.size >= MAX_CACHE_ENTRIES) lifestyleCache.clear()
+            lifestyleCache[cacheKey] = CachedLifestyle(nowMs, offers)
+          }
+          offers
+        }
+        .getOrDefault(emptyList())
+  }
+
+  /**
+   * Polite live catalog search on Multicenter Bolivia VTEX JSON API
+   * (`www.multicenter.com/api/catalog_system/pub/products/search/?ft=...&_from=0&_to=5`).
+   * Emits verified `https://www.multicenter.com/<linkText>/p` permalinks with live BOB stock & price.
+   */
+  fun queryMulticenterLivePolite(
+      city: BoliviaCityCode,
+      rawQuery: String,
+      roomDecorOnly: Boolean = true,
+  ): List<LiveLifestyleExternalOfferDto> {
+    val cleanQ =
+        UntrustedTextSanitizer.sanitizeForDisplay(rawQuery)
+            .replace(Regex("[^A-Za-z0-9 áéíóúñÁÉÍÓÚÑ\\-]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(56)
+    if (cleanQ.length < 2) return emptyList()
+
+    val nowMs = clockMs()
+    val delivery = 2_500L
+    val cacheKey =
+        "multicenter:${if (roomDecorOnly) "decor" else "all"}:" +
+            foldAsciiLower(cleanQ).replace(Regex("\\s+"), " ").trim()
+
+    lifestyleCache[cacheKey]?.let { c ->
+      if (nowMs - c.fetchedAtMs < CACHE_TTL_MS) return c.offers
+      lifestyleCache.remove(cacheKey)
+    }
+
+    if (!enableLiveMarkets ||
+        !isAllowedEndpoint(multicenterVtexSearchUrl) ||
+        nowMs < circuitMulticenter.get() ||
+        !tryAcquireSlot(slotsMulticenter, nowMs)) {
+      return emptyList()
+    }
+
+    val sep = if (multicenterVtexSearchUrl.contains('?')) "&" else "?"
+    val fullUrl =
+        "$multicenterVtexSearchUrl${sep}ft=${URLEncoder.encode(cleanQ, StandardCharsets.UTF_8)}&_from=0&_to=5"
+
+    return runCatching {
+          val req =
+              HttpRequest.newBuilder(URI.create(fullUrl))
+                  .timeout(Duration.ofMillis(5_000L))
+                  .header("User-Agent", POLITE_BROWSER_UA)
+                  .header("Accept", "application/json")
+                  .GET()
+                  .build()
+          val resp = httpClient.send(req, HttpResponse.BodyHandlers.ofInputStream())
+          if (resp.statusCode() == 429 || resp.statusCode() == 403 || resp.statusCode() >= 500) {
+            circuitMulticenter.set(nowMs + CIRCUIT_COOLDOWN_MS)
+            resp.body().close()
+            return@runCatching emptyList<LiveLifestyleExternalOfferDto>()
+          }
+          if (resp.statusCode() !in 200..299) {
+            resp.body().close()
+            return@runCatching emptyList<LiveLifestyleExternalOfferDto>()
+          }
+          val body = readBoundedString(resp.body())
+          val arr = json.parseToJsonElement(body) as? JsonArray ?: return@runCatching emptyList()
+          val seenUrls = mutableSetOf<String>()
+
+          val offers =
+              arr.mapNotNull { el ->
+                    val obj = el as? JsonObject ?: return@mapNotNull null
+                    val rawTitle =
+                        UntrustedTextSanitizer.sanitizeForDisplay(
+                                obj["productName"]?.jsonPrimitive?.contentOrNull.orEmpty())
+                            .trim()
+                            .take(110)
+                    val title = formatTitleIfAllCaps(rawTitle)
+                    val linkText =
+                        obj["linkText"]
+                            ?.jsonPrimitive
+                            ?.contentOrNull
+                            ?.trim()
+                            ?.replace(Regex("[^A-Za-z0-9_\\-]"), "")
+                            .orEmpty()
+                    if (title.length < 3 || linkText.isEmpty()) return@mapNotNull null
+
+                    val prodUrl = "https://www.multicenter.com/$linkText/p"
+                    if (!seenUrls.add(prodUrl)) return@mapNotNull null
+
+                    val categoriesJoined =
+                        (obj["categories"] as? JsonArray)
+                            ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                            ?.joinToString(" ")
+                            .orEmpty()
+                    val foldedCheck = foldAsciiLower("$rawTitle $categoriesJoined $linkText")
+                    if (roomDecorOnly &&
+                        MULTICENTER_NON_ROOM_KEYWORDS.any { foldedCheck.contains(it) }) {
+                      return@mapNotNull null
+                    }
+
+                    val firstItem = (obj["items"] as? JsonArray)?.firstOrNull() as? JsonObject
+                    val firstSeller =
+                        (firstItem?.get("sellers") as? JsonArray)?.firstOrNull() as? JsonObject
+                    val offerObj = firstSeller?.get("commertialOffer") as? JsonObject
+                    val availQty = offerObj?.get("AvailableQuantity")?.jsonPrimitive?.intOrNull ?: 0
+                    val isAvail =
+                        offerObj?.get("IsAvailable")?.jsonPrimitive?.booleanOrNull ?: (availQty > 0)
+                    if (!isAvail || availQty <= 0) return@mapNotNull null
+
+                    val priceMinor =
+                        parseBsMinor(offerObj?.get("Price")?.jsonPrimitive?.contentOrNull)
+                    if (priceMinor == null || priceMinor < 1_000L || priceMinor > 5_000_000L) {
+                      return@mapNotNull null
+                    }
+
+                    val pid =
+                        obj["productId"]
+                            ?.jsonPrimitive
+                            ?.contentOrNull
+                            ?.replace(Regex("[^A-Za-z0-9_\\-]"), "")
+                            ?.take(20)
+                            ?.ifEmpty { null } ?: Sha256Hex.of(linkText).take(8).uppercase()
+
+                    LiveLifestyleExternalOfferDto(
+                        merchantId = "multicenter",
+                        merchantDisplayName = "Multicenter",
+                        sku = "MLT-$pid",
+                        sanitizedTitle = title,
+                        priceMinor = priceMinor,
+                        deliveryFeeMinor = delivery,
+                        totalDeliveredMinor = Math.addExact(priceMinor, delivery),
+                        attributesBadgeEs = "Stock Multicenter confirmado · precio web",
+                        dataSourceBadgeEs = "Catálogo Multicenter en línea (${city.name}) · actualizado hoy",
+                        officialProductUrl = prodUrl,
+                    )
+                  }
+                  .take(6)
+
+          if (offers.isNotEmpty()) {
+            if (lifestyleCache.size >= MAX_CACHE_ENTRIES) lifestyleCache.clear()
+            lifestyleCache[cacheKey] = CachedLifestyle(nowMs, offers)
+          }
+          offers
+        }
+        .getOrDefault(emptyList())
+  }
+
+  /**
+   * Polite live city-aware catalog search on Casaideas Bolivia (`POST /api/search`).
+   * Maps city (`SCZ=60`, `LPZ=59`, `CBBA=61`, `SRE=181`) and emits verified SPA permalinks
+   * `https://www.casaideas.com.bo/<categorySlug>/<slug>-<productid>`.
+   */
+  fun queryCasaideasLivePolite(
+      city: BoliviaCityCode,
+      rawQuery: String,
+      roomDecorOnly: Boolean = true,
+  ): List<LiveLifestyleExternalOfferDto> {
+    val cleanQ =
+        UntrustedTextSanitizer.sanitizeForDisplay(rawQuery)
+            .replace(Regex("[^A-Za-z0-9 áéíóúñÁÉÍÓÚÑ\\-]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(56)
+    if (cleanQ.length < 2) return emptyList()
+
+    val storeId = casaideasStoreIdForCity(city)
+    val nowMs = clockMs()
+    val delivery = 1_800L
+    val cacheKey =
+        "casaideas:$storeId:${if (roomDecorOnly) "decor" else "all"}:" +
+            foldAsciiLower(cleanQ).replace(Regex("\\s+"), " ").trim()
+
+    lifestyleCache[cacheKey]?.let { c ->
+      if (nowMs - c.fetchedAtMs < CACHE_TTL_MS) return c.offers
+      lifestyleCache.remove(cacheKey)
+    }
+
+    if (!enableLiveMarkets ||
+        !isAllowedEndpoint(casaideasSearchApiUrl) ||
+        nowMs < circuitCasaideas.get() ||
+        !tryAcquireSlot(slotsCasaideas, nowMs)) {
+      return emptyList()
+    }
+
+    val bodyJson =
+        kotlinx.serialization.json.buildJsonObject {
+          put("name", cleanQ)
+          put("storeid", storeId)
+          put("size", 6)
+          put("from", 0)
+        }
+
+    return runCatching {
+          val req =
+              HttpRequest.newBuilder(URI.create(casaideasSearchApiUrl))
+                  .timeout(Duration.ofMillis(5_000L))
+                  .header("User-Agent", POLITE_BROWSER_UA)
+                  .header("Accept", "application/json")
+                  .header("Content-Type", "application/json")
+                  .POST(
+                      HttpRequest.BodyPublishers.ofString(
+                          json.encodeToString(bodyJson), StandardCharsets.UTF_8))
+                  .build()
+          val resp = httpClient.send(req, HttpResponse.BodyHandlers.ofInputStream())
+          if (resp.statusCode() == 429 || resp.statusCode() == 403 || resp.statusCode() >= 500) {
+            circuitCasaideas.set(nowMs + CIRCUIT_COOLDOWN_MS)
+            resp.body().close()
+            return@runCatching emptyList<LiveLifestyleExternalOfferDto>()
+          }
+          if (resp.statusCode() !in 200..299) {
+            resp.body().close()
+            return@runCatching emptyList<LiveLifestyleExternalOfferDto>()
+          }
+          val body = readBoundedString(resp.body())
+          val hitsArr =
+              json
+                  .parseToJsonElement(body)
+                  .jsonObject["hits"]
+                  ?.jsonObject
+                  ?.get("hits") as? JsonArray ?: return@runCatching emptyList()
+          val seenUrls = mutableSetOf<String>()
+
+          val offers =
+              hitsArr.mapNotNull { el ->
+                    val hitObj = el as? JsonObject ?: return@mapNotNull null
+                    val src = hitObj["_source"] as? JsonObject ?: return@mapNotNull null
+
+                    val status = src["status"]?.jsonPrimitive?.contentOrNull?.uppercase()
+                    if (status != null && status != "ENABLED") return@mapNotNull null
+
+                    val qty = src["productqty"]?.jsonPrimitive?.intOrNull ?: 0
+                    if (qty <= 0) return@mapNotNull null
+
+                    val productId =
+                        src["productid"]
+                            ?.jsonPrimitive
+                            ?.contentOrNull
+                            ?.replace(Regex("[^0-9]"), "")
+                            .orEmpty()
+                    val rawTitle =
+                        UntrustedTextSanitizer.sanitizeForDisplay(
+                                src["productname"]?.jsonPrimitive?.contentOrNull.orEmpty())
+                            .trim()
+                            .take(110)
+                    val title = formatTitleIfAllCaps(rawTitle)
+                    if (productId.isEmpty() || title.length < 3) return@mapNotNull null
+
+                    val rawCat = src["category"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val foldedCheck = foldAsciiLower("$rawTitle $rawCat")
+                    if (roomDecorOnly &&
+                        CASAIDEAS_NON_ROOM_KEYWORDS.any { foldedCheck.contains(it) }) {
+                      return@mapNotNull null
+                    }
+
+                    val priceMinor =
+                        parseBsMinor(src["price"]?.jsonPrimitive?.contentOrNull)
+                    if (priceMinor == null || priceMinor < 500L || priceMinor > 5_000_000L) {
+                      return@mapNotNull null
+                    }
+
+                    val catSlug =
+                        if (rawCat.isNotBlank() && !rawCat.equals("XXX", ignoreCase = true)) {
+                          slugifyPathSegment(rawCat)
+                        } else {
+                          val imgHint = foldAsciiLower(src["image"]?.jsonPrimitive?.contentOrNull.orEmpty())
+                          when {
+                            imgHint.contains("mueble") || foldedCheck.contains("silla") || foldedCheck.contains("mesa") ->
+                                "muebles"
+                            roomDecorOnly -> "living-y-sala-de-estar"
+                            else -> "accesorios-personales"
+                          }
+                        }
+                    val prodSlug = slugifyPathSegment(rawTitle)
+                    val prodUrl = "https://www.casaideas.com.bo/$catSlug/$prodSlug-$productId"
+                    if (!seenUrls.add(prodUrl)) return@mapNotNull null
+
+                    LiveLifestyleExternalOfferDto(
+                        merchantId = "casaideas",
+                        merchantDisplayName = "Casaideas",
+                        sku = "CAS-$productId",
+                        sanitizedTitle = title,
+                        priceMinor = priceMinor,
+                        deliveryFeeMinor = delivery,
+                        totalDeliveredMinor = Math.addExact(priceMinor, delivery),
+                        attributesBadgeEs = "Disponible en Casaideas ${city.name} · stock web",
+                        dataSourceBadgeEs = "Catálogo Casaideas en línea (${city.name}) · actualizado hoy",
+                        officialProductUrl = prodUrl,
+                    )
+                  }
+                  .take(6)
+
+          if (offers.isNotEmpty()) {
+            if (lifestyleCache.size >= MAX_CACHE_ENTRIES) lifestyleCache.clear()
+            lifestyleCache[cacheKey] = CachedLifestyle(nowMs, offers)
+          }
+          offers
+        }
+        .getOrDefault(emptyList())
+  }
+
   fun compareElectroLiveAndTea(
       city: BoliviaCityCode,
       rawQuery: String,
@@ -1002,7 +1698,7 @@ class PoliteBoliviaMultiMarketComparator(
                         89_000L, 0L, 9_150L, 12),
                 financingNoteEs = "Ejemplo ilustrativo 12 cuotas con interés (verifica plan real)",
                 dataSourceBadgeEs = "Ejemplo ilustrativo · Sin scraping HTML 7MB",
-                officialProductUrl = "https://www.multicenter.com.bo",
+                officialProductUrl = "https://www.multicenter.com",
             ),
         )
     return ElectroMultiStoreComparisonDto(

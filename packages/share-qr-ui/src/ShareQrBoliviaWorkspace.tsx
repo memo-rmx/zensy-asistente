@@ -1,6 +1,12 @@
 import React, { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { OperationalAuthMeUi } from "./OperationalAuthBillingLegalModal";
 import { decodeQrFromImageDataUrl, decodeQrFromImageFile } from "./qrImageDecoder";
+import {
+  AppetiteAmbientCanvas,
+  AppetiteChartWaterfall,
+  AppetiteSystemInspector,
+  useAppetiteTheme
+} from "./appetite";
 
 const LazyOperationalHubModal = React.lazy(() => import("./OperationalAuthBillingLegalModal"));
 import {
@@ -81,6 +87,10 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
   const [shellMode, setShellMode] = useState<HostShellMode>(hostAdapter?.mode ?? "sandbox");
   const [darkTheme, setDarkTheme] = useState<boolean>(false);
   const [sunlightContrast, setSunlightContrast] = useState<boolean>(false);
+  const { setTheme: setAppetiteLabTheme, platform: labPlatform } = useAppetiteTheme();
+  useEffect(() => {
+    setAppetiteLabTheme(sunlightContrast ? "sunlight" : darkTheme ? "dark" : "light");
+  }, [darkTheme, sunlightContrast, setAppetiteLabTheme]);
   const [widgetState, setWidgetState] = useState<WidgetDataState>(initialWidgetState);
   const [activeTab, setActiveTab] = useState<
     "vault" | "siat" | "groups" | "gremial" | "comparator" | "cart" | "assistant" | "mlops"
@@ -708,16 +718,17 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
     return snapshot.vaultItems.filter((i) => i.state === stateFilter);
   }, [snapshot.vaultItems, stateFilter]);
 
+  const labGlass = labPlatform === "ios" && !sunlightContrast;
   const colors = darkTheme
     ? {
-        bg: sunlightContrast ? "#05070B" : "#0B0F17",
-        panel: sunlightContrast ? "#0B0F14" : "#131926",
-        solidMoneyBg: sunlightContrast ? "#0B0F14" : "#182032",
+        bg: sunlightContrast ? "#05070B" : "#0B0D14",
+        panel: sunlightContrast ? "#0B0F14" : labGlass ? "rgba(22, 25, 38, 0.62)" : "#131926",
+        solidMoneyBg: sunlightContrast ? "#0B0F14" : labGlass ? "rgba(30, 34, 50, 0.74)" : "#182032",
         text: "#F5F7FA",
-        muted: sunlightContrast ? "#E2E8F0" : "#B5C0D4",
-        border: sunlightContrast ? "#94A3B8" : "#2A354B",
-        accent: "#FF2E88",
-        accentText: "#0B0F17",
+        muted: sunlightContrast ? "#E2E8F0" : "#CBD5E1",
+        border: sunlightContrast ? "#94A3B8" : labGlass ? "rgba(255, 255, 255, 0.16)" : "#2A354B",
+        accent: "#FF7EB3",
+        accentText: "#0B0C10",
         okBg: "#0E3B2B",
         okText: "#8CF5C6",
         warnBg: "#422C08",
@@ -727,13 +738,13 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
         paperBg: "#1E2534"
       }
     : {
-        bg: sunlightContrast ? "#FFFFFF" : "#F3F5F9",
-        panel: "#FFFFFF",
-        solidMoneyBg: "#FFFFFF",
+        bg: sunlightContrast ? "#FFFFFF" : "#F2F4F9",
+        panel: sunlightContrast ? "#FFFFFF" : labGlass ? "rgba(255, 255, 255, 0.62)" : "#FFFFFF",
+        solidMoneyBg: sunlightContrast ? "#FFFFFF" : labGlass ? "rgba(255, 255, 255, 0.78)" : "#FFFFFF",
         text: "#0B0F14",
-        muted: sunlightContrast ? "#1F2937" : "#4B5563",
-        border: sunlightContrast ? "#111827" : "#D1D5DB",
-        accent: sunlightContrast ? "#A30042" : "#C80053",
+        muted: sunlightContrast ? "#1F2937" : "#434654",
+        border: sunlightContrast ? "#111827" : labGlass ? "rgba(148, 163, 184, 0.36)" : "#D1D5DB",
+        accent: sunlightContrast ? "#A30042" : "#B00048",
         accentText: "#FFFFFF",
         okBg: "#ECFDF5",
         okText: "#065F46",
@@ -743,6 +754,13 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
         dangerText: "#991B1B",
         paperBg: "#FAF7F0"
       };
+  const labModalColors = labGlass
+    ? {
+        ...colors,
+        panel: darkTheme ? "rgba(20, 22, 34, 0.92)" : "rgba(255, 255, 255, 0.92)",
+        solidMoneyBg: darkTheme ? "rgba(28, 31, 46, 0.96)" : "rgba(255, 255, 255, 0.96)"
+      }
+    : colors;
 
   async function handleQrImageUpload(file: File | undefined) {
     if (!file) return;
@@ -1336,6 +1354,7 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
     if (apiBaseUrl !== undefined) {
       void apiCallJson<{
         quoteId: string;
+        fxRateBobPerUsdScaled10000?: number;
         totalChargedUsdMinor: number;
         senderReceiptCode: string;
         boliviaConciliatedReceiptCode: string;
@@ -1351,15 +1370,16 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
           return;
         }
         void refreshLiveBackendState();
+        const tcDisplay = ((res.fxRateBobPerUsdScaled10000 ?? 116_800) / 10_000).toFixed(2).replace(".", ",");
         setDiasporaResult(
-          `Simulación JB-04 (${res.quoteId}): ${formatMoneyMinor(res.totalChargedUsdMinor, "USD")} (TC 6,96) · ${res.senderReceiptCode} + ${res.boliviaConciliatedReceiptCode}`
+          `Simulación JB-04 (${res.quoteId}): ${formatMoneyMinor(res.totalChargedUsdMinor, "USD")} (TC ${tcDisplay}) · ${res.senderReceiptCode} + ${res.boliviaConciliatedReceiptCode}`
         );
         setStatusBanner("Cotización y simulación diáspora confirmadas por el servidor.");
       });
       return;
     }
     setDiasporaResult(
-      "Simulación Diáspora USD → BOB (JB-04 · quote-service TC 6,96): USD 51.28 por Bs 350,00 · Recibo doble simulado (Exterior + Hogar Bolivia)."
+      "Simulación Diáspora USD → BOB (JB-04 · Servicio TC Zensy 11,68): USD 30.96 por Bs 350,00 · Recibo doble simulado (Exterior + Hogar Bolivia)."
     );
     setStatusBanner("Simulación de servicio familiar en Bolivia completada (0 efectivo intermediado).");
   }
@@ -2185,6 +2205,7 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
     <div
       data-testid="bolivia-workspace-root"
       style={{
+        position: "relative",
         minHeight: "100vh",
         maxWidth: "100%",
         boxSizing: "border-box",
@@ -2192,17 +2213,20 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
         overflowWrap: "anywhere",
         backgroundColor: colors.bg,
         color: colors.text,
-        fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+        fontFamily: "var(--ap-font-body, 'Inter', system-ui, -apple-system, sans-serif)",
         fontVariantNumeric: "tabular-nums lining-nums",
         padding: isFoldableUnfolded ? "16px 20px" : "12px 12px 82px 12px"
       }}
     >
+      <AppetiteAmbientCanvas />
+      <div style={{ position: "relative", zIndex: 1 }}>
       {/* Operational Web Header (Desktop + Mobile Bolivia + Non-Custodial Notice) */}
       <header
+        className="ap-glass-card"
         style={{
           backgroundColor: colors.panel,
           border: `1px solid ${colors.border}`,
-          borderRadius: "16px",
+          borderRadius: "22px",
           padding: "16px",
           marginBottom: "16px",
           display: "flex",
@@ -2605,10 +2629,11 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
       >
         <div
           data-testid="bolivia-metric-ats"
+          className="ap-glass-card"
           style={{
             backgroundColor: colors.solidMoneyBg,
             border: `1px solid ${colors.border}`,
-            borderRadius: "14px",
+            borderRadius: "18px",
             padding: "14px"
           }}
         >
@@ -2627,10 +2652,11 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
 
         <div
           data-testid="bolivia-metric-commitments"
+          className="ap-glass-card"
           style={{
             backgroundColor: colors.solidMoneyBg,
             border: `1px solid ${colors.border}`,
-            borderRadius: "14px",
+            borderRadius: "18px",
             padding: "14px"
           }}
         >
@@ -2647,10 +2673,11 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
 
         <div
           data-testid="bolivia-metric-posted"
+          className="ap-glass-card"
           style={{
             backgroundColor: colors.solidMoneyBg,
             border: `1px solid ${colors.border}`,
-            borderRadius: "14px",
+            borderRadius: "18px",
             padding: "14px"
           }}
         >
@@ -2668,10 +2695,11 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
 
         <div
           data-testid="bolivia-metric-rciva"
+          className="ap-glass-card"
           style={{
             backgroundColor: colors.solidMoneyBg,
             border: `1px solid ${colors.border}`,
-            borderRadius: "14px",
+            borderRadius: "18px",
             padding: "14px"
           }}
         >
@@ -2747,10 +2775,11 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
           <nav
             aria-label="Módulos Zensy Bolivia"
             data-testid="bolivia-desktop-sidebar-nav"
+            className="ap-glass-card"
             style={{
               backgroundColor: colors.panel,
               border: `1px solid ${colors.border}`,
-              borderRadius: "16px",
+              borderRadius: "20px",
               padding: "12px",
               display: "grid",
               gap: "6px"
@@ -2803,10 +2832,11 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
             <section
               aria-label="Copiloto Gemma 4 integrado en Bóveda"
               data-testid="bolivia-inline-ai-copilot-card"
+              className="ap-glass-card"
               style={{
                 backgroundColor: colors.panel,
                 border: `2px solid ${colors.accent}`,
-                borderRadius: "16px",
+                borderRadius: "20px",
                 padding: "14px 16px"
               }}
             >
@@ -4265,6 +4295,50 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
             </div>
           </div>
 
+          <div
+            style={{
+              backgroundColor: colors.solidMoneyBg,
+              border: `1px solid ${colors.border}`,
+              borderRadius: "12px",
+              padding: "14px",
+              marginBottom: "14px"
+            }}
+          >
+            <div style={{ fontSize: "13px", fontWeight: 800, marginBottom: "8px" }}>
+              Cascada Analítica de Cierre Gremial (1 Solo Ledger)
+            </div>
+            <AppetiteChartWaterfall
+              testId="lab-gremial-waterfall-chart"
+              ariaLabel="Cascada analítica de ventas QR, reposición, traspaso al hogar y margen neto"
+              steps={[
+                {
+                  label: "Ventas QR",
+                  amount: snapshot.gremialSummary.grossMerchantSalesMinor,
+                  displayValue: `+${formatMoneyMinor(snapshot.gremialSummary.grossMerchantSalesMinor)}`,
+                  kind: "positive"
+                },
+                {
+                  label: "Reposición",
+                  amount: snapshot.gremialSummary.merchantRestockCogsMinor,
+                  displayValue: `-${formatMoneyMinor(snapshot.gremialSummary.merchantRestockCogsMinor)}`,
+                  kind: "negative"
+                },
+                {
+                  label: "A Hogar",
+                  amount: snapshot.gremialSummary.internalMarginTransferredToHomeMinor,
+                  displayValue: `-${formatMoneyMinor(snapshot.gremialSummary.internalMarginTransferredToHomeMinor)}`,
+                  kind: "negative"
+                },
+                {
+                  label: "Caja Negocio",
+                  amount: snapshot.gremialSummary.merchantRetainedOperatingMinor,
+                  displayValue: formatMoneyMinor(snapshot.gremialSummary.merchantRetainedOperatingMinor),
+                  kind: "total"
+                }
+              ]}
+            />
+          </div>
+
           <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
             <button
               type="button"
@@ -5610,6 +5684,32 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
         </div>
       )}
 
+      {/* Collapsible Appetite UI 2.6 Design System & 1,677-Icon Inspector (closed by default) */}
+      <details
+        data-testid="lab-appetite-inspector-details"
+        style={{
+          marginTop: "16px",
+          backgroundColor: colors.panel,
+          border: `1px solid ${colors.border}`,
+          borderRadius: "14px",
+          padding: "12px 14px"
+        }}
+      >
+        <summary
+          style={{
+            cursor: "pointer",
+            fontWeight: 800,
+            fontSize: "13px",
+            color: colors.text
+          }}
+        >
+          Sistema de Diseño Appetite UI 2.6 × Zensy (1,677 íconos, tokens OKLCH y bridge iOS/Android)
+        </summary>
+        <div style={{ marginTop: "12px" }}>
+          <AppetiteSystemInspector testId="lab-appetite-inspector" />
+        </div>
+      </details>
+
       {lastSignatureProof && (
         <footer
           data-testid="bolivia-last-signature-proof"
@@ -5742,7 +5842,7 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
             authMe={authMe}
             apiBaseUrl={apiBaseUrl}
             sandboxBearerToken={sandboxBearerToken}
-            colors={colors}
+            colors={labModalColors}
             onClose={() => setOperationalHubSection(null)}
             onAuthMeUpdated={(next, msg) => {
               setAuthMe(next);
@@ -5773,6 +5873,7 @@ export const ShareQrBoliviaWorkspace: React.FC<ShareQrBoliviaWorkspaceProps> = (
           />
         </Suspense>
       )}
+      </div>
     </div>
   );
 };

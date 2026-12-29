@@ -171,7 +171,8 @@ function buildOfflineFallbackPlan(city: string, prompt: string): AgenticBasketPl
             { merchantId: "hipermaxi", merchantDisplayName: "Hipermaxi", vertical: "SUPERMERCADO", sku: "HMX-CAR-1KG", matchedTitle: "Corte Parrillero Punta de S 1 kg", unitPriceMinor: 6_800, lineSubtotalMinor: 27_200, pricePublicOnWeb: true, available: true, normalizedUnitLabelEs: "Bs 68,00/kg", formatSavingBadgeEs: "", dataSourceBadgeEs: "Sucursal Hipermaxi · Cache 60m", officialProductUrl: "https://www.hipermaxi.com", aisleLabelEs: "Pasillo 5 · Carnicería" },
             { merchantId: "fidalga", merchantDisplayName: "Supermercados Fidalga", vertical: "SUPERMERCADO", sku: "FID-CAR-1KG", matchedTitle: "Corte Parrillero Punta de S 1 kg", unitPriceMinor: 7_150, lineSubtotalMinor: 28_600, pricePublicOnWeb: true, available: true, normalizedUnitLabelEs: "Bs 71,50/kg", formatSavingBadgeEs: "", dataSourceBadgeEs: "Web Fidalga · Cache 60m", officialProductUrl: "https://www.fidalga.com", aisleLabelEs: "Carnicería" },
             { merchantId: "icnorte", merchantDisplayName: "IC Norte", vertical: "SUPERMERCADO", sku: "ICN-CAR-1KG", matchedTitle: "Corte Parrillero Punta de S 1 kg", unitPriceMinor: 6_950, lineSubtotalMinor: 27_800, pricePublicOnWeb: true, available: true, normalizedUnitLabelEs: "Bs 69,50/kg", formatSavingBadgeEs: "", dataSourceBadgeEs: "Web IC Norte · Cache 60m", officialProductUrl: "https://www.icnorte.com", aisleLabelEs: "Carnicería" },
-            { merchantId: "amarket", merchantDisplayName: "Amarket", vertical: "SUPERMERCADO", sku: "AMK-CAR-1KG", matchedTitle: "Corte Parrillero Cuadril 1 kg", unitPriceMinor: 7_400, lineSubtotalMinor: 29_600, pricePublicOnWeb: true, available: true, normalizedUnitLabelEs: "Bs 74,00/kg", formatSavingBadgeEs: "", dataSourceBadgeEs: "Web Amarket · Cache 60m", officialProductUrl: "https://amarket.com.bo", aisleLabelEs: "Carnes" }
+            { merchantId: "amarket", merchantDisplayName: "Amarket", vertical: "SUPERMERCADO", sku: "AMK-CAR-1KG", matchedTitle: "Corte Parrillero Cuadril 1 kg", unitPriceMinor: 7_400, lineSubtotalMinor: 29_600, pricePublicOnWeb: true, available: true, normalizedUnitLabelEs: "Bs 74,00/kg", formatSavingBadgeEs: "", dataSourceBadgeEs: "Web Amarket · Cache 60m", officialProductUrl: "https://amarket.com.bo", aisleLabelEs: "Carnes" },
+            { merchantId: "pedidosya_market", merchantDisplayName: "PedidosYa Market", vertical: "SUPERMERCADO", sku: "PYAM-CAR-1KG", matchedTitle: "Corte Parrillero Punta de S 1 kg", unitPriceMinor: 7_500, lineSubtotalMinor: 30_000, pricePublicOnWeb: true, available: true, normalizedUnitLabelEs: "Bs 75,00/kg", formatSavingBadgeEs: "", dataSourceBadgeEs: "Ref. Dark-Store Express (20–35 min · sin scraping)", officialProductUrl: "https://www.pedidosya.com.bo", aisleLabelEs: "Carnicería Express" }
           ]
         },
         {
@@ -252,10 +253,10 @@ function buildOfflineFallbackPlan(city: string, prompt: string): AgenticBasketPl
       budgetTargetMinor: 65_000,
       budgetSatisfied: true,
       budgetAdjustmentNotesEs: ["Cambiamos Coca-Cola 2L a formato Retornable para maximizar ahorro por litro."],
-      fxBobPerUsdDisplay: "6,96 Bs/USD (Ref. BCB)",
+      fxBobPerUsdDisplay: "11,68 Bs/USD (Servicio TC Zensy)",
       hipervaleEligibleSubtotalMinor: 31_400,
       hipervaleCtaEs: "Convierte esta canasta en un Hipervale Digital con Code 128B.",
-      politenessNoticeEs: "Consulta gentil en 4 supermercados (caché 60 min · 0 cálculos en IA)."
+      politenessNoticeEs: "Consulta gentil en 5 supermercados (Hipermaxi · Fidalga · IC Norte · Amarket · PedidosYa Market; caché 60 min · 0 cálculos en IA)."
     };
   }
 
@@ -263,7 +264,7 @@ function buildOfflineFallbackPlan(city: string, prompt: string): AgenticBasketPl
   const hmxLines: StoreOfferCellUi[] = [
     { merchantId: "hipermaxi", merchantDisplayName: "Hipermaxi", vertical: "SUPERMERCADO", sku: "HMX-CC-2L", matchedTitle: "Coca-Cola Sabor Original 2 L", unitPriceMinor: 1_350, lineSubtotalMinor: 5_400, pricePublicOnWeb: true, available: true, normalizedUnitLabelEs: "Bs 6,75/L", formatSavingBadgeEs: "", dataSourceBadgeEs: "Catálogo Sucursal Hipermaxi · Cache 60m", officialProductUrl: "https://www.hipermaxi.com", aisleLabelEs: "Pasillo 2 · Bebidas" },
     { merchantId: "hipermaxi", merchantDisplayName: "Hipermaxi", vertical: "SUPERMERCADO", sku: "HMX-PEP-BLK-2L", matchedTitle: "Pepsi Black Sin Azúcar 2 L", unitPriceMinor: 1_100, lineSubtotalMinor: 3_300, pricePublicOnWeb: true, available: true, normalizedUnitLabelEs: "Bs 5,50/L", formatSavingBadgeEs: "", dataSourceBadgeEs: "Catálogo Sucursal Hipermaxi · Cache 60m", officialProductUrl: "https://www.hipermaxi.com", aisleLabelEs: "Pasillo 2 · Bebidas" },
-    { merchantId: "hipermaxi", merchantDisplayName: "Hipermaxi", vertical: "SUPERMERCADO", sku: "HMX-SUN-50", matchedTitle: "Bloqueador Solar Nivea Sun FPS 50 200 ml", unitPriceMinor: 9_450, lineSubtotalMinor: 9_450, pricePublicOnWeb: true, available: true, normalizedUnitLabelEs: "Bs 472,50/L", formatSavingBadgeEs: "", dataSourceBadgeEs: "Catálogo Sucursal Hipermaxi · Cache 60m", officialProductUrl: "https://www.hipermaxi.com", aisleLabelEs: "Pasillo 6 · Cuidado Personal" }
+    { merchantId: "hipermaxi", merchantDisplayName: "Hipermaxi", vertical: "SUPERMERCADO", sku: "HMX-SUN-50", matchedTitle: "Bloqueador Solar Nivea Sun FPS 50 200 ml", unitPriceMinor: 9_450, lineSubtotalMinor: 9_450, pricePublicOnWeb: true, available: true, normalizedUnitLabelEs: "Bs 47,25/100ml", formatSavingBadgeEs: "", dataSourceBadgeEs: "Catálogo Sucursal Hipermaxi · Cache 60m", officialProductUrl: "https://www.hipermaxi.com", aisleLabelEs: "Pasillo 6 · Cuidado Personal" }
   ];
   const fcLines: StoreOfferCellUi[] = [
     { merchantId: "farmacorp", merchantDisplayName: "Farmacorp S.A.", vertical: "FARMACIA", sku: "FC-IBU-400", matchedTitle: "Ibuprofeno 400 mg 10 comp. (Venta Libre)", unitPriceMinor: 1_850, lineSubtotalMinor: 1_850, pricePublicOnWeb: true, available: true, normalizedUnitLabelEs: "Bs 1,85/unid", formatSavingBadgeEs: "", dataSourceBadgeEs: "Web Pública Farmacorp · Cache 30m", officialProductUrl: "https://farmacorp.com", aisleLabelEs: "Farmacia OTC" }
@@ -297,7 +298,8 @@ function buildOfflineFallbackPlan(city: string, prompt: string): AgenticBasketPl
           hmxLines[0]!,
           { merchantId: "fidalga", merchantDisplayName: "Supermercados Fidalga", vertical: "SUPERMERCADO", sku: "FID-CC-2L", matchedTitle: "Coca-Cola Sabor Original 2 L", unitPriceMinor: 1_450, lineSubtotalMinor: 5_800, pricePublicOnWeb: true, available: true, normalizedUnitLabelEs: "Bs 7,25/L", formatSavingBadgeEs: "", dataSourceBadgeEs: "Web Fidalga · Cache 60m", officialProductUrl: "https://www.fidalga.com", aisleLabelEs: "Bebidas" },
           { merchantId: "icnorte", merchantDisplayName: "IC Norte", vertical: "SUPERMERCADO", sku: "ICN-CC-2L", matchedTitle: "Coca-Cola Sabor Original 2 L", unitPriceMinor: 1_390, lineSubtotalMinor: 5_560, pricePublicOnWeb: true, available: true, normalizedUnitLabelEs: "Bs 6,95/L", formatSavingBadgeEs: "", dataSourceBadgeEs: "Web IC Norte · Cache 60m", officialProductUrl: "https://www.icnorte.com", aisleLabelEs: "Bebidas" },
-          { merchantId: "amarket", merchantDisplayName: "Amarket", vertical: "SUPERMERCADO", sku: "AMK-CC-2L", matchedTitle: "Coca-Cola Sabor Original 2 L", unitPriceMinor: 1_490, lineSubtotalMinor: 5_960, pricePublicOnWeb: true, available: true, normalizedUnitLabelEs: "Bs 7,45/L", formatSavingBadgeEs: "", dataSourceBadgeEs: "Web Amarket · Cache 60m", officialProductUrl: "https://amarket.com.bo", aisleLabelEs: "Bebidas" }
+          { merchantId: "amarket", merchantDisplayName: "Amarket", vertical: "SUPERMERCADO", sku: "AMK-CC-2L", matchedTitle: "Coca-Cola Sabor Original 2 L", unitPriceMinor: 1_490, lineSubtotalMinor: 5_960, pricePublicOnWeb: true, available: true, normalizedUnitLabelEs: "Bs 7,45/L", formatSavingBadgeEs: "", dataSourceBadgeEs: "Web Amarket · Cache 60m", officialProductUrl: "https://amarket.com.bo", aisleLabelEs: "Bebidas" },
+          { merchantId: "pedidosya_market", merchantDisplayName: "PedidosYa Market", vertical: "SUPERMERCADO", sku: "PYAM-CC-2L", matchedTitle: "Coca-Cola Sabor Original 2 L", unitPriceMinor: 1_500, lineSubtotalMinor: 6_000, pricePublicOnWeb: true, available: true, normalizedUnitLabelEs: "Bs 7,50/L", formatSavingBadgeEs: "", dataSourceBadgeEs: "Ref. Dark-Store Express (20–35 min · sin scraping)", officialProductUrl: "https://www.pedidosya.com.bo", aisleLabelEs: "Bebidas Express" }
         ]
       },
       {
@@ -316,7 +318,8 @@ function buildOfflineFallbackPlan(city: string, prompt: string): AgenticBasketPl
           hmxLines[1]!,
           { merchantId: "fidalga", merchantDisplayName: "Supermercados Fidalga", vertical: "SUPERMERCADO", sku: "FID-PEP-BLK-2L", matchedTitle: "Pepsi Black Sin Azúcar 2 L", unitPriceMinor: 1_190, lineSubtotalMinor: 3_570, pricePublicOnWeb: true, available: true, normalizedUnitLabelEs: "Bs 5,95/L", formatSavingBadgeEs: "", dataSourceBadgeEs: "Web Fidalga · Cache 60m", officialProductUrl: "https://www.fidalga.com", aisleLabelEs: "Bebidas" },
           { merchantId: "icnorte", merchantDisplayName: "IC Norte", vertical: "SUPERMERCADO", sku: "ICN-PEP-BLK-2L", matchedTitle: "Pepsi Black Sin Azúcar 2 L", unitPriceMinor: 0, lineSubtotalMinor: 0, pricePublicOnWeb: false, available: true, normalizedUnitLabelEs: "Sin precio web público", formatSavingBadgeEs: "", dataSourceBadgeEs: "Sin precio web público — cotizar/pedir por WhatsApp Delivery IC Norte", officialProductUrl: "https://www.icnorte.com", whatsappOrderUrl: "https://wa.me/59177001234", aisleLabelEs: "Bebidas" },
-          { merchantId: "amarket", merchantDisplayName: "Amarket", vertical: "SUPERMERCADO", sku: "AMK-PEP-BLK-2L", matchedTitle: "Pepsi Black Sin Azúcar 2 L", unitPriceMinor: 1_250, lineSubtotalMinor: 3_750, pricePublicOnWeb: true, available: true, normalizedUnitLabelEs: "Bs 6,25/L", formatSavingBadgeEs: "", dataSourceBadgeEs: "Web Amarket · Cache 60m", officialProductUrl: "https://amarket.com.bo", aisleLabelEs: "Bebidas" }
+          { merchantId: "amarket", merchantDisplayName: "Amarket", vertical: "SUPERMERCADO", sku: "AMK-PEP-BLK-2L", matchedTitle: "Pepsi Black Sin Azúcar 2 L", unitPriceMinor: 1_250, lineSubtotalMinor: 3_750, pricePublicOnWeb: true, available: true, normalizedUnitLabelEs: "Bs 6,25/L", formatSavingBadgeEs: "", dataSourceBadgeEs: "Web Amarket · Cache 60m", officialProductUrl: "https://amarket.com.bo", aisleLabelEs: "Bebidas" },
+          { merchantId: "pedidosya_market", merchantDisplayName: "PedidosYa Market", vertical: "SUPERMERCADO", sku: "PYAM-PEP-BLK-2L", matchedTitle: "Pepsi Black Sin Azúcar 2 L", unitPriceMinor: 1_200, lineSubtotalMinor: 3_600, pricePublicOnWeb: true, available: true, normalizedUnitLabelEs: "Bs 6,00/L", formatSavingBadgeEs: "", dataSourceBadgeEs: "Ref. Dark-Store Express (20–35 min · sin scraping)", officialProductUrl: "https://www.pedidosya.com.bo", aisleLabelEs: "Bebidas Express" }
         ]
       },
       {
@@ -347,7 +350,7 @@ function buildOfflineFallbackPlan(city: string, prompt: string): AgenticBasketPl
         antiInflationSubstituteEs: "",
         offersByMerchant: [
           hmxLines[2]!,
-          { merchantId: "farmacorp", merchantDisplayName: "Farmacorp S.A.", vertical: "FARMACIA", sku: "FC-SUN-50", matchedTitle: "Protector Solar Solaris FPS 50 120 ml", unitPriceMinor: 9_800, lineSubtotalMinor: 9_800, pricePublicOnWeb: true, available: true, normalizedUnitLabelEs: "Bs 816,67/L", formatSavingBadgeEs: "", dataSourceBadgeEs: "Web Pública Farmacorp", officialProductUrl: "https://farmacorp.com", aisleLabelEs: "Farmacia" }
+          { merchantId: "farmacorp", merchantDisplayName: "Farmacorp S.A.", vertical: "FARMACIA", sku: "FC-SUN-50", matchedTitle: "Protector Solar Solaris FPS 50 120 ml", unitPriceMinor: 9_800, lineSubtotalMinor: 9_800, pricePublicOnWeb: true, available: true, normalizedUnitLabelEs: "Bs 81,67/100ml", formatSavingBadgeEs: "", dataSourceBadgeEs: "Web Pública Farmacorp", officialProductUrl: "https://farmacorp.com", aisleLabelEs: "Farmacia" }
         ]
       }
     ],
@@ -449,16 +452,57 @@ function buildOfflineFallbackPlan(city: string, prompt: string): AgenticBasketPl
       combinedSiatCredit13Minor: 2_938,
       combinedRealNetCostMinor: 19_662,
       netSavingVsBestSingleMinor: 0,
-      combinedUsdFormatted: "USD 32.47"
+      combinedUsdFormatted: "USD 19.35"
     },
     recommendedStrategy: "SMART_SPLIT_TWO_STORES",
-    headlineSummaryEs: "Carrito Dividido Inteligente (Hipermaxi + Farmacorp): Bs 226,00 total · Costo neto real tras 13% SIAT: Bs 196,62 (USD 32.47).",
+    headlineSummaryEs: "Carrito Dividido Inteligente (Hipermaxi + Farmacorp): Bs 226,00 total · Costo neto real tras 13% SIAT: Bs 196,62 (USD 19.35).",
     budgetAdjustmentNotesEs: [],
-    fxBobPerUsdDisplay: "6,96 Bs/USD (Ref. BCB)",
+    fxBobPerUsdDisplay: "11,68 Bs/USD (Servicio TC Zensy)",
     hipervaleEligibleSubtotalMinor: 18_150,
     hipervaleCtaEs: "Exprime tu Hipervale al 100% o emite un Hipervale Digital Zero-App con Code 128B.",
-    politenessNoticeEs: "Consulta gentil en 4 supermercados (Hipermaxi · Fidalga · IC Norte · Amarket) y 2 farmacias (Farmacorp · Chávez)."
+    politenessNoticeEs: "Consulta gentil en 5 supermercados (Hipermaxi · Fidalga · IC Norte · Amarket · PedidosYa Market) y 2 farmacias (Farmacorp · Chávez)."
   };
+}
+
+function safeProductPermalink(cell: StoreOfferCellUi, fallbackQuery: string, city: string): string {
+  const raw = cell.officialProductUrl?.trim();
+  if (raw) {
+    try {
+      const u = new URL(raw);
+      if (u.protocol === "https:" && ((u.pathname && u.pathname !== "/") || u.search.length > 1)) {
+        return u.toString();
+      }
+    } catch {
+      // fall through
+    }
+  }
+  const cleanQ = (cell.matchedTitle || fallbackQuery)
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/\//g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 60) || "producto";
+  const qEnc = encodeURIComponent(cleanQ);
+  switch (cell.merchantId) {
+    case "hipermaxi":
+      if (city === "LPZ") return `https://www.hipermaxi.com/la-paz/hipermaxi-calacoto/busqueda?q=${qEnc}`;
+      if (city === "CBBA") return `https://www.hipermaxi.com/cochabamba/hipermaxi-juan-de-la-rosa/busqueda?q=${qEnc}`;
+      return `https://www.hipermaxi.com/santa-cruz/hipermaxi-roca-y-coronado/busqueda?q=${qEnc}`;
+    case "fidalga":
+      return `https://www.fidalga.com/search?q=${qEnc}`;
+    case "amarket":
+      return `https://amarket.com.bo/search?q=${qEnc}`;
+    case "icnorte":
+      return `https://www.icnorte.com/catalogsearch/result/?q=${qEnc}`;
+    case "pedidosya_market":
+      return "https://www.pedidosya.com.bo/cadenas/pedidosya-market";
+    case "farmacorp":
+      return `https://farmacorp.com/search?q=${qEnc}`;
+    case "chavez":
+      return `https://www.farmaciaschavez.com.bo/search?name=${qEnc}`;
+    default:
+      return "https://www.hipermaxi.com";
+  }
 }
 
 const ConsumerSmartBasketCopilotPanel: React.FC<ConsumerSmartBasketCopilotPanelProps> = ({
@@ -689,7 +733,7 @@ const ConsumerSmartBasketCopilotPanel: React.FC<ConsumerSmartBasketCopilotPanelP
             Copiloto de Compras por Voz, Foto y Lista ({cityLabel})
           </h3>
           <p style={{ margin: "4px 0 0", fontSize: "13px", color: colors.muted }}>
-            Dicta tu lista completa: Zensy decide autónomamente entre <strong>Hipermaxi, Fidalga, IC Norte, Amarket</strong> y <strong>Farmacorp / Chávez</strong> y arma tu carrito listo.
+            Dicta tu lista completa: Zensy decide autónomamente entre <strong>Hipermaxi, Fidalga, IC Norte, Amarket, PedidosYa Market</strong> y <strong>Farmacorp / Chávez</strong> y arma tu carrito listo.
           </p>
         </div>
         <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", fontWeight: 700, cursor: "pointer" }}>
@@ -1099,6 +1143,22 @@ const ConsumerSmartBasketCopilotPanel: React.FC<ConsumerSmartBasketCopilotPanelP
                                 {cell.formatSavingBadgeEs}
                               </div>
                             )}
+                            <div style={{ marginTop: "2px" }}>
+                              <a
+                                href={safeProductPermalink(cell, line.requestedQuery, plan.city)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                style={{
+                                  fontSize: "11.5px",
+                                  fontWeight: 700,
+                                  color: colors.accent,
+                                  textDecoration: "underline",
+                                  textUnderlineOffset: "2px"
+                                }}
+                              >
+                                Ver producto ↗
+                              </a>
+                            </div>
                           </>
                         ) : (
                           <div style={{ fontSize: "12px", color: colors.warnText, fontWeight: 700 }}>

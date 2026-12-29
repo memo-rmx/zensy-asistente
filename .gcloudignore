@@ -1,0 +1,28 @@
+# Exclude build artifacts, heavy local ML datasets, APK binaries, design specs, and test reports from Cloud Build uploads
+# Anchor top-level directories with leading '/' so nested Kotlin source packages (e.g. com/zensy/bolivia/mlops/) are NEVER excluded!
+/.git/
+/.gradle/
+/.idea/
+/.vscode/
+/.agents/
+/node_modules/
+/apps/*/node_modules/
+/apps/*/dist/
+/packages/*/node_modules/
+/packages/*/build/
+/services/*/build/
+/mlops/
+/mobile/
+/design-system/
+/docs/
+/e2e/
+/scripts/
+/test-results/
+/playwright-report/
+/video-directorio-zensy/
+*.zip
+*.tgz
+*.fig
+*.apk
+*.idsig
+*.log

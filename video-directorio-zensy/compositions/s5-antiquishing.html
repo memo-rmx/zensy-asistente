@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="es-BO">
+  <head>
+    <meta charset="UTF-8" />
+  </head>
+  <body>
+    <template>
+      <style>
+        @font-face {
+          font-family: "InterDisplay";
+          src: url("assets/fonts/InterDisplay-SemiBold.ttf") format("truetype");
+          font-weight: 600;
+          font-style: normal;
+        }
+        @font-face {
+          font-family: "Inter";
+          src: url("assets/fonts/Inter-Regular.otf") format("opentype");
+          font-weight: 400;
+          font-style: normal;
+        }
+        @font-face {
+          font-family: "Inter";
+          src: url("assets/fonts/Inter-SemiBold.otf") format("opentype");
+          font-weight: 600;
+          font-style: normal;
+        }
+        #root {
+          position: absolute;
+          inset: 0;
+          width: 100%;
+          height: 100%;
+          overflow: hidden;
+          background: #f2f4f9;
+          color: #0e0e12;
+          font-family: "Inter", sans-serif;
+        }
+        .s5-wrap {
+          position: absolute;
+          inset: 0;
+          padding: 72px 96px;
+          display: flex;
+          flex-direction: column;
+          justify-content: center;
+          gap: 34px;
+        }
+        .s5-head {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 28px;
+        }
+        .s5-eyebrow {
+          display: inline-flex;
+          align-self: flex-start;
+          background: #fee2e2;
+          border: 2px solid #991b1b;
+          color: #991b1b;
+          padding: 10px 22px;
+          border-radius: 999px;
+          font-size: 28px;
+          font-weight: 600;
+        }
+        .s5-h1 {
+          margin: 14px 0 0;
+          font-family: "InterDisplay", sans-serif;
+          font-size: 66px;
+          font-weight: 600;
+          line-height: 1.06;
+          letter-spacing: -0.025em;
+          color: #0e0e12;
+        }
+        .s5-danger {
+          color: #991b1b;
+        }
+        .s5-grid {
+          display: flex;
+          gap: 44px;
+          align-items: stretch;
+        }
+        .s5-threat {
+          width: 40%;
+          background: #ffffff;
+          border: 3px solid #991b1b;
+          border-radius: 28px;
+          padding: 32px;
+          display: flex;
+          flex-direction: column;
+          justify-content: space-between;
+          gap: 22px;
+          box-shadow: 0 22px 50px rgba(153, 27, 27, 0.14);
+        }
+        .s5-threat-top {
+          display: flex;
+          flex-direction: column;
+          gap: 14px;
+        }
+        .s5-tag-red {
+          display: inline-flex;
+          align-self: flex-start;
+          background: #991b1b;
+          color: #ffffff;
+          padding: 8px 18px;
+          border-radius: 12px;
+          font-size: 28px;
+          font-weight: 600;
+        }
+        .s5-threat-h {
+          font-family: "InterDisplay", sans-serif;
+          font-size: 36px;
+          font-weight: 600;
+          color: #0e0e12;
+          line-height: 1.2;
+        }
+        .s5-threat-d {
+          font-size: 28px;
+          color: #373b4a;
+          line-height: 1.38;
+        }
+        .s5-safe-pill {
+          background: #dcfce7;
+          border: 2px solid #065f46;
+          color: #065f46;
+          border-radius: 18px;
+          padding: 18px 22px;
+          font-size: 28px;
+          font-weight: 600;
+        }
+        .s5-proof {
+          width: 60%;
+          display: flex;
+          flex-direction: column;
+          gap: 22px;
+          justify-content: center;
+        }
+        .s5-screen-box {
+          border-radius: 28px;
+          overflow: hidden;
+          border: 3px solid #991b1b;
+          background: #ffffff;
+          box-shadow: 0 28px 64px rgba(153, 27, 27, 0.18);
+        }
+        .s5-screen-img {
+          width: 100%;
+          height: auto;
+          display: block;
+        }
+        .s5-verify-bar {
+          background: #0e0e12;
+          color: #ffffff;
+          border-radius: 22px;
+          padding: 22px 28px;
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 16px;
+        }
+        .s5-verify-t {
+          font-size: 28px;
+          font-weight: 600;
+          color: #ffffff;
+        }
+        .s5-verify-ok {
+          background: #dcfce7;
+          color: #065f46;
+          padding: 8px 18px;
+          border-radius: 999px;
+          font-size: 28px;
+          font-weight: 600;
+          white-space: nowrap;
+        }
+      </style>
+
+      <div id="root" data-composition-id="s5-antiquishing" data-width="1920" data-height="1080">
+        <div class="s5-wrap">
+          <div class="s5-head">
+            <div>
+              <div id="s5-eye" class="s5-eyebrow">ESCUDO BCB · ASFI · LEY 259</div>
+              <h1 id="s5-title" class="s5-h1">
+                Bloqueo <span class="s5-danger">Anti-Quishing</span> antes de pagar.
+              </h1>
+            </div>
+          </div>
+
+          <div class="s5-grid">
+            <div id="s5-threat" class="s5-threat">
+              <div class="s5-threat-top">
+                <span class="s5-tag-red">QR IMPOSTOR DETECTADO</span>
+                <div class="s5-threat-h">CARLOS MAMANI · CUENTA PERSONAL</div>
+                <div class="s5-threat-d">
+                  Sin NIT verificado ni registro SENASAG. No coincide con el comercio oficial esperado.
+                </div>
+              </div>
+              <div id="s5-safe" class="s5-safe-pill">
+                Saldo protegido: Bs 0,00 transferidos al impostor
+              </div>
+            </div>
+
+            <div class="s5-proof">
+              <div id="s5-screen" class="s5-screen-box" data-layout-allow-overflow>
+                <img
+                  id="s5-img"
+                  class="s5-screen-img"
+                  src="assets/screens/screen-05-antiquishing-blocked.png"
+                  alt="Alerta real de Escudo Anti-Quishing en Zensy"
+                />
+              </div>
+
+              <div id="s5-bar" class="s5-verify-bar">
+                <span class="s5-verify-t">Validación previa de titular bancario + NIT</span>
+                <span class="s5-verify-ok">100% Verificado</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <script>
+        const tl = gsap.timeline({ paused: true });
+        tl.fromTo("#s5-eye", { opacity: 0.8, y: 10 }, { opacity: 1, y: 0, duration: 0.35, ease: "expo.out" }, 0);
+        tl.fromTo("#s5-title", { opacity: 0.72, y: 12 }, { opacity: 1, y: 0, duration: 0.38, ease: "power4.out" }, 0);
+
+        // Threat enters immediately so cut has zero blank frames
+        tl.fromTo("#s5-threat", { opacity: 0.78, x: -24 }, { opacity: 1, x: 0, duration: 0.48, ease: "expo.out" }, 0.05);
+
+        // Shield intercepts and stamps hard at t=3.6s (matched to impact-bass-1.mp3!)
+        tl.fromTo("#s5-screen", { opacity: 0, scale: 1.08, y: -24 }, { opacity: 1, scale: 1.0, y: 0, duration: 0.42, ease: "power4.out" }, 3.55);
+        tl.fromTo("#s5-safe", { opacity: 0, y: 20 }, { opacity: 1, y: 0, duration: 0.45, ease: "expo.out" }, 5.6);
+        tl.fromTo("#s5-bar", { opacity: 0, y: 26 }, { opacity: 1, y: 0, duration: 0.5, ease: "expo.out" }, 7.2);
+        tl.fromTo("#s5-img", { scale: 1.0 }, { scale: 1.04, duration: 5.5, ease: "power2.inOut" }, 4.2);
+
+        window.__timelines["s5-antiquishing"] = tl;
+        tl.seek(0);
+      </script>
+    </template>
+  </body>
+</html>

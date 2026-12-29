@@ -1,0 +1,1832 @@
+a74984424f53fc90fde39b41af87a5dfa8d764b2deef5010f7e3b68dabff8dac
+<!DOCTYPE html>
+<html data-hf-var-scope="1" lang="es-BO" data-composition-variables="[
+    {&quot;id&quot;:&quot;color-ground&quot;,&quot;type&quot;:&quot;color&quot;,&quot;label&quot;:&quot;Fondo mineral&quot;,&quot;default&quot;:&quot;#F2F4F9&quot;},
+    {&quot;id&quot;:&quot;color-ink&quot;,&quot;type&quot;:&quot;color&quot;,&quot;label&quot;:&quot;Tinta principal&quot;,&quot;default&quot;:&quot;#0E0E12&quot;},
+    {&quot;id&quot;:&quot;color-accent&quot;,&quot;type&quot;:&quot;color&quot;,&quot;label&quot;:&quot;Acento Zensy&quot;,&quot;default&quot;:&quot;#C80053&quot;},
+    {&quot;id&quot;:&quot;color-ok&quot;,&quot;type&quot;:&quot;color&quot;,&quot;label&quot;:&quot;Verde fiscal SIAT&quot;,&quot;default&quot;:&quot;#065F46&quot;},
+    {&quot;id&quot;:&quot;font-display&quot;,&quot;type&quot;:&quot;string&quot;,&quot;label&quot;:&quot;Tipografía titular&quot;,&quot;default&quot;:&quot;InterDisplay&quot;}
+  ]">
+  <head>
+<meta name="hf-scene-parts" content="{&quot;shared&quot;:&quot;182042bad39e048a&quot;,&quot;scenes&quot;:{&quot;s1-split-hook&quot;:&quot;82b5e005dec4d330&quot;,&quot;s2-supers-hipervale&quot;:&quot;2b127626d5f7a80e&quot;,&quot;s3-bebidas-zona&quot;:&quot;ff9c276ab680f779&quot;,&quot;s4-vision-voz-sala&quot;:&quot;bfd84aa1c0ea5132&quot;,&quot;s5-antiquishing&quot;:&quot;0a9bb8bf962e86e2&quot;,&quot;s6-zensy-pay-siat&quot;:&quot;e3df36dd6a8dadc7&quot;,&quot;s7-end-card&quot;:&quot;72e5e39b38d0d017&quot;}}"><script data-hf-gsap-fallback>
+(function(){
+  var cdnBase="/api/vendor/npm/gsap@3.15.0/dist/";
+  var loaded={};
+  function loadFallback(file){
+    if(loaded[file])return loaded[file];
+    return loaded[file]=new Promise(function(ok,fail){
+      var s=document.createElement("script");
+      s.src=cdnBase+file;s.hfGsapFallback=true;s.onload=ok;s.onerror=fail;
+      document.head.appendChild(s);
+    });
+  }
+  document.addEventListener("error",function(e){
+    var t=e.target;
+    if(!t||t.tagName!=="SCRIPT"||!t.src||t.hfGsapFallback||(t.hasAttribute&&t.hasAttribute("data-hf-gsap-plugin")))return;
+    var m=t.src.match(/gsap[^/]*\/dist\/(.+\.js)/);
+    if(m)loadFallback(m[1]).catch(function(){
+      reportError(new Error("GSAP could not load from "+t.src+" or "+cdnBase+m[1]+", so this preview's animations will not play."));
+    });
+  },true);
+})();
+</script>
+<meta name="hyperframes-gsap-base-url" content="/api/vendor/npm"><meta name="hf-no-path-tween">
+<meta name="hyperframes-studio-preview"><script>(function(){var seen=window.__hfPreviewErrors=[],kinds=window.__hfPreviewErrorKinds=[],known={SyntaxError:1,TypeError:1,ReferenceError:1,RangeError:1},runtime="/api/runtime.js";
+function fromExtension(e){try{var extension=/\b(?:chrome|moz|safari|safari-web)-extension:\/\//,thrown=e.error,stack=thrown==null?"":thrown.stack;
+if(typeof stack!=="string"&&thrown instanceof DOMException)stack="";
+return String(e.filename).search(extension)===0&&typeof stack==="string"&&stack.split("\n").every(function(line){return !/:\d+:\d+\)?\s*$/.test(line)||extension.test(line)})}catch(_){return false}}
+addEventListener("error",function(e){if(fromExtension(e)){e.stopImmediatePropagation();return}
+var message=e.message||String(e);seen.push(message);
+var name,path="";
+try{name=e.error&&e.error.constructor&&e.error.constructor.name;var url=e.filename&&new URL(e.filename,window.location.href);if(url&&url.origin===window.location.origin)path=url.pathname}catch(_){}
+var kind={name:known[name]===1?name:"other",origin:!path?"unknown":path===runtime?"runtime":path.indexOf("/api/projects/")===0?"project":"studio"};kinds.push(kind);
+if(!document.querySelector('meta[name="hyperframes-preview-for-another-site"]'))try{parent.postMessage({source:"hf-preview",type:"preview-error",message:message,origin:kind.origin},"*")}catch(_){}});})();</script>
+<script data-hyperframes-preview-runtime="1" src="/api/runtime.js"></script>
+<base href="/api/projects/video-directorio-zensy/preview/">
+<script type="importmap">{"imports":{"/":"/api/projects/video-directorio-zensy/preview/","/api/projects/video-directorio-zensy/preview/":"/api/projects/video-directorio-zensy/preview/"}}</script><style data-hf-scene-fonts="">@font-face {
+          font-family: "InterDisplay";
+          src: url("assets/fonts/InterDisplay-SemiBold.ttf?hf-rev=s959dn3p7kg-mxw4drmg.ia-8yy4") format("truetype");
+          font-weight: 600;
+          font-style: normal;
+        }
+@font-face {
+          font-family: "Inter";
+          src: url("assets/fonts/Inter-Regular.otf?hf-rev=2p03xo6x8zm-mxw4drm1.zmq-5ju8") format("opentype");
+          font-weight: 400;
+          font-style: normal;
+        }
+@font-face {
+          font-family: "Inter";
+          src: url("assets/fonts/Inter-SemiBold.otf?hf-rev=32uzcrn8y4s-mxw4drm3.hu-5sx4") format("opentype");
+          font-weight: 600;
+          font-style: normal;
+        }</style><style data-hyperframes-text-rendering="true">html,body,*{text-rendering:geometricPrecision}</style><script data-hf-after-fonts-fallback="">document.addEventListener("DOMContentLoaded", function () {
+  if (window.__hfAfterFontsClaimed) return;
+  var T = "text/hf-after-fonts";
+  var all = [].slice.call(document.querySelectorAll('script[type="text/hf-after-fonts"], script[type="text/hf-after-fonts+module"]'));
+  if (!all.length) return;
+  console.warn("[hyperframes] the runtime has no web-font gate; composition scripts run without waiting for fonts");
+  var late = function (el) { return el.type !== T || el.matches('[defer][src], [defer][data-hf-inlined-src]'); };
+  var queue = all.filter(function (el) { return !late(el); }).concat(all.filter(late));
+  (function next() {
+    var el = queue.shift();
+    if (!el) return;
+    var s = document.createElement("script");
+    for (var i = 0; i < el.attributes.length; i++) s.setAttribute(el.attributes[i].name, el.attributes[i].value);
+    if (el.type === T) s.removeAttribute("type"); else s.type = "module";
+    s.async = el.hasAttribute("async");
+    s.text = el.text;
+    var waits = s.type !== "module" && s.hasAttribute("src") && !s.async && !s.noModule;
+    if (waits) { s.addEventListener("load", next); s.addEventListener("error", next); }
+    el.replaceWith(s);
+    if (!waits) next();
+  })();
+});
+//# sourceURL=hyperframes://after-fonts-fallback</script>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=1920, height=1080">
+    <title>Zensy Asistente Bolivia — Video Ejecutivo Directorio</title>
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+    <style>* {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        background: var(--color-ground, #f2f4f9);
+        color: var(--color-ink, #0e0e12);
+        font-family: "Inter", sans-serif;
+      }
+      #root {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: var(--color-ground, #f2f4f9);
+      }
+      .scene-slot {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+      }</style><style data-hf-scene="s1-split-hook">[data-composition-id="s1-split-hook"] [data-hf-authored-id="root"] {
+          position: absolute;
+          inset: 0;
+          width: 100%;
+          height: 100%;
+          overflow: hidden;
+          background: #f2f4f9;
+          color: #0e0e12;
+          font-family: "Inter", sans-serif;
+        }
+        [data-composition-id="s1-split-hook"] .s1-stage {
+          position: absolute;
+          inset: 0;
+          display: flex;
+          width: 100%;
+          height: 100%;
+        }
+        [data-composition-id="s1-split-hook"] .s1-left {
+          width: 47%;
+          height: 100%;
+          background: #e4e7ef;
+          padding: 72px 64px 72px 96px;
+          display: flex;
+          flex-direction: column;
+          justify-content: center;
+          gap: 28px;
+          border-right: 4px solid #0e0e12;
+        }
+        [data-composition-id="s1-split-hook"] .s1-right {
+          width: 53%;
+          height: 100%;
+          background: #f2f4f9;
+          padding: 72px 96px 72px 64px;
+          display: flex;
+          flex-direction: column;
+          justify-content: center;
+          gap: 26px;
+          position: relative;
+        }
+        [data-composition-id="s1-split-hook"] .s1-kicker {
+          display: inline-flex;
+          align-self: flex-start;
+          padding: 10px 20px;
+          border-radius: 999px;
+          font-size: 28px;
+          font-weight: 600;
+          letter-spacing: 0.01em;
+        }
+        [data-composition-id="s1-split-hook"] .s1-kicker-old {
+          background: #ffffff;
+          color: #373b4a;
+          border: 2px solid #9aa2b6;
+        }
+        [data-composition-id="s1-split-hook"] .s1-kicker-zensy {
+          background: #c80053;
+          color: #ffffff;
+        }
+        [data-composition-id="s1-split-hook"] .s1-h1 {
+          margin: 0;
+          font-family: "InterDisplay", sans-serif;
+          font-size: 62px;
+          font-weight: 600;
+          line-height: 1.06;
+          letter-spacing: -0.025em;
+          color: #0e0e12;
+        }
+        [data-composition-id="s1-split-hook"] .s1-accent {
+          color: #c80053;
+        }
+        [data-composition-id="s1-split-hook"] .s1-friction-list {
+          display: flex;
+          flex-direction: column;
+          gap: 18px;
+        }
+        [data-composition-id="s1-split-hook"] .s1-friction-item {
+          background: #ffffff;
+          border: 2px solid #c3c9d9;
+          border-radius: 20px;
+          padding: 20px 24px;
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 16px;
+          box-shadow: 0 10px 26px rgba(14, 14, 18, 0.06);
+        }
+        [data-composition-id="s1-split-hook"] .s1-friction-label {
+          font-size: 28px;
+          font-weight: 600;
+          color: #0e0e12;
+        }
+        [data-composition-id="s1-split-hook"] .s1-friction-cost {
+          font-size: 28px;
+          font-weight: 600;
+          color: #991b1b;
+          background: #fee2e2;
+          padding: 6px 14px;
+          border-radius: 12px;
+          white-space: nowrap;
+        }
+        [data-composition-id="s1-split-hook"] .s1-wallet-pill {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          background: #ffffff;
+          border: 3px solid #c80053;
+          border-radius: 24px;
+          padding: 20px 28px;
+          box-shadow: 0 18px 42px rgba(200, 0, 83, 0.14);
+        }
+        [data-composition-id="s1-split-hook"] .s1-wallet-title {
+          font-size: 30px;
+          font-weight: 600;
+          color: #373b4a;
+        }
+        [data-composition-id="s1-split-hook"] .s1-wallet-val {
+          font-family: "InterDisplay", sans-serif;
+          font-size: 36px;
+          font-weight: 600;
+          color: #0e0e12;
+        }
+        [data-composition-id="s1-split-hook"] .s1-screen-frame {
+          width: 100%;
+          height: 520px;
+          border-radius: 28px;
+          overflow: hidden;
+          border: 2px solid #cbd2e1;
+          background: #ffffff;
+          box-shadow: 0 24px 56px rgba(14, 14, 18, 0.14);
+          position: relative;
+        }
+        [data-composition-id="s1-split-hook"] .s1-screen-img {
+          width: 100%;
+          height: 100%;
+          object-fit: cover;
+          object-position: top center;
+          display: block;
+        }
+        [data-composition-id="s1-split-hook"] .s1-cursor {
+          position: absolute;
+          right: 120px;
+          top: 280px;
+          width: 56px;
+          height: 56px;
+          pointer-events: none;
+          z-index: 20;
+        }
+        [data-composition-id="s1-split-hook"] .s1-sweep-wipe {
+          position: absolute;
+          inset: 0;
+          background: #f2f4f9;
+          z-index: 30;
+          pointer-events: none;
+        }</style><style data-hf-scene="s2-supers-hipervale">[data-composition-id="s2-supers-hipervale"] [data-hf-authored-id="root"] {
+          position: absolute;
+          inset: 0;
+          width: 100%;
+          height: 100%;
+          overflow: hidden;
+          background: #f2f4f9;
+          color: #0e0e12;
+          font-family: "Inter", sans-serif;
+        }
+        [data-composition-id="s2-supers-hipervale"] .s2-wrap {
+          position: absolute;
+          inset: 0;
+          padding: 72px 96px;
+          display: flex;
+          align-items: center;
+          gap: 56px;
+        }
+        [data-composition-id="s2-supers-hipervale"] .s2-copy {
+          width: 41%;
+          display: flex;
+          flex-direction: column;
+          gap: 24px;
+        }
+        [data-composition-id="s2-supers-hipervale"] .s2-eyebrow {
+          display: inline-flex;
+          align-self: flex-start;
+          background: #ffffff;
+          border: 2px solid #c80053;
+          color: #c80053;
+          padding: 8px 20px;
+          border-radius: 999px;
+          font-size: 28px;
+          font-weight: 600;
+        }
+        [data-composition-id="s2-supers-hipervale"] .s2-h1 {
+          margin: 0;
+          font-family: "InterDisplay", sans-serif;
+          font-size: 66px;
+          font-weight: 600;
+          line-height: 1.06;
+          letter-spacing: -0.025em;
+          color: #0e0e12;
+        }
+        [data-composition-id="s2-supers-hipervale"] .s2-accent {
+          color: #c80053;
+        }
+        [data-composition-id="s2-supers-hipervale"] .s2-stat-stack {
+          display: flex;
+          flex-direction: column;
+          gap: 16px;
+        }
+        [data-composition-id="s2-supers-hipervale"] .s2-stat-card {
+          background: #ffffff;
+          border: 2px solid #cbd2e1;
+          border-radius: 22px;
+          padding: 20px 24px;
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          box-shadow: 0 12px 30px rgba(14, 14, 18, 0.08);
+        }
+        [data-composition-id="s2-supers-hipervale"] .s2-stat-card-hi {
+          border-color: #065f46;
+          background: #dcfce7;
+        }
+        [data-composition-id="s2-supers-hipervale"] .s2-stat-k {
+          font-size: 28px;
+          font-weight: 600;
+          color: #0e0e12;
+        }
+        [data-composition-id="s2-supers-hipervale"] .s2-stat-v {
+          font-family: "InterDisplay", sans-serif;
+          font-size: 34px;
+          font-weight: 600;
+          color: #c80053;
+          white-space: nowrap;
+        }
+        [data-composition-id="s2-supers-hipervale"] .s2-stat-v-ok {
+          color: #065f46;
+        }
+        [data-composition-id="s2-supers-hipervale"] .s2-visual {
+          width: 59%;
+          height: 880px;
+          border-radius: 30px;
+          overflow: hidden;
+          border: 3px solid #cbd2e1;
+          background: #ffffff;
+          box-shadow: 0 28px 64px rgba(14, 14, 18, 0.14);
+          position: relative;
+        }
+        [data-composition-id="s2-supers-hipervale"] .s2-screen {
+          width: 100%;
+          height: 100%;
+          object-fit: cover;
+          object-position: top center;
+          display: block;
+        }
+        [data-composition-id="s2-supers-hipervale"] .s2-ribbon {
+          position: absolute;
+          left: 28px;
+          right: 28px;
+          bottom: 28px;
+          background: #0e0e12;
+          color: #ffffff;
+          border-radius: 20px;
+          padding: 20px 26px;
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 16px;
+          box-shadow: 0 18px 40px rgba(14, 14, 18, 0.28);
+        }
+        [data-composition-id="s2-supers-hipervale"] .s2-ribbon-text {
+          font-size: 28px;
+          font-weight: 600;
+          color: #ffffff;
+        }
+        [data-composition-id="s2-supers-hipervale"] .s2-ribbon-pill {
+          background: #c80053;
+          color: #ffffff;
+          padding: 8px 18px;
+          border-radius: 999px;
+          font-size: 28px;
+          font-weight: 600;
+          white-space: nowrap;
+        }</style><style data-hf-scene="s3-bebidas-zona">[data-composition-id="s3-bebidas-zona"] [data-hf-authored-id="root"] {
+          position: absolute;
+          inset: 0;
+          width: 100%;
+          height: 100%;
+          overflow: hidden;
+          background: #f2f4f9;
+          color: #0e0e12;
+          font-family: "Inter", sans-serif;
+        }
+        [data-composition-id="s3-bebidas-zona"] .s3-wrap {
+          position: absolute;
+          inset: 0;
+          padding: 72px 96px;
+          display: flex;
+          align-items: center;
+          gap: 54px;
+        }
+        [data-composition-id="s3-bebidas-zona"] .s3-visual {
+          width: 57%;
+          height: 890px;
+          border-radius: 30px;
+          overflow: hidden;
+          border: 3px solid #c80053;
+          background: #ffffff;
+          box-shadow: 0 28px 66px rgba(14, 14, 18, 0.15);
+          position: relative;
+        }
+        [data-composition-id="s3-bebidas-zona"] .s3-img {
+          width: 100%;
+          height: 100%;
+          object-fit: contain;
+          object-position: top center;
+          background: #ffffff;
+          display: block;
+        }
+        [data-composition-id="s3-bebidas-zona"] .s3-right {
+          width: 43%;
+          display: flex;
+          flex-direction: column;
+          gap: 22px;
+        }
+        [data-composition-id="s3-bebidas-zona"] .s3-badge {
+          display: inline-flex;
+          align-self: flex-start;
+          background: #c80053;
+          color: #ffffff;
+          padding: 8px 20px;
+          border-radius: 999px;
+          font-size: 28px;
+          font-weight: 600;
+        }
+        [data-composition-id="s3-bebidas-zona"] .s3-h1 {
+          margin: 0;
+          font-family: "InterDisplay", sans-serif;
+          font-size: 62px;
+          font-weight: 600;
+          line-height: 1.07;
+          letter-spacing: -0.025em;
+          color: #0e0e12;
+        }
+        [data-composition-id="s3-bebidas-zona"] .s3-accent {
+          color: #c80053;
+        }
+        [data-composition-id="s3-bebidas-zona"] .s3-compare {
+          display: flex;
+          flex-direction: column;
+          gap: 16px;
+        }
+        [data-composition-id="s3-bebidas-zona"] .s3-row {
+          background: #ffffff;
+          border: 2px solid #cbd2e1;
+          border-radius: 20px;
+          padding: 18px 22px;
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 12px;
+        }
+        [data-composition-id="s3-bebidas-zona"] .s3-row-bad {
+          background: #fee2e2;
+          border-color: #991b1b;
+        }
+        [data-composition-id="s3-bebidas-zona"] .s3-row-win {
+          background: #dcfce7;
+          border-color: #065f46;
+        }
+        [data-composition-id="s3-bebidas-zona"] .s3-row-label {
+          font-size: 28px;
+          font-weight: 600;
+          color: #0e0e12;
+        }
+        [data-composition-id="s3-bebidas-zona"] .s3-row-bad .s3-row-label {
+          color: #991b1b;
+        }
+        [data-composition-id="s3-bebidas-zona"] .s3-row-win .s3-row-label {
+          color: #065f46;
+        }
+        [data-composition-id="s3-bebidas-zona"] .s3-row-price {
+          font-family: "InterDisplay", sans-serif;
+          font-size: 32px;
+          font-weight: 600;
+          white-space: nowrap;
+          color: #0e0e12;
+        }
+        [data-composition-id="s3-bebidas-zona"] .s3-row-bad .s3-row-price {
+          color: #991b1b;
+          text-decoration: line-through;
+        }
+        [data-composition-id="s3-bebidas-zona"] .s3-row-win .s3-row-price {
+          color: #065f46;
+        }
+        [data-composition-id="s3-bebidas-zona"] .s3-saving {
+          background: #0e0e12;
+          color: #ffffff;
+          border-radius: 22px;
+          padding: 20px 24px;
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+        }
+        [data-composition-id="s3-bebidas-zona"] .s3-saving-l {
+          font-size: 28px;
+          font-weight: 600;
+        }
+        [data-composition-id="s3-bebidas-zona"] .s3-saving-v {
+          font-family: "InterDisplay", sans-serif;
+          font-size: 38px;
+          font-weight: 600;
+          color: #86efac;
+          white-space: nowrap;
+        }</style><style data-hf-scene="s4-vision-voz-sala">[data-composition-id="s4-vision-voz-sala"] [data-hf-authored-id="root"] {
+          position: absolute;
+          inset: 0;
+          width: 100%;
+          height: 100%;
+          overflow: hidden;
+          background: #f2f4f9;
+          color: #0e0e12;
+          font-family: "Inter", sans-serif;
+        }
+        [data-composition-id="s4-vision-voz-sala"] .s4-wrap {
+          position: absolute;
+          inset: 0;
+          padding: 64px 96px;
+          display: flex;
+          flex-direction: column;
+          gap: 30px;
+        }
+        [data-composition-id="s4-vision-voz-sala"] .s4-top {
+          display: flex;
+          justify-content: space-between;
+          align-items: flex-end;
+          gap: 32px;
+        }
+        [data-composition-id="s4-vision-voz-sala"] .s4-h1 {
+          margin: 0;
+          font-family: "InterDisplay", sans-serif;
+          font-size: 62px;
+          font-weight: 600;
+          line-height: 1.06;
+          letter-spacing: -0.025em;
+          color: #0e0e12;
+        }
+        [data-composition-id="s4-vision-voz-sala"] .s4-accent {
+          color: #c80053;
+        }
+        [data-composition-id="s4-vision-voz-sala"] .s4-voice-pill {
+          display: inline-flex;
+          align-items: center;
+          gap: 14px;
+          background: #0e0e12;
+          color: #ffffff;
+          padding: 16px 26px;
+          border-radius: 999px;
+          font-size: 28px;
+          font-weight: 600;
+          white-space: nowrap;
+        }
+        [data-composition-id="s4-vision-voz-sala"] .s4-dot {
+          width: 16px;
+          height: 16px;
+          border-radius: 999px;
+          background: #ff3b8d;
+        }
+        [data-composition-id="s4-vision-voz-sala"] .s4-asym {
+          flex: 1;
+          display: flex;
+          gap: 34px;
+          min-height: 0;
+        }
+        [data-composition-id="s4-vision-voz-sala"] .s4-col-left {
+          width: 46%;
+          display: flex;
+          flex-direction: column;
+          gap: 24px;
+        }
+        [data-composition-id="s4-vision-voz-sala"] .s4-photo-card {
+          flex: 1;
+          background: #ffffff;
+          border: 2px solid #cbd2e1;
+          border-radius: 26px;
+          overflow: hidden;
+          display: flex;
+          flex-direction: column;
+          box-shadow: 0 20px 44px rgba(14, 14, 18, 0.11);
+        }
+        [data-composition-id="s4-vision-voz-sala"] .s4-photo-wrap {
+          height: 310px;
+          overflow: hidden;
+          position: relative;
+        }
+        [data-composition-id="s4-vision-voz-sala"] .s4-photo-img {
+          width: 100%;
+          height: 100%;
+          object-fit: cover;
+          display: block;
+        }
+        [data-composition-id="s4-vision-voz-sala"] .s4-photo-cap {
+          padding: 16px 24px 20px;
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+        }
+        [data-composition-id="s4-vision-voz-sala"] .s4-cap-title {
+          font-size: 30px;
+          font-weight: 600;
+          color: #0e0e12;
+        }
+        [data-composition-id="s4-vision-voz-sala"] .s4-cap-sub {
+          font-size: 28px;
+          color: #373b4a;
+        }
+        [data-composition-id="s4-vision-voz-sala"] .s4-room-banner {
+          background: #dcfce7;
+          border: 2px solid #065f46;
+          border-radius: 24px;
+          padding: 22px 26px;
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 16px;
+        }
+        [data-composition-id="s4-vision-voz-sala"] .s4-room-t {
+          font-size: 28px;
+          font-weight: 600;
+          color: #065f46;
+        }
+        [data-composition-id="s4-vision-voz-sala"] .s4-room-b {
+          background: #065f46;
+          color: #ffffff;
+          padding: 8px 16px;
+          border-radius: 999px;
+          font-size: 28px;
+          font-weight: 600;
+          white-space: nowrap;
+        }
+        [data-composition-id="s4-vision-voz-sala"] .s4-col-right {
+          width: 54%;
+          display: flex;
+          flex-direction: column;
+          gap: 22px;
+        }
+        [data-composition-id="s4-vision-voz-sala"] .s4-repair-strip {
+          display: flex;
+          gap: 20px;
+          align-items: center;
+          background: #ffffff;
+          border: 2px solid #c80053;
+          border-radius: 24px;
+          padding: 16px 20px;
+        }
+        [data-composition-id="s4-vision-voz-sala"] .s4-thumb-wrap {
+          width: 164px;
+          height: 124px;
+          border-radius: 16px;
+          overflow: hidden;
+          flex-shrink: 0;
+        }
+        [data-composition-id="s4-vision-voz-sala"] .s4-thumb {
+          width: 100%;
+          height: 100%;
+          object-fit: cover;
+          display: block;
+        }
+        [data-composition-id="s4-vision-voz-sala"] .s4-repair-txt {
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+        }
+        [data-composition-id="s4-vision-voz-sala"] .s4-ui-frame {
+          flex: 1;
+          border-radius: 26px;
+          overflow: hidden;
+          border: 2px solid #cbd2e1;
+          background: #ffffff;
+          box-shadow: 0 22px 50px rgba(14, 14, 18, 0.12);
+        }
+        [data-composition-id="s4-vision-voz-sala"] .s4-ui-img {
+          width: 100%;
+          height: 100%;
+          object-fit: cover;
+          object-position: top center;
+          display: block;
+        }</style><style data-hf-scene="s5-antiquishing">[data-composition-id="s5-antiquishing"] [data-hf-authored-id="root"] {
+          position: absolute;
+          inset: 0;
+          width: 100%;
+          height: 100%;
+          overflow: hidden;
+          background: #f2f4f9;
+          color: #0e0e12;
+          font-family: "Inter", sans-serif;
+        }
+        [data-composition-id="s5-antiquishing"] .s5-wrap {
+          position: absolute;
+          inset: 0;
+          padding: 72px 96px;
+          display: flex;
+          flex-direction: column;
+          justify-content: center;
+          gap: 34px;
+        }
+        [data-composition-id="s5-antiquishing"] .s5-head {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 28px;
+        }
+        [data-composition-id="s5-antiquishing"] .s5-eyebrow {
+          display: inline-flex;
+          align-self: flex-start;
+          background: #fee2e2;
+          border: 2px solid #991b1b;
+          color: #991b1b;
+          padding: 10px 22px;
+          border-radius: 999px;
+          font-size: 28px;
+          font-weight: 600;
+        }
+        [data-composition-id="s5-antiquishing"] .s5-h1 {
+          margin: 14px 0 0;
+          font-family: "InterDisplay", sans-serif;
+          font-size: 66px;
+          font-weight: 600;
+          line-height: 1.06;
+          letter-spacing: -0.025em;
+          color: #0e0e12;
+        }
+        [data-composition-id="s5-antiquishing"] .s5-danger {
+          color: #991b1b;
+        }
+        [data-composition-id="s5-antiquishing"] .s5-grid {
+          display: flex;
+          gap: 44px;
+          align-items: stretch;
+        }
+        [data-composition-id="s5-antiquishing"] .s5-threat {
+          width: 40%;
+          background: #ffffff;
+          border: 3px solid #991b1b;
+          border-radius: 28px;
+          padding: 32px;
+          display: flex;
+          flex-direction: column;
+          justify-content: space-between;
+          gap: 22px;
+          box-shadow: 0 22px 50px rgba(153, 27, 27, 0.14);
+        }
+        [data-composition-id="s5-antiquishing"] .s5-threat-top {
+          display: flex;
+          flex-direction: column;
+          gap: 14px;
+        }
+        [data-composition-id="s5-antiquishing"] .s5-tag-red {
+          display: inline-flex;
+          align-self: flex-start;
+          background: #991b1b;
+          color: #ffffff;
+          padding: 8px 18px;
+          border-radius: 12px;
+          font-size: 28px;
+          font-weight: 600;
+        }
+        [data-composition-id="s5-antiquishing"] .s5-threat-h {
+          font-family: "InterDisplay", sans-serif;
+          font-size: 36px;
+          font-weight: 600;
+          color: #0e0e12;
+          line-height: 1.2;
+        }
+        [data-composition-id="s5-antiquishing"] .s5-threat-d {
+          font-size: 28px;
+          color: #373b4a;
+          line-height: 1.38;
+        }
+        [data-composition-id="s5-antiquishing"] .s5-safe-pill {
+          background: #dcfce7;
+          border: 2px solid #065f46;
+          color: #065f46;
+          border-radius: 18px;
+          padding: 18px 22px;
+          font-size: 28px;
+          font-weight: 600;
+        }
+        [data-composition-id="s5-antiquishing"] .s5-proof {
+          width: 60%;
+          display: flex;
+          flex-direction: column;
+          gap: 22px;
+          justify-content: center;
+        }
+        [data-composition-id="s5-antiquishing"] .s5-screen-box {
+          border-radius: 28px;
+          overflow: hidden;
+          border: 3px solid #991b1b;
+          background: #ffffff;
+          box-shadow: 0 28px 64px rgba(153, 27, 27, 0.18);
+        }
+        [data-composition-id="s5-antiquishing"] .s5-screen-img {
+          width: 100%;
+          height: auto;
+          display: block;
+        }
+        [data-composition-id="s5-antiquishing"] .s5-verify-bar {
+          background: #0e0e12;
+          color: #ffffff;
+          border-radius: 22px;
+          padding: 22px 28px;
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 16px;
+        }
+        [data-composition-id="s5-antiquishing"] .s5-verify-t {
+          font-size: 28px;
+          font-weight: 600;
+          color: #ffffff;
+        }
+        [data-composition-id="s5-antiquishing"] .s5-verify-ok {
+          background: #dcfce7;
+          color: #065f46;
+          padding: 8px 18px;
+          border-radius: 999px;
+          font-size: 28px;
+          font-weight: 600;
+          white-space: nowrap;
+        }</style><style data-hf-scene="s6-zensy-pay-siat">[data-composition-id="s6-zensy-pay-siat"] [data-hf-authored-id="root"] {
+          position: absolute;
+          inset: 0;
+          width: 100%;
+          height: 100%;
+          overflow: hidden;
+          background: #f2f4f9;
+          color: #0e0e12;
+          font-family: "Inter", sans-serif;
+        }
+        [data-composition-id="s6-zensy-pay-siat"] .s6-wrap {
+          position: absolute;
+          inset: 0;
+          padding: 72px 96px;
+          display: flex;
+          align-items: center;
+          gap: 56px;
+        }
+        [data-composition-id="s6-zensy-pay-siat"] .s6-left {
+          width: 46%;
+          display: flex;
+          flex-direction: column;
+          gap: 24px;
+        }
+        [data-composition-id="s6-zensy-pay-siat"] .s6-eye {
+          display: inline-flex;
+          align-self: flex-start;
+          background: #c80053;
+          color: #ffffff;
+          padding: 10px 22px;
+          border-radius: 999px;
+          font-size: 28px;
+          font-weight: 600;
+        }
+        [data-composition-id="s6-zensy-pay-siat"] .s6-h1 {
+          margin: 0;
+          font-family: "InterDisplay", sans-serif;
+          font-size: 64px;
+          font-weight: 600;
+          line-height: 1.06;
+          letter-spacing: -0.025em;
+          color: #0e0e12;
+        }
+        [data-composition-id="s6-zensy-pay-siat"] .s6-accent {
+          color: #c80053;
+        }
+        [data-composition-id="s6-zensy-pay-siat"] .s6-pills {
+          display: flex;
+          flex-direction: column;
+          gap: 16px;
+        }
+        [data-composition-id="s6-zensy-pay-siat"] .s6-pill {
+          background: #ffffff;
+          border: 2px solid #cbd2e1;
+          border-radius: 20px;
+          padding: 18px 24px;
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 14px;
+        }
+        [data-composition-id="s6-zensy-pay-siat"] .s6-pill-ok {
+          background: #dcfce7;
+          border-color: #065f46;
+        }
+        [data-composition-id="s6-zensy-pay-siat"] .s6-pill-k {
+          font-size: 28px;
+          font-weight: 600;
+          color: #0e0e12;
+        }
+        [data-composition-id="s6-zensy-pay-siat"] .s6-pill-v {
+          font-family: "InterDisplay", sans-serif;
+          font-size: 30px;
+          font-weight: 600;
+          color: #c80053;
+          white-space: nowrap;
+        }
+        [data-composition-id="s6-zensy-pay-siat"] .s6-pill-ok .s6-pill-k,
+        [data-composition-id="s6-zensy-pay-siat"] .s6-pill-ok .s6-pill-v {
+          color: #065f46;
+        }
+        [data-composition-id="s6-zensy-pay-siat"] .s6-right {
+          width: 54%;
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          justify-content: center;
+          position: relative;
+        }
+        [data-composition-id="s6-zensy-pay-siat"] .s6-modal-frame {
+          width: 100%;
+          height: 860px;
+          border-radius: 34px;
+          overflow: hidden;
+          border: 3px solid #065f46;
+          background: #ffffff;
+          box-shadow: 0 32px 72px rgba(14, 14, 18, 0.18);
+          position: relative;
+        }
+        [data-composition-id="s6-zensy-pay-siat"] .s6-modal-img {
+          width: 100%;
+          height: 100%;
+          object-fit: cover;
+          object-position: center center;
+          display: block;
+        }
+        [data-composition-id="s6-zensy-pay-siat"] .s6-stamp {
+          position: absolute;
+          right: 28px;
+          bottom: 28px;
+          background: #065f46;
+          color: #ffffff;
+          border-radius: 20px;
+          padding: 16px 26px;
+          font-family: "InterDisplay", sans-serif;
+          font-size: 30px;
+          font-weight: 600;
+          box-shadow: 0 16px 36px rgba(6, 95, 70, 0.35);
+        }</style><style data-hf-scene="s7-end-card">[data-composition-id="s7-end-card"] [data-hf-authored-id="root"] {
+          position: absolute;
+          inset: 0;
+          width: 100%;
+          height: 100%;
+          overflow: hidden;
+          background: #f2f4f9;
+          color: #0e0e12;
+          font-family: "Inter", sans-serif;
+        }
+        [data-composition-id="s7-end-card"] .s7-center {
+          position: absolute;
+          inset: 0;
+          padding: 108px 192px;
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          justify-content: center;
+          gap: 36px;
+          text-align: center;
+        }
+        [data-composition-id="s7-end-card"] .s7-lockup {
+          display: inline-flex;
+          align-items: center;
+          gap: 28px;
+          background: #ffffff;
+          border: 3px solid #cbd2e1;
+          border-radius: 36px;
+          padding: 26px 46px;
+          box-shadow: 0 26px 64px rgba(14, 14, 18, 0.12);
+        }
+        [data-composition-id="s7-end-card"] .s7-icon {
+          width: 96px;
+          height: 96px;
+          border-radius: 24px;
+          display: block;
+        }
+        [data-composition-id="s7-end-card"] .s7-wordmark {
+          font-family: "InterDisplay", sans-serif;
+          font-size: 62px;
+          font-weight: 600;
+          letter-spacing: -0.025em;
+          color: #0e0e12;
+        }
+        [data-composition-id="s7-end-card"] .s7-wordmark-accent {
+          color: #c80053;
+        }
+        [data-composition-id="s7-end-card"] .s7-claim {
+          margin: 0;
+          font-family: "InterDisplay", sans-serif;
+          font-size: 56px;
+          font-weight: 600;
+          line-height: 1.12;
+          letter-spacing: -0.02em;
+          color: #0e0e12;
+          max-width: 1280px;
+        }
+        [data-composition-id="s7-end-card"] .s7-rule {
+          width: 480px;
+          height: 4px;
+          background: #c80053;
+          border-radius: 999px;
+        }
+        [data-composition-id="s7-end-card"] .s7-cta {
+          display: inline-flex;
+          align-items: center;
+          gap: 18px;
+          background: #c80053;
+          color: #ffffff;
+          border-radius: 999px;
+          padding: 20px 40px;
+          font-size: 32px;
+          font-weight: 600;
+          box-shadow: 0 18px 42px rgba(200, 0, 83, 0.28);
+        }
+        [data-composition-id="s7-end-card"] .s7-meta {
+          font-size: 28px;
+          font-weight: 600;
+          color: #373b4a;
+        }</style><style data-hf-composition-variables="">:root {
+  --color-ground: #F2F4F9;
+  --color-ink: #0E0E12;
+  --color-accent: #C80053;
+  --color-ok: #065F46;
+  --font-display: InterDisplay;
+}
+
+[data-hf-var-scope="1"] {
+  --color-ground: #F2F4F9;
+  --color-ink: #0E0E12;
+  --color-accent: #C80053;
+  --color-ok: #065F46;
+  --font-display: InterDisplay;
+}</style>
+  
+<script data-hf-scoped-runtime="1">(function(){if(!window.__hfRunScopedComposition){window.__hfRunScopedComposition=function(window, __hfBaseGsap, __hfCompId, __hfTimelineCompId, __hfErrorLabel, __hfScopeOverride, __hfAuthoredRootId, __hfCompositionSrc, __hfAuthoredFn) {
+  if (!window.__hfSvgSelectorAliases) {
+    (function(window){ "use strict";(()=>{function q(e){return e?/[\w-]/.test(e)||e.charCodeAt(0)>=128:!1}function L(e){return e===" "||e==="	"||e===`
+`||e==="\r"||e==="\f"}var Y=/^[0-9a-fA-F]{1,6}/;function Z(e){let n=e>=55296&&e<=57343;return e===0||e>1114111||n?65533:e}function K(e,n){return e[n]==="\r"&&e[n+1]===`
+`?n+2:L(e[n])?n+1:n}function T(e,n){let t=e[n+1];if(t===void 0||/[\n\r\f]/.test(t))return null;let s=Y.exec(e.slice(n+1,n+7));if(!s)return{value:t,end:n+2};let r=Z(Number.parseInt(s[0],16));return{value:String.fromCodePoint(r),end:K(e,n+1+s[0].length)}}function ee(e,n){let t=r=>q(r)&&!/[0-9-]/.test(r),s=r=>e[r]==="\\"&&T(e,r)!==null;return e[n]==="-"?e[n+1]==="-"||t(e[n+1])||s(n+1):t(e[n])||s(n)}function C(e,n){let t=n;for(;e.startsWith("/*",t);){let s=e.indexOf("*/",t+2);t=s<0?e.length:s+2}return t}function I(e,n){let t=C(e,n);for(;L(e[t]);)t=C(e,t+1);return t}function y(e,n){if(!ee(e,n))return null;let t=n,s="";for(;t<e.length;){let r=e[t];if(r==="\\"){let i=T(e,t);if(!i)break;s+=i.value,t=i.end;continue}if(!q(r))break;s+=r,t+=1}return t===n?null:{value:s,end:t}}var $=45;function O(e){return e>=48&&e<=57}function ne(e){return e>=128||e===$||e===95||O(e)||e>=65&&e<=90||e>=97&&e<=122}function te(e,n){let t=e.charCodeAt(n);return t>=1&&t<=31||t===127?!0:O(t)?n===0||n===1&&e.charCodeAt(0)===$:!1}function x(e){let n="";for(let t=0;t<e.length;t+=1){let s=e.charCodeAt(t),r=e[t];s===0?n+="\uFFFD":te(e,t)?n+=`\\${s.toString(16)} `:t===0&&e.length===1&&s===$?n+=`\\${r}`:ne(s)?n+=r:n+=`\\${r}`}return n}var A=-1,R=-2,M=/\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[ \t\r\n\f])?|[\s\S])/y;function H(e){let n=e.length,t=new Int32Array(n+2).fill(A);for(let o=n-2;o>=0;o-=1)t[o]=e[o]==="*"&&e[o+1]==="/"?o:t[o+1];let s=o=>{let l=t[o+2];return l===A?A:l+2},r=(o,l,S)=>{let W=[],h=l,k;for(;;){if(h>=n){k=A;break}if(o[h]!==R){k=o[h];break}W.push(h);let w=S(h);if(typeof w!="number"){k=w[0];break}h=w}for(let w of W)o[w]=k;return k},i={'"':new Int32Array(n).fill(R),"'":new Int32Array(n).fill(R)},a=(o,l)=>r(i[o],l,S=>e[S]===o?[S]:e[S]==="\\"?S+1<n?S+2:[A]:S+1),f=o=>{let l=a(e[o],o+1);return l===A?A:l+1},g=o=>{let l=e[o];return l==="/"&&e[o+1]==="*"?s(o):l==='"'||l==="'"?f(o):l!=="\\"?o+1:o+1<n?o+2:A},m=new Int32Array(n).fill(R),p=o=>r(m,o,l=>{if(e[l]==="]")return[l];let S=g(l);return S===A?[A]:S}),c=o=>(M.lastIndex=o,M.test(e)?M.lastIndex:A),u=o=>{let l=p(o+1);return l===A?A:l+1},d=o=>{let l=e[o];return l==="/"?e[o+1]==="*"?s(o):A:l==="\\"?c(o):l==='"'||l==="'"?f(o):l==="["?u(o):A},b=[];for(let o=0;o<n;){let l=d(o);l===A?o+=1:(b.push([o,l]),o=l)}return b}function U(e){let n=new Array(e.length).fill(!0);for(let[t,s]of H(e))n.fill(!1,t,s);return n}function j(e){let n=[];if(!e.includes("#"))return n;let t=U(e);for(let s=0;s<e.length;s+=1){if(!t[s]||e[s]!=="#")continue;let r=y(e,s+1);r&&(n.push(r.value),s=r.end-1)}return n}function V(e,n,t){if(n.length===0||!e.includes("#"))return e;let s=new Set(n),r=U(e),i="",a=0;for(;a<e.length;){let f=r[a]&&e[a]==="#"?y(e,a+1):null;f&&s.has(f.value)?(i+=t(f.value,e.slice(a,f.end)),a=f.end):(i+=e[a],a+=1)}return i}function re(e){let n="";for(let t=0;t<e.length;t+=1){if(e[t]==="\\"){let s=e[t+1];if(s!==void 0&&/[\n\r\f]/.test(s)){t=K(e,t+1)-1;continue}let r=T(e,t);if(r){n+=r.value,t=r.end-1;continue}}n+=e[t]}return n}function F(e){return Array.from(e,n=>{let t=n.charCodeAt(0);return t===0?"\uFFFD":t<32||t===127||n==="<"?`\\${t.toString(16)} `:n==='"'||n==="\\"?`\\${n}`:n}).join("")}function se(e,n){return e?{kind:"any"}:n===void 0?{kind:"none"}:{kind:"named",prefix:n}}function ie(e,n){return e[n]==="|"&&e[n+1]!=="="}function oe(e,n){let t=e[n]==="*",s=t?{value:"*",end:n+1}:y(e,n),r=C(e,s?.end??n);if(!ie(e,r))return t?null:s?{token:s,namespace:{kind:"none"}}:null;let i=y(e,C(e,r+1));return i?{token:i,namespace:se(t,s?.value)}:null}function ae(e){if(e[0]!=="[")return null;let n=I(e,1),t=oe(e,n);if(!t)return null;let{token:s,namespace:r}=t;return{name:s.value,rawName:e.slice(n,s.end),namespace:r,end:s.end}}function ue(e,n){let t=/^(?:"((?:\\[\s\S]|[^"\\])*)"|'((?:\\[\s\S]|[^'\\])*)')/.exec(e.slice(n));return t?{value:re(t[1]??t[2]),end:n+t[0].length}:y(e,n)}function le(e,n){let t=I(e,n),s=y(e,t);if(s){if(!/^[is]$/i.test(s.value))return null;t=I(e,s.end)}return e[t]!=="]"||t!==e.length-1?null:{flag:s?.value}}function z(e){let n=ae(e);if(!n)return null;let t=I(e,n.end),r=["=","~=","|=","^=","$=","*="].find(f=>e.startsWith(f,t));if(!r)return null;let i=ue(e,I(e,t+r.length));if(!i)return null;let a=le(e,i.end);return a?{name:n.name,rawName:n.rawName,namespace:n.namespace,operator:r,value:i.value,flag:a.flag}:null}function _(e,n){let t="",s=0;for(let[r,i]of H(e))e[r]==="["&&(t+=e.slice(s,r)+n(e.slice(r,i)),s=i);return t+e.slice(s)}var fe="data-hf-svg-reference-aliases",v=e=>e.replace(/[A-Z]/g,n=>n.toLowerCase()),G=(e,n)=>JSON.stringify([v(e),n]),D=new WeakMap;function P(e,n,t){let s=e.get(n);s||e.set(n,s={all:[],lookups:new Map}),s.all.push(t)}function de(e,n){let{namespaceURI:t}=n;t===null&&P(e.unprefixed,v(n.name),n),P(e.anyNamespace,v(n.localName),n),P(e.inNamespace,G(n.localName,t),n)}function ge(e){let n=D.get(e);if(n)return n;n={everyRecordedId:new Set,renamedIdAlternatives:new Map,unprefixed:new Map,anyNamespace:new Map,inNamespace:new Map};let t=new Map,s=new Set;for(let r of e){if(r.name==="id"&&n.everyRecordedId.add(r.before),r.before===r.after)continue;let i=JSON.stringify([r.name,r.localName,r.namespaceURI,r.before,r.after]);if(s.has(i)||(s.add(i),de(n,r),r.name!=="id"))continue;let a=t.get(r.before);a||t.set(r.before,a=new Set([`#${x(r.before)}`])),a.add(`#${x(r.after)}`)}for(let[r,i]of t)n.renamedIdAlternatives.set(r,`:is(${[...i].join(", ")})`);return D.set(e,n),n}var me=e=>e,J=e=>e.split("").reverse().join(""),pe=/[ \t\r\n\f]+/;function Q(e,n,t){let s=e.lookups.get(n);if(s)return s;let r=e.all.map((i,a)=>[t(i.before),a]);return r.sort(([i],[a])=>i<a?-1:i>a?1:0),s={keys:r.map(([i])=>i),at:r.map(([,i])=>i)},e.lookups.set(n,s),s}function N({keys:e,at:n},t,s=!1){let r=0;for(let a=e.length;r<a;){let f=r+a>>>1;e[f]<t?r=f+1:a=f}let i=[];for(let a=r;a<e.length&&(s?e[a]===t:e[a].startsWith(t));a++)i.push(n[a]);return i}function be(e,n,t,s){let r=e.lookups.get(n);if(!r){r=new Map;for(let[i,a]of e.all.entries())for(let f of new Set(t(a.before).split(pe))){let g=r.get(f);g?g.push(i):r.set(f,[i])}e.lookups.set(n,r)}return r.get(s)??[]}var E=({entry:e,fold:n,id:t})=>Q(e,t("^="),n),Ae={"=":e=>N(E(e),e.value,!0),"^=":e=>N(E(e),e.value),"$=":({entry:e,value:n,fold:t,id:s})=>N(Q(e,s("$="),r=>J(t(r))),J(n)),"|=":e=>[...N(E(e),e.value,!0),...N(E(e),`${e.value}-`)],"~=":({entry:e,value:n,fold:t,id:s})=>be(e,s("~="),t,n),"*=":({entry:e,value:n,fold:t,chargeScan:s})=>e.all.flatMap((r,i)=>(s?.(r.before.length),t(r.before).includes(n)?[i]:[]))};function Se(e,{operator:n,value:t,flag:s},r){if(!t&&n!=="="&&n!=="|=")return[];let i=s?.toLowerCase()==="i",a=i?v:me,f=g=>i?`${g} i`:g;return Ae[n]({entry:e,value:a(t),fold:a,id:f,chargeScan:r})}function he(e,{name:n,namespace:t},s){if(t.kind==="none")return e.unprefixed.get(v(n));if(t.kind==="any")return e.anyNamespace.get(v(n));let r=s.get(t.prefix);return r===void 0?void 0:e.inNamespace.get(G(n,r))}function ye(e,n,t,s){let r=he(e,n,t);return r?Se(r,n,s).sort((i,a)=>i-a).map(i=>r.all[i]):[]}function B(e,n,t,s,r,i){let a=ge(t),f=c=>{let u=z(c);if(!u||u.namespace.kind==="named"!=(s!==void 0))return c;let{rawName:d,flag:b}=u,o=new Set([c]);for(let l of ye(a,u,s,i)){let S=`[${d}="${F(l.after)}"${b?` ${b}`:""}]`;o.has(S)||(r?.(S.length+(o.size===1?7:2)),o.add(S))}return o.size===1?c:`:is(${[...o].join(", ")})`};if(s)return _(e,f);let g=new Map(n.map(({id:c,replacement:u})=>[c,u])),m=j(e).filter(c=>g.has(c)||a.renamedIdAlternatives.has(c)),p=V(e,m,(c,u)=>{let d=g.get(c)??a.renamedIdAlternatives.get(c);return r?.(d.length-u.length),d});return _(p,f)}function ve(e,n,t=!0){let s=[],i=(t?[...e.querySelectorAll(`[${n}]`)]:[]).map(f=>f.getAttribute(n)),a=e.getAttribute?.(n);a&&i.unshift(a);for(let f of i){let g;try{g=JSON.parse(f)}catch{continue}if(!Array.isArray(g))continue;let m=g;for(let p of m){if(!ke(p))continue;let{name:c,localName:u,namespaceURI:d,before:b,after:o}=p;s.push({name:c,localName:u,namespaceURI:d,before:b,after:o})}}return s}function ke(e){if(!e||typeof e!="object")return!1;let{name:n,localName:t,namespaceURI:s,before:r,after:i}=e;return typeof n=="string"&&typeof t=="string"&&(s===null||typeof s=="string")&&typeof r=="string"&&typeof i=="string"}function we(e){let n=[],t=[],s=!1,r,i=new WeakMap,a=(m,p)=>{for(let c of m){if("selectorText"in c){let u=c,d=i.get(u),b=u.selectorText,o=d?.applied===b?d.authored:b,l=B(o,[],t,p);l!==b&&(u.selectorText=l),l===o?i.delete(u):i.set(u,{authored:o,applied:u.selectorText})}"cssRules"in c&&a(c.cssRules,p)}},f=()=>{if(t.length)for(let m of e.document.styleSheets){let p;try{p=m.cssRules}catch{continue}let c=new Map;for(let u of p){if(!("namespaceURI"in u))continue;let{prefix:d,namespaceURI:b}=u;d&&c.set(d,b||null)}c.size&&a(p,c)}},g={rewrite:(m,p=[])=>{if(typeof m!="string"||!m.includes("#")&&!m.includes("["))return m;let c=B(m,p.length?[...p,...n]:n,t);if(c!==m){if(!r){let u=e.document.createElement("div");r=u.matches.bind(u)}r(m)}return c},refresh(){t=ve(e.document,fe).filter(u=>u.before!==u.after);let m=new Set(t.filter(u=>u.name==="id").map(u=>u.before)),p=new Set;n=[];for(let u of e.document.querySelectorAll("[data-hf-authored-id][id]")){let d=u.getAttribute("data-hf-authored-id");if(!d||d===u.id||p.has(d)||m.has(d))continue;p.add(d);let b=F(d);n.push({id:d,replacement:`:is(#${x(d)}, [data-hf-authored-id="${b}"])`})}if(f(),s||!n.length&&!t.length)return;let c=e.Element.prototype;c.querySelector=new Proxy(c.querySelector,{apply(u,d,b){return Reflect.apply(u,d,[g.rewrite(b[0])])}}),c.querySelectorAll=new Proxy(c.querySelectorAll,{apply(u,d,b){return Reflect.apply(u,d,[g.rewrite(b[0])])}}),s=!0}};e.__hfSvgSelectorAliases=g,g.refresh()}function X(){let e=window;e.__hfSvgSelectorAliases||we(e)}X();})();
+ })(window);
+  }
+  var __hfAuthoredRootAttr = "data-hf-authored-id";
+  var __hfEscapeAttr = function(value) {
+    return (value + "").replace(/\\/g, "\\\\").replace(/"/g, "\\\"");
+  };
+  var __hfEscapeRegExp = function(value) {
+    return (value + "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  };
+  var __hfRootSelector = __hfScopeOverride || (__hfCompId
+    ? '[data-composition-id="' + __hfEscapeAttr(__hfCompId) + '"]'
+    : "");
+  var __hfRoot = null;
+  var __hfEscComp = __hfEscapeRegExp(__hfCompId);
+  var __hfRootSelectorPattern = '\\[\\s*data-composition-id\\s*=\\s*(?:"' + __hfEscComp + '"|\'' + __hfEscComp + '\')\\s*\\]';
+  var __hfEscTlComp = __hfEscapeRegExp(__hfTimelineCompId);
+  var __hfTimelineRootSelectorPattern = '\\[\\s*data-composition-id\\s*=\\s*(?:"' + __hfEscTlComp + '"|\'' + __hfEscTlComp + '\')\\s*\\]';
+  var __hfTimingSelectorPattern = "\\s*\\[\\s*data-(?:start|duration)\\s*=\\s*(?:\"[^\"]*\"|'[^']*')\\s*\\]";
+  var __hfAuthoredRootSelector = __hfAuthoredRootId
+    ? "[" + __hfAuthoredRootAttr + '="' + __hfEscapeAttr(__hfAuthoredRootId) + '"]'
+    : "";
+  var __hfAuthoredRootEntries = __hfAuthoredRootSelector
+    ? [{ id: __hfAuthoredRootId, replacement: __hfAuthoredRootSelector }]
+    : [];
+  var __hfRootSelectorText = function() { return __hfRootSelector; };
+  var __hfNormalizeSelector = function(selector) {
+    if (!__hfCompId || typeof selector !== "string") return selector;
+    var normalized = selector
+      .replace(new RegExp(__hfRootSelectorPattern + '(?:' + __hfTimingSelectorPattern + ')+', 'g'), __hfRootSelectorText)
+      .replace(new RegExp('(?:' + __hfTimingSelectorPattern + ')+' + __hfRootSelectorPattern, 'g'), __hfRootSelectorText)
+      .replace(new RegExp(__hfRootSelectorPattern, 'g'), __hfRootSelectorText);
+    if (__hfTimelineCompId !== __hfCompId) {
+      normalized = normalized.replace(new RegExp(__hfTimelineRootSelectorPattern, 'g'), __hfRootSelectorText);
+    }
+    return window.__hfSvgSelectorAliases.rewrite(normalized, __hfAuthoredRootEntries);
+  };
+  var __hfFindRoot = function() {
+    if (!__hfRoot && __hfRootSelector) {
+      __hfRoot = window.document.querySelector(__hfRootSelector);
+    }
+    return __hfRoot;
+  };
+  var __hfContains = function(node) {
+    var root = __hfFindRoot();
+    return !root || node === root || root.contains(node);
+  };
+  var __hfQueryAll = function(selector) {
+    var root = __hfFindRoot();
+    if (!root || typeof selector !== "string") {
+      return window.document.querySelectorAll(selector);
+    }
+    return Array.prototype.filter.call(window.document.querySelectorAll(__hfNormalizeSelector(selector)), function(node) {
+      return __hfContains(node);
+    });
+  };
+  var __hfQueryOne = function(selector) {
+    var matches = __hfQueryAll(selector);
+    return matches[0] || null;
+  };
+  var __hfGetElementById = function(id) {
+    var found = window.document.getElementById(id);
+    if (found && __hfContains(found)) return found;
+    var root = __hfFindRoot();
+    if (!root) return found || null;
+    var idValue = id + "";
+    if (__hfAuthoredRootId && __hfAuthoredRootId === idValue && root.getAttribute && root.getAttribute(__hfAuthoredRootAttr) === idValue) {
+      return root;
+    }
+    if (root.id === idValue) return root;
+    if (typeof root.querySelector !== "function") return null;
+    try {
+      var authoredRootMatch = root.querySelector('[' + __hfAuthoredRootAttr + '="' + __hfEscapeAttr(idValue) + '"]');
+      if (authoredRootMatch) return authoredRootMatch;
+    } catch {}
+    if (typeof CSS !== "undefined" && CSS && typeof CSS.escape === "function") {
+      try {
+        return root.querySelector("#" + CSS.escape(idValue)) || null;
+      } catch {}
+    }
+    try {
+      return root.querySelector('[id="' + __hfEscapeAttr(idValue) + '"]') || null;
+    } catch {}
+    return null;
+  };
+  var __hfScopedDocument = typeof Proxy === "function"
+    ? new Proxy(window.document, {
+        get: function(target, prop) {
+          if (prop === "querySelector") return __hfQueryOne;
+          if (prop === "querySelectorAll") return __hfQueryAll;
+          if (prop === "getElementById") return __hfGetElementById;
+          var value = Reflect.get(target, prop, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      })
+    : window.document;
+  var __hfTimelineRegistryProxy = null;
+  var __hfGetTimelineRegistry = function() {
+    window.__timelines = window.__timelines || {};
+    if (!__hfCompId || __hfCompId === __hfTimelineCompId || typeof Proxy !== "function") {
+      return window.__timelines;
+    }
+    if (!__hfTimelineRegistryProxy) {
+      __hfTimelineRegistryProxy = new Proxy(window.__timelines, {
+        get: function(target, prop) {
+          if (prop !== __hfCompId) {
+            return Reflect.get(target, prop, target);
+          }
+          var runtimeValue = Reflect.get(target, __hfTimelineCompId, target);
+          return runtimeValue === undefined ? Reflect.get(target, prop, target) : runtimeValue;
+        },
+        set: function(target, prop, value) {
+          if (prop !== __hfCompId) {
+            return Reflect.set(target, prop, value, target);
+          }
+          var authoredValue = Reflect.get(target, __hfCompId, target);
+          var ownsAuthored =
+            authoredValue === undefined ||
+            authoredValue === Reflect.get(target, __hfTimelineCompId, target);
+          var runtimeSet = Reflect.set(target, __hfTimelineCompId, value, target);
+          if (!ownsAuthored) return runtimeSet;
+          return Reflect.set(target, __hfCompId, value, target) && runtimeSet;
+        },
+      });
+    }
+    return __hfTimelineRegistryProxy;
+  };
+  var __hfBaseHyperframes = window.__hyperframes;
+  var __hfScopedHyperframes = !__hfBaseHyperframes
+    ? __hfBaseHyperframes
+    : Object.assign({}, __hfBaseHyperframes, {
+        assetUrl: function(path) {
+          var page = window.document.baseURI;
+          return new URL(path, __hfCompositionSrc ? new URL(__hfCompositionSrc, page) : page).href;
+        },
+        getVariables: function() {
+          var byComp = window.__hfVariablesByComp;
+          var scoped = byComp && __hfTimelineCompId ? byComp[__hfTimelineCompId] : null;
+          return scoped ? Object.assign({}, scoped) : {};
+        },
+      });
+  var __hfScopedWindow = typeof Proxy === "function"
+    ? new Proxy(window, {
+        get: function(target, prop) {
+          if (prop === "__timelines") return __hfGetTimelineRegistry();
+          if (prop === "__hyperframes") return __hfScopedHyperframes;
+          var value = Reflect.get(target, prop, target);
+          return typeof value === "function" && value.prototype === undefined
+            ? value.bind(target)
+            : value;
+        },
+        set: function(target, prop, value) {
+          if (prop === "__timelines") {
+            if (value === __hfTimelineRegistryProxy) return true;
+            target.__timelines = value || {};
+            __hfTimelineRegistryProxy = null;
+            return true;
+          }
+          return Reflect.set(target, prop, value, target);
+        },
+      })
+    : window;
+  var __hfResolveGsapTarget = function(target) {
+    if (typeof target !== "string" && !Array.isArray(target)) return target;
+    var resolved = typeof target === "string" ? __hfQueryAll(target) : target.reduce(function(acc, item) {
+      if (typeof item === "string") {
+        return acc.concat(Array.prototype.slice.call(__hfQueryAll(item)));
+      }
+      acc.push(item);
+      return acc;
+    }, []);
+    if (!resolved.length) {
+      var originalTarget = String(target);
+      resolved = [];
+      resolved.toString = function() { return originalTarget; };
+    }
+    return resolved;
+  };
+  var __hfScopeTimeline = function(timeline) {
+    if (!timeline || timeline.__hfScopedCompositionRoot === __hfFindRoot()) return timeline;
+    ["to", "from", "fromTo", "set"].forEach(function(method) {
+      var original = timeline[method];
+      if (typeof original !== "function") return;
+      timeline[method] = function(target) {
+        var args = Array.prototype.slice.call(arguments);
+        args[0] = __hfResolveGsapTarget(target);
+        return original.apply(timeline, args);
+      };
+    });
+    try {
+      Object.defineProperty(timeline, "__hfScopedCompositionRoot", {
+        value: __hfFindRoot(),
+        configurable: true,
+      });
+    } catch {}
+    return timeline;
+  };
+  var __hfScopedGsap = !__hfBaseGsap || typeof Proxy !== "function"
+    ? __hfBaseGsap
+    : new Proxy(__hfBaseGsap, {
+        get: function(target, prop) {
+          if (prop === "timeline") {
+            return function() {
+              return __hfScopeTimeline(target.timeline.apply(target, arguments));
+            };
+          }
+          if (prop === "to" || prop === "from" || prop === "fromTo" || prop === "set") {
+            return function(firstArg) {
+              var args = Array.prototype.slice.call(arguments);
+              args[0] = __hfResolveGsapTarget(firstArg);
+              return target[prop].apply(target, args);
+            };
+          }
+          if (prop === "utils" && target.utils && typeof Proxy === "function") {
+            return new Proxy(target.utils, {
+              get: function(utilsTarget, utilsProp) {
+                if (utilsProp === "toArray") {
+                  return function(firstArg) {
+                    var args = Array.prototype.slice.call(arguments);
+                    args[0] = __hfResolveGsapTarget(firstArg);
+                    return utilsTarget.toArray.apply(utilsTarget, args);
+                  };
+                }
+                if (utilsProp === "selector") {
+                  return function(base) {
+                    var baseEl = typeof base === "string" ? __hfQueryOne(base) : base;
+                    var root = baseEl || __hfFindRoot();
+                    return function(selector) {
+                      if (!root || typeof selector !== "string") return [];
+                      return Array.prototype.filter.call(
+                        window.document.querySelectorAll(__hfNormalizeSelector(selector)),
+                        function(node) {
+                          return node === root || (typeof root.contains === "function" && root.contains(node));
+                        },
+                      );
+                    };
+                  };
+                }
+                var value = Reflect.get(utilsTarget, utilsProp, utilsTarget);
+                return typeof value === "function" ? value.bind(utilsTarget) : value;
+              },
+            });
+          }
+          var value = Reflect.get(target, prop, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+  var __hfRun = function() {
+    var report = window.__hfScriptState;
+    if (typeof report === "function") report("start", __hfCompositionSrc || "index.html");
+    try {
+      __hfAuthoredFn.call(window, __hfScopedDocument, __hfScopedGsap, __hfScopedWindow, __hfScopedHyperframes);
+    } catch (_err) {
+      console.error(__hfErrorLabel, __hfCompId, _err);
+    } finally {
+      if (typeof report === "function") report("finish", __hfCompositionSrc || "index.html");
+    }
+  };
+  var __hfRecordAnimations = function(run) {
+    if (window.__hfSceneAnimations === undefined) {
+      window.__hfSceneAnimations = window.document.querySelector("meta[name=\"hf-scene-parts\"]")
+        ? {}
+        : null;
+    }
+    var byComp = window.__hfSceneAnimations;
+    var globalTimeline = __hfBaseGsap && __hfBaseGsap.globalTimeline;
+    if (!byComp || !globalTimeline || !__hfTimelineCompId) return run();
+    var before = new Set(globalTimeline.getChildren(false));
+    var autoRemove = globalTimeline.autoRemoveChildren;
+    globalTimeline.autoRemoveChildren = false;
+    run();
+    globalTimeline.autoRemoveChildren = autoRemove;
+    var recorded = (byComp[__hfTimelineCompId] = byComp[__hfTimelineCompId] || []);
+    globalTimeline.getChildren(false).forEach(function(animation) {
+      if (before.has(animation)) return;
+      recorded.push(animation);
+      if (autoRemove && !animation.getChildren && animation.totalProgress() === 1) globalTimeline.remove(animation);
+    });
+  };
+  __hfFindRoot();
+  __hfRecordAnimations(__hfRun);
+};}})();
+/*hf-authored-begin*//*hf-authored-end*/</script><meta name="hyperframes-project-signature" content="9fe13f65f3091f992b5c8792">
+</head>
+  <body>
+    <div data-hf-id="hf-jri6" id="root" data-composition-id="main" data-start="0" data-duration="86.26" data-fps="30" data-width="1920" data-height="1080">
+      <!-- Track 1: 7 Back-to-Back Scene Sub-Compositions (Voice-Synchronized) -->
+      <div data-composition-file="compositions/s1-split-hook.html" data-hf-scene="s1-split-hook" data-hf-id="hf-jdu2" id="s1-split-hook" class="clip scene-slot" data-composition-id="s1-split-hook" data-start="0" data-duration="13.68" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080" data-beat="hook-split" style="z-index: 1"><div style="width:1920px;height:1080px" data-hf-inner-root="true" data-hf-authored-id="root" data-hf-id="hf-3pie" data-width="1920" data-height="1080">
+        <div data-hf-id="hf-tab5" class="s1-stage">
+          <div data-hf-id="hf-8f5x" id="s1-left-pane" class="s1-left">
+            <div data-hf-id="hf-k4av" id="s1-old-kicker" class="s1-kicker s1-kicker-old">HOY EN BOLIVIA</div>
+            <h1 data-hf-id="hf-8ia7" id="s1-old-title" class="s1-h1">El gasto diario está roto.</h1>
+            <div data-hf-id="hf-pur0" class="s1-friction-list">
+              <div data-hf-id="hf-5f9f" id="s1-f1" class="s1-friction-item">
+                <span data-hf-id="hf-044h" class="s1-friction-label">Apps con recargo de menú</span>
+                <span data-hf-id="hf-c7zg" class="s1-friction-cost">+24%</span>
+              </div>
+              <div data-hf-id="hf-ujrs" id="s1-f2" class="s1-friction-item">
+                <span data-hf-id="hf-t3hj" class="s1-friction-label">Zonas fuera de polígono</span>
+                <span data-hf-id="hf-0ds9" class="s1-friction-cost">7,4 km</span>
+              </div>
+              <div data-hf-id="hf-xj1d" id="s1-f3" class="s1-friction-item">
+                <span data-hf-id="hf-q925" class="s1-friction-label">Pagos QR a ciegas</span>
+                <span data-hf-id="hf-t7l7" class="s1-friction-cost">Sin NIT</span>
+              </div>
+              <div data-hf-id="hf-mnjq" id="s1-f4" class="s1-friction-item">
+                <span data-hf-id="hf-u6po" class="s1-friction-label">Facturas perdidas</span>
+                <span data-hf-id="hf-flxu" class="s1-friction-cost">0% SIAT</span>
+              </div>
+            </div>
+          </div>
+
+          <div data-hf-id="hf-42ox" id="s1-right-pane" class="s1-right">
+            <div data-hf-id="hf-xo85" id="s1-zensy-kicker" class="s1-kicker s1-kicker-zensy">CON ZENSY ASISTENTE</div>
+            <h2 data-hf-id="hf-v42m" id="s1-new-title" class="s1-h1">
+              Un asistente, <span data-hf-id="hf-ma2p" class="s1-accent">tu billetera</span>.
+            </h2>
+            <div data-hf-id="hf-c64p" id="s1-wallet-card" class="s1-wallet-pill">
+              <span data-hf-id="hf-uq48" class="s1-wallet-title">Saldo Zensy</span>
+              <span data-hf-id="hf-g5d7" class="s1-wallet-val">Bs 4.850,00 · USD 320</span>
+            </div>
+            <div data-hf-id="hf-o29z" id="s1-screen-box" class="s1-screen-frame" data-layout-allow-overflow="">
+              <img data-hf-render-id="s1-screen-img" data-hf-id="hf-xc4n" id="s1-screen-img" class="s1-screen-img" src="assets/screens/screen-01-directorio-home.png?hf-rev=i62slbtl4ps-my6wzjfq.jbs-j6ij" alt="Vista real Zensy Directorio">
+            </div>
+            <svg data-hf-id="hf-q0zt" id="s1-cursor" class="s1-cursor" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg" data-layout-ignore="">
+              <path data-hf-id="hf-78rq" d="M10 6L38 22L24 26L18 40L10 6Z" fill="#0E0E12" stroke="#FFFFFF" stroke-width="3" stroke-linejoin="round" />
+            </svg>
+          </div>
+        </div>
+        <div data-hf-id="hf-70p1" id="s1-sweep" class="s1-sweep-wipe" data-layout-ignore=""></div>
+      </div></div>
+      <div data-composition-file="compositions/s2-supers-hipervale.html" data-hf-scene="s2-supers-hipervale" data-hf-id="hf-9125" id="s2-supers-hipervale" class="clip scene-slot" data-composition-id="s2-supers-hipervale" data-start="13.68" data-duration="11.96" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080" data-beat="supers-hipervale" style="z-index: 2"><div style="width:1920px;height:1080px" data-hf-inner-root="true" data-hf-authored-id="root" data-hf-id="hf-1w1w" data-width="1920" data-height="1080">
+        <div data-hf-id="hf-xwl4" class="s2-wrap">
+          <div data-hf-id="hf-lpar" class="s2-copy">
+            <div data-hf-id="hf-0pbt" id="s2-eye" class="s2-eyebrow">SUPERMERCADOS Y FARMACIAS</div>
+            <h1 data-hf-id="hf-f067" id="s2-title" class="s2-h1">
+              6 cadenas por <span data-hf-id="hf-uhnj" class="s2-accent">Bs/Litro</span>.
+            </h1>
+            <div data-hf-id="hf-e2gx" class="s2-stat-stack">
+              <div data-hf-id="hf-ynyh" id="s2-c1" class="s2-stat-card">
+                <span data-hf-id="hf-z8u8" class="s2-stat-k">Hipermaxi · Fidalga · IC Norte · Amarket</span>
+                <span data-hf-id="hf-y8g3" class="s2-stat-v">En vivo</span>
+              </div>
+              <div data-hf-id="hf-2m2i" id="s2-c2" class="s2-stat-card">
+                <span data-hf-id="hf-y36d" class="s2-stat-k">Descuento bancario BMSC</span>
+                <span data-hf-id="hf-qb95" class="s2-stat-v">-10%</span>
+              </div>
+              <div data-hf-id="hf-z7uq" id="s2-c3" class="s2-stat-card s2-stat-card-hi">
+                <span data-hf-id="hf-olgp" class="s2-stat-k">Hipervale Hipermaxi exprimido</span>
+                <span data-hf-id="hf-a6ri" class="s2-stat-v s2-stat-v-ok">99% uso</span>
+              </div>
+            </div>
+          </div>
+
+          <div data-hf-id="hf-7pd4" id="s2-frame" class="s2-visual" data-layout-allow-overflow="">
+            <img loading="lazy" data-hf-preview-lazy data-hf-render-id="s2-img" data-hf-id="hf-wrsq" id="s2-img" class="s2-screen" src="assets/screens/screen-02-basket-6cadenas.png?hf-rev=3m9eji2wlze-my6wzk82.5m7-a38r" alt="Comparativa real de 6 cadenas en Zensy">
+            <div data-hf-id="hf-1kbo" id="s2-ribbon" class="s2-ribbon" data-layout-allow-overlap="">
+              <span data-hf-id="hf-jgtx" class="s2-ribbon-text">Hipermaxi + Farmacorp · Crédito SIAT 13%</span>
+              <span data-hf-id="hf-wl79" class="s2-ribbon-pill">Bs 27,02</span>
+            </div>
+          </div>
+        </div>
+      </div></div>
+      <div data-composition-file="compositions/s3-bebidas-zona.html" data-hf-scene="s3-bebidas-zona" data-hf-id="hf-69vp" id="s3-bebidas-zona" class="clip scene-slot" data-composition-id="s3-bebidas-zona" data-start="25.64" data-duration="12.42" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080" data-beat="bebidas-urubo" style="z-index: 3"><div style="width:1920px;height:1080px" data-hf-inner-root="true" data-hf-authored-id="root" data-hf-id="hf-hdcp" data-width="1920" data-height="1080">
+        <div data-hf-id="hf-f48b" class="s3-wrap">
+          <div data-hf-id="hf-su3u" id="s3-frame" class="s3-visual" data-layout-allow-overflow="">
+            <img loading="lazy" data-hf-preview-lazy data-hf-render-id="s3-img" data-hf-id="hf-zi9q" id="s3-img" class="s3-img" src="assets/screens/screen-03-bebidas-urubo.png?hf-rev=3gpurv3knp0-my6wzlbo.k7q-9xrc" alt="Radar real de Bebidas y Licorerías en Urubó">
+          </div>
+
+          <div data-hf-id="hf-ya97" class="s3-right">
+            <div data-hf-id="hf-0j7a" id="s3-badge" class="s3-badge">BEBIDAS Y UBICACIÓN · URUBÓ</div>
+            <h1 data-hf-id="hf-rndl" id="s3-title" class="s3-h1">
+              Tu zona manda. <span data-hf-id="hf-wnxu" class="s3-accent">Cero sobreprecio</span>.
+            </h1>
+
+            <div data-hf-id="hf-nne0" class="s3-compare">
+              <div data-hf-id="hf-mkf3" id="s3-r-bad" class="s3-row s3-row-bad">
+                <span data-hf-id="hf-l4zd" class="s3-row-label">Licorería en App · 8,1 km</span>
+                <span data-hf-id="hf-w3q2" class="s3-row-price">Bs 327,50</span>
+              </div>
+              <div data-hf-id="hf-bwyt" id="s3-r-pya" class="s3-row">
+                <span data-hf-id="hf-hyxv" class="s3-row-label">PedidosYa Market · 7,4 km</span>
+                <span data-hf-id="hf-ikap" class="s3-row-price">Bs 302,50</span>
+              </div>
+              <div data-hf-id="hf-cdfd" id="s3-r-24h" class="s3-row">
+                <span data-hf-id="hf-wbj1" class="s3-row-label">Bodega Zonal 24h · 1,4 km</span>
+                <span data-hf-id="hf-g8jv" class="s3-row-price">Bs 240,00</span>
+              </div>
+              <div data-hf-id="hf-80vf" id="s3-r-win" class="s3-row s3-row-win">
+                <span data-hf-id="hf-sbci" class="s3-row-label">Súper Urubó 1,6 km + Yango</span>
+                <span data-hf-id="hf-648r" class="s3-row-price">Bs 210,70</span>
+              </div>
+            </div>
+
+            <div data-hf-id="hf-z0qw" id="s3-saving" class="s3-saving">
+              <span data-hf-id="hf-aobb" class="s3-saving-l">Ahorro real en 1 pedido</span>
+              <span data-hf-id="hf-qid4" class="s3-saving-v">Bs 116,80</span>
+            </div>
+          </div>
+        </div>
+      </div></div>
+      <div data-composition-file="compositions/s4-vision-voz-sala.html" data-hf-scene="s4-vision-voz-sala" data-hf-id="hf-4nna" id="s4-vision-voz-sala" class="clip scene-slot" data-composition-id="s4-vision-voz-sala" data-start="38.06" data-duration="13.96" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080" data-beat="vision-voz-sala" style="z-index: 4"><div style="width:1920px;height:1080px" data-hf-inner-root="true" data-hf-authored-id="root" data-hf-id="hf-pby7" data-width="1920" data-height="1080">
+        <div data-hf-id="hf-qcj2" class="s4-wrap">
+          <div data-hf-id="hf-xymz" class="s4-top">
+            <h1 data-hf-id="hf-5dqc" id="s4-title" class="s4-h1">
+              Voz, cámara y <span data-hf-id="hf-8ksg" class="s4-accent">compras en grupo</span>.
+            </h1>
+            <div data-hf-id="hf-503u" id="s4-voice-pill" class="s4-voice-pill">
+              <span data-hf-id="hf-zcjv" id="s4-dot" class="s4-dot"></span>
+              <span data-hf-id="hf-mlqg">Llamada de Voz en Vivo</span>
+            </div>
+          </div>
+
+          <div data-hf-id="hf-9zsc" class="s4-asym">
+            <div data-hf-id="hf-m6bi" class="s4-col-left">
+              <div data-hf-id="hf-u5so" id="s4-sala-card" class="s4-photo-card" data-layout-allow-overflow="">
+                <div data-hf-id="hf-degr" class="s4-photo-wrap">
+                  <img loading="lazy" data-hf-preview-lazy data-hf-render-id="s4-sala-img" data-hf-id="hf-s3fg" id="s4-sala-img" class="s4-photo-img" src="assets/photos/sala-demo.jpg?hf-rev=3037gy5l0c4-my3868nn.dg-1q0j" alt="Foto real de sala">
+                </div>
+                <div data-hf-id="hf-z92d" class="s4-photo-cap">
+                  <span data-hf-id="hf-vb83" class="s4-cap-title">Foto de sala o perfume</span>
+                  <span data-hf-id="hf-qbtr" class="s4-cap-sub">Casaideas · Multicenter · Dismac · Cosmet</span>
+                </div>
+              </div>
+
+              <div data-hf-id="hf-os4y" id="s4-room-card" class="s4-room-banner">
+                <span data-hf-id="hf-wst6" class="s4-room-t">Sala Compartida @9corps · Votación</span>
+                <span data-hf-id="hf-aht4" class="s4-room-b">Bs 0 custodia</span>
+              </div>
+            </div>
+
+            <div data-hf-id="hf-ysz9" class="s4-col-right">
+              <div data-hf-id="hf-09ye" id="s4-fuga-strip" class="s4-repair-strip">
+                <div data-hf-id="hf-07yr" class="s4-thumb-wrap">
+                  <img loading="lazy" data-hf-preview-lazy data-hf-render-id="hf-media-4" data-hf-id="hf-hdjx" class="s4-thumb" src="assets/photos/hogar-fuga-demo.jpg?hf-rev=hmodeldxjh4-my3vglic.0tr-1lwv" alt="Foto fuga lavaplatos">
+                </div>
+                <div data-hf-id="hf-f1lu" class="s4-repair-txt">
+                  <span data-hf-id="hf-x1hx" class="s4-cap-title">Foto-diagnóstico del hogar</span>
+                  <span data-hf-id="hf-28fd" class="s4-cap-sub">Repuesto Multicenter + Plomero egXservicios</span>
+                </div>
+              </div>
+
+              <div data-hf-id="hf-3zmh" id="s4-ui-frame" class="s4-ui-frame" data-layout-allow-overflow="">
+                <img loading="lazy" data-hf-preview-lazy data-hf-render-id="s4-ui-img" data-hf-id="hf-xq5g" id="s4-ui-img" class="s4-ui-img" src="assets/screens/screen-04-egx-hogar.png?hf-rev=1rqtbuaxzib-my6wzny7.cck-7pf5" alt="Cotización real egXservicios en Zensy">
+              </div>
+            </div>
+          </div>
+        </div>
+      </div></div>
+      <div data-composition-file="compositions/s5-antiquishing.html" data-hf-scene="s5-antiquishing" data-hf-id="hf-s227" id="s5-antiquishing" class="clip scene-slot" data-composition-id="s5-antiquishing" data-start="52.02" data-duration="11.31" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080" data-beat="antiquishing" style="z-index: 5"><div style="width:1920px;height:1080px" data-hf-inner-root="true" data-hf-authored-id="root" data-hf-id="hf-lnfk" data-width="1920" data-height="1080">
+        <div data-hf-id="hf-5ywx" class="s5-wrap">
+          <div data-hf-id="hf-a9jv" class="s5-head">
+            <div data-hf-id="hf-yeow">
+              <div data-hf-id="hf-cbxb" id="s5-eye" class="s5-eyebrow">ESCUDO BCB · ASFI · LEY 259</div>
+              <h1 data-hf-id="hf-yxkp" id="s5-title" class="s5-h1">
+                Bloqueo <span data-hf-id="hf-plog" class="s5-danger">Anti-Quishing</span> antes de pagar.
+              </h1>
+            </div>
+          </div>
+
+          <div data-hf-id="hf-3ry5" class="s5-grid">
+            <div data-hf-id="hf-pr5o" id="s5-threat" class="s5-threat">
+              <div data-hf-id="hf-g1c7" class="s5-threat-top">
+                <span data-hf-id="hf-i7u3" class="s5-tag-red">QR IMPOSTOR DETECTADO</span>
+                <div data-hf-id="hf-uzxi" class="s5-threat-h">CARLOS MAMANI · CUENTA PERSONAL</div>
+                <div data-hf-id="hf-01ls" class="s5-threat-d">
+                  Sin NIT verificado ni registro SENASAG. No coincide con el comercio oficial esperado.
+                </div>
+              </div>
+              <div data-hf-id="hf-er8l" id="s5-safe" class="s5-safe-pill">
+                Saldo protegido: Bs 0,00 transferidos al impostor
+              </div>
+            </div>
+
+            <div data-hf-id="hf-r41t" class="s5-proof">
+              <div data-hf-id="hf-t0c7" id="s5-screen" class="s5-screen-box" data-layout-allow-overflow="">
+                <img loading="lazy" data-hf-preview-lazy data-hf-render-id="s5-img" data-hf-id="hf-h5z5" id="s5-img" class="s5-screen-img" src="assets/screens/screen-05-antiquishing-blocked.png?hf-rev=2rrvthol7ec-my6wzlpm.ykf-3msz" alt="Alerta real de Escudo Anti-Quishing en Zensy">
+              </div>
+
+              <div data-hf-id="hf-pocs" id="s5-bar" class="s5-verify-bar">
+                <span data-hf-id="hf-rrty" class="s5-verify-t">Validación previa de titular bancario + NIT</span>
+                <span data-hf-id="hf-96ie" class="s5-verify-ok">100% Verificado</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div></div>
+      <div data-composition-file="compositions/s6-zensy-pay-siat.html" data-hf-scene="s6-zensy-pay-siat" data-hf-id="hf-8w03" id="s6-zensy-pay-siat" class="clip scene-slot" data-composition-id="s6-zensy-pay-siat" data-start="63.33" data-duration="13.68" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080" data-beat="zensy-pay-siat" style="z-index: 6"><div style="width:1920px;height:1080px" data-hf-inner-root="true" data-hf-authored-id="root" data-hf-id="hf-phqd" data-width="1920" data-height="1080">
+        <div data-hf-id="hf-d8zo" class="s6-wrap">
+          <div data-hf-id="hf-g6sb" class="s6-left">
+            <div data-hf-id="hf-aroj" id="s6-eye" class="s6-eye">CHECKOUT REAL ZENSY</div>
+            <h1 data-hf-id="hf-eohh" id="s6-title" class="s6-h1">
+              Pago firmado <span data-hf-id="hf-p5k3" class="s6-accent">P-256</span> y 13% SIAT.
+            </h1>
+
+            <div data-hf-id="hf-j7dk" class="s6-pills">
+              <div data-hf-id="hf-l1ng" id="s6-p1" class="s6-pill">
+                <span data-hf-id="hf-lec4" class="s6-pill-k">Rieles de pago integrados</span>
+                <span data-hf-id="hf-kgsl" class="s6-pill-v">BOB · USD FX · QR</span>
+              </div>
+              <div data-hf-id="hf-tpjb" id="s6-p2" class="s6-pill">
+                <span data-hf-id="hf-hf39" class="s6-pill-k">Firma criptográfica hardware</span>
+                <span data-hf-id="hf-8bh9" class="s6-pill-v">ECDSA P-256</span>
+              </div>
+              <div data-hf-id="hf-2uus" id="s6-p3" class="s6-pill s6-pill-ok">
+                <span data-hf-id="hf-461l" class="s6-pill-k">Factura SIAT Form. 110</span>
+                <span data-hf-id="hf-yxj9" class="s6-pill-v">+13% automático</span>
+              </div>
+              <div data-hf-id="hf-yfb5" id="s6-p4" class="s6-pill">
+                <span data-hf-id="hf-s1tn" class="s6-pill-k">Liquidación B2B Outbox</span>
+                <span data-hf-id="hf-num0" class="s6-pill-v">CONFIRMED</span>
+              </div>
+            </div>
+          </div>
+
+          <div data-hf-id="hf-ar52" class="s6-right">
+            <div data-hf-id="hf-t2uf" id="s6-frame" class="s6-modal-frame" data-layout-allow-overflow="">
+              <img loading="lazy" data-hf-preview-lazy data-hf-render-id="s6-img" data-hf-id="hf-kt0y" id="s6-img" class="s6-modal-img" src="assets/screens/screen-06-zensy-checkout-settled.png?hf-rev=rpqu6wo1n4w-my6wzmzy.ist-ee0v" alt="Recibo real liquidado en Zensy con SIAT 13% y B2B Outbox">
+              <div data-hf-id="hf-0jyn" id="s6-stamp" class="s6-stamp" data-layout-allow-overlap="">
+                LIQUIDADO · CUF SIAT 13%
+              </div>
+            </div>
+          </div>
+        </div>
+      </div></div>
+      <div data-composition-file="compositions/s7-end-card.html" data-hf-scene="s7-end-card" data-hf-id="hf-fu1d" id="s7-end-card" class="clip scene-slot" data-composition-id="s7-end-card" data-start="77.01" data-duration="9.25" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080" data-beat="end-card" style="z-index: 7"><div style="width:1920px;height:1080px" data-hf-inner-root="true" data-hf-authored-id="root" data-hf-id="hf-o0wx" data-width="1920" data-height="1080" data-hold="true">
+        <div data-hf-id="hf-volo" class="s7-center">
+          <div data-hf-id="hf-6lho" id="s7-lockup" class="s7-lockup">
+            <img loading="lazy" data-hf-preview-lazy data-hf-render-id="s7-icon" data-hf-id="hf-45lp" id="s7-icon" class="s7-icon" src="assets/brand/zensy-bo-icon.svg?hf-rev=1uil7nslwwi-mwykkqn0.3hm-9s" alt="Marca Zensy Bolivia">
+            <span data-hf-id="hf-8chw" id="s7-wordmark" class="s7-wordmark">
+              Zensy <span data-hf-id="hf-rni6" class="s7-wordmark-accent">Asistente Bolivia</span>
+            </span>
+          </div>
+
+          <h1 data-hf-id="hf-ic9o" id="s7-claim" class="s7-claim">
+            Todo el comercio diario de Bolivia, protegido y pagado con Zensy.
+          </h1>
+
+          <div data-hf-id="hf-lk1v" id="s7-rule" class="s7-rule" data-layout-ignore=""></div>
+
+          <div data-hf-id="hf-n0le" id="s7-cta" class="s7-cta">
+            Demo en vivo Directorio · /directorio
+          </div>
+
+          <div data-hf-id="hf-99ly" id="s7-meta" class="s7-meta">
+            SSO Zensy · 6 Cadenas · Bebidas por Zona · Anti-Quishing BCB · SIAT 13%
+          </div>
+        </div>
+      </div></div>
+
+      <!-- Track 2: ElevenLabs Spanish Executive Voiceover (Marcus · eleven_multilingual_v2) -->
+      <audio data-hf-render-id="vo-1" data-hf-id="hf-27ns" id="vo-1" class="clip" src="assets/voice/vo-1.wav?hf-rev=2ujnpb69bam-my6x2s5b.yab-1bxou" data-start="0.25" data-duration="12.68" data-track-index="2" data-volume="1" data-end="12.93"></audio>
+      <audio data-hf-render-id="vo-2" data-hf-id="hf-c0fc" id="vo-2" class="clip" src="assets/voice/vo-2.wav?hf-rev=fh2onnnbeyw-my6x2ttl.3kh-15fta" data-start="13.93" data-duration="10.96" data-track-index="2" data-volume="1" data-end="24.89"></audio>
+      <audio data-hf-render-id="vo-3" data-hf-id="hf-br2c" id="vo-3" class="clip" src="assets/voice/vo-3.wav?hf-rev=kjzszq17fkg-my6x2vbv.cf-1770u" data-start="25.89" data-duration="11.42" data-track-index="2" data-volume="1" data-end="37.31"></audio>
+      <audio data-hf-render-id="vo-4" data-hf-id="hf-cfs7" id="vo-4" class="clip" src="assets/voice/vo-4.wav?hf-rev=2gosa7pxm7g-my6x2wus.53-1czm6" data-start="38.31" data-duration="12.96" data-track-index="2" data-volume="1" data-end="51.27"></audio>
+      <audio data-hf-render-id="vo-5" data-hf-id="hf-xrwv" id="vo-5" class="clip" src="assets/voice/vo-5.wav?hf-rev=2b58ikqlr10-my6x2y4m.t8-12zbi" data-start="52.27" data-duration="10.31" data-track-index="2" data-volume="1" data-end="62.580000000000005"></audio>
+      <audio data-hf-render-id="vo-6" data-hf-id="hf-89jx" id="vo-6" class="clip" src="assets/voice/vo-6.wav?hf-rev=4xdkkff7pco-my6x2zm7.85-1bxou" data-start="63.58" data-duration="12.68" data-track-index="2" data-volume="1" data-end="76.25999999999999"></audio>
+      <audio data-hf-render-id="vo-7" data-hf-id="hf-ewfd" id="vo-7" class="clip" src="assets/voice/vo-7.wav?hf-rev=3jhmnol8tci-my6x30ir.cj7-oeoe" data-start="77.36" data-duration="6.46" data-track-index="2" data-volume="1" data-end="83.82"></audio>
+
+      <!-- Track 3: Real CC BY 4.0 Instrumental Music Bed with Automated Ducking Under Voice -->
+      <audio data-hf-render-id="bgm-bed" data-hf-id="hf-qve2" id="bgm-bed" class="clip" src="assets/bgm/bgm-board.mp3?hf-rev=35mr8l4x48k-my6x32xn.tk-196eb" data-start="0" data-duration="86.26" data-track-index="3" data-fade-in="0.4" data-fade-out="1.8" data-automation="{&quot;version&quot;:1,&quot;lanes&quot;:[{&quot;target&quot;:&quot;volume&quot;,&quot;points&quot;:[{&quot;t&quot;:0,&quot;v&quot;:0.26},{&quot;t&quot;:0.35,&quot;v&quot;:0.13},{&quot;t&quot;:12.95,&quot;v&quot;:0.13},{&quot;t&quot;:13.35,&quot;v&quot;:0.24},{&quot;t&quot;:13.95,&quot;v&quot;:0.13},{&quot;t&quot;:24.90,&quot;v&quot;:0.13},{&quot;t&quot;:25.35,&quot;v&quot;:0.24},{&quot;t&quot;:25.90,&quot;v&quot;:0.13},{&quot;t&quot;:37.35,&quot;v&quot;:0.13},{&quot;t&quot;:37.75,&quot;v&quot;:0.24},{&quot;t&quot;:38.30,&quot;v&quot;:0.13},{&quot;t&quot;:51.30,&quot;v&quot;:0.13},{&quot;t&quot;:51.70,&quot;v&quot;:0.22},{&quot;t&quot;:52.25,&quot;v&quot;:0.12},{&quot;t&quot;:62.60,&quot;v&quot;:0.12},{&quot;t&quot;:63.05,&quot;v&quot;:0.24},{&quot;t&quot;:63.55,&quot;v&quot;:0.13},{&quot;t&quot;:76.30,&quot;v&quot;:0.13},{&quot;t&quot;:76.80,&quot;v&quot;:0.24},{&quot;t&quot;:77.35,&quot;v&quot;:0.14},{&quot;t&quot;:83.85,&quot;v&quot;:0.14},{&quot;t&quot;:84.30,&quot;v&quot;:0.32},{&quot;t&quot;:86.26,&quot;v&quot;:0.32}]}]}" data-end="86.26"></audio>
+
+      <!-- Track 4: Punctual Action-Synced Sound Effects -->
+      <audio data-hf-render-id="sfx-click-1" data-hf-id="hf-tn0h" id="sfx-click-1" class="clip" src="assets/sfx/click.mp3?hf-rev=2xbfl4nx2jc-mxjbpnxg.r0n-912" data-start="12.65" data-duration="0.4" data-track-index="4" data-volume="0.30" data-end="13.05"></audio>
+      <audio data-hf-render-id="sfx-pop-2" data-hf-id="hf-lpvl" id="sfx-pop-2" class="clip" src="assets/sfx/pop.mp3?hf-rev=2xbfl4nx2ka-mxjbpnxm.r2j-hs0" data-start="20.52" data-duration="0.4" data-track-index="4" data-volume="0.30" data-end="20.919999999999998"></audio>
+      <audio data-hf-render-id="sfx-click-3" data-hf-id="hf-z9fj" id="sfx-click-3" class="clip" src="assets/sfx/click-soft.mp3?hf-rev=2xbfl4nx2jk-mxjbpnxg.r0n-912" data-start="32.88" data-duration="0.4" data-track-index="4" data-volume="0.30" data-end="33.28"></audio>
+      <audio data-hf-render-id="sfx-whoosh-4" data-hf-id="hf-9rir" id="sfx-whoosh-4" class="clip" src="assets/sfx/whoosh-short.mp3?hf-rev=2ujnpb694s4-mxjbpnxq.r2-e6u" data-start="38.10" data-duration="0.5" data-track-index="4" data-volume="0.28" data-end="38.6"></audio>
+      <audio data-hf-render-id="sfx-impact-5" data-hf-id="hf-aj3b" id="sfx-impact-5" class="clip" src="assets/sfx/impact-bass-1.mp3?hf-rev=2b58ikqlk1d-mxjbpnxj.r0n-1g8t" data-start="55.65" data-duration="0.9" data-track-index="4" data-volume="0.32" data-end="56.55"></audio>
+      <audio data-hf-render-id="sfx-pop-6" data-hf-id="hf-061i" id="sfx-pop-6" class="clip" src="assets/sfx/pop.mp3?hf-rev=2xbfl4nx2ka-mxjbpnxm.r2j-hs0" data-start="70.18" data-duration="0.4" data-track-index="4" data-volume="0.30" data-end="70.58000000000001"></audio>
+      <audio data-hf-render-id="sfx-whoosh-7" data-hf-id="hf-1avi" id="sfx-whoosh-7" class="clip" src="assets/sfx/whoosh.mp3?hf-rev=2xbfl4nx2lm-mxjbpnxq.r2-e6u" data-start="77.08" data-duration="0.6" data-track-index="4" data-volume="0.28" data-end="77.67999999999999"></audio>
+    </div>
+
+    
+  <script type="text/hf-after-fonts">const tl = gsap.timeline({ paused: true });
+      window.__timelines["main"] = tl;
+      tl.seek(0);</script><script type="text/hf-after-fonts" data-hf-scene="s1-split-hook">(function(){
+  var __hfCompId = "s1-split-hook";
+  var __hfTimelineCompId = "s1-split-hook";
+  var __hfCompositionSrc = "compositions/s1-split-hook.html";
+  window.__hfRunScopedComposition(window, typeof gsap === "undefined" ? window.gsap : gsap, __hfCompId, __hfTimelineCompId, "[HyperFrames] composition script error:", "[data-composition-id=\"s1-split-hook\"]", "root", __hfCompositionSrc, (function(document, gsap, window, __hyperframes) {
+                     
+
+        const tl = gsap.timeline({ paused: true });
+                                                                                                
+        gsap.set("#s1-sweep", { xPercent: 102, opacity: 1 });
+        gsap.set("#s1-cursor", { x: 260, y: 240, opacity: 0, scale: 1 });
+
+                                                                                     
+        tl.fromTo("#s1-f1", { x: -24 }, { x: 0, duration: 0.45, ease: "expo.out" }, 0.6);
+        tl.fromTo("#s1-f2", { x: -28 }, { x: 0, duration: 0.45, ease: "expo.out" }, 2.6);
+        tl.fromTo("#s1-f3", { x: -28 }, { x: 0, duration: 0.45, ease: "expo.out" }, 5.0);
+        tl.fromTo("#s1-f4", { x: -24 }, { x: 0, duration: 0.45, ease: "expo.out" }, 6.8);
+
+                                                                                                    
+        tl.fromTo(
+          "#s1-wallet-card",
+          { scale: 0.96, boxShadow: "0 12px 28px rgba(200,0,83,0.08)" },
+          { scale: 1.02, boxShadow: "0 24px 54px rgba(200,0,83,0.22)", duration: 0.65, ease: "power4.out" },
+          7.8
+        );
+        tl.fromTo(
+          "#s1-screen-img",
+          { scale: 1.0, y: 0 },
+          { scale: 1.07, y: -18, duration: 4.6, ease: "power2.inOut" },
+          8.0
+        );
+
+                                                                                   
+        tl.fromTo("#s1-cursor", { x: 220, y: 240, opacity: 0 }, { x: -80, y: -40, opacity: 1, duration: 0.85, ease: "power3.out" }, 11.7);
+        tl.to("#s1-cursor", { scale: 0.86, duration: 0.12, ease: "power2.in" }, 12.62);
+        tl.to("#s1-cursor", { scale: 1.0, duration: 0.14, ease: "power2.out" }, 12.74);
+        tl.fromTo("#s1-sweep", { xPercent: 102 }, { xPercent: 0, duration: 0.45, ease: "power3.in" }, 13.15);
+
+        window.__timelines["s1-split-hook"] = tl;
+        tl.seek(0);
+      
+                   
+  }));
+})();</script><script type="text/hf-after-fonts" data-hf-scene="s2-supers-hipervale">(function(){
+  var __hfCompId = "s2-supers-hipervale";
+  var __hfTimelineCompId = "s2-supers-hipervale";
+  var __hfCompositionSrc = "compositions/s2-supers-hipervale.html";
+  window.__hfRunScopedComposition(window, typeof gsap === "undefined" ? window.gsap : gsap, __hfCompId, __hfTimelineCompId, "[HyperFrames] composition script error:", "[data-composition-id=\"s2-supers-hipervale\"]", "root", __hfCompositionSrc, (function(document, gsap, window, __hyperframes) {
+                     
+
+        const tl = gsap.timeline({ paused: true });
+        tl.fromTo("#s2-eye", { opacity: 0.75, y: 12 }, { opacity: 1, y: 0, duration: 0.35, ease: "expo.out" }, 0);
+        tl.fromTo("#s2-title", { opacity: 0.65, y: 14 }, { opacity: 1, y: 0, duration: 0.38, ease: "power4.out" }, 0);
+        tl.fromTo("#s2-frame", { opacity: 0.8, x: 36 }, { opacity: 1, x: 0, duration: 0.5, ease: "expo.out" }, 0);
+
+                                                  
+        tl.fromTo("#s2-c1", { opacity: 0, x: -34 }, { opacity: 1, x: 0, duration: 0.45, ease: "power4.out" }, 1.6);
+        tl.fromTo("#s2-c2", { opacity: 0, x: -34 }, { opacity: 1, x: 0, duration: 0.45, ease: "power4.out" }, 4.5);
+        tl.fromTo("#s2-c3", { opacity: 0, scale: 0.94 }, { opacity: 1, scale: 1.0, duration: 0.5, ease: "expo.out" }, 6.8);
+
+                                                                                                     
+        tl.fromTo("#s2-img", { scale: 1.02, y: 0 }, { scale: 1.08, y: -56, duration: 8.6, ease: "power2.inOut" }, 1.2);
+        tl.fromTo("#s2-ribbon", { opacity: 0, y: 36 }, { opacity: 1, y: 0, duration: 0.48, ease: "expo.out" }, 8.4);
+
+        window.__timelines["s2-supers-hipervale"] = tl;
+        tl.seek(0);
+      
+                   
+  }));
+})();</script><script type="text/hf-after-fonts" data-hf-scene="s3-bebidas-zona">(function(){
+  var __hfCompId = "s3-bebidas-zona";
+  var __hfTimelineCompId = "s3-bebidas-zona";
+  var __hfCompositionSrc = "compositions/s3-bebidas-zona.html";
+  window.__hfRunScopedComposition(window, typeof gsap === "undefined" ? window.gsap : gsap, __hfCompId, __hfTimelineCompId, "[HyperFrames] composition script error:", "[data-composition-id=\"s3-bebidas-zona\"]", "root", __hfCompositionSrc, (function(document, gsap, window, __hyperframes) {
+                     
+
+        const tl = gsap.timeline({ paused: true });
+        tl.fromTo("#s3-frame", { opacity: 0.82, x: -32 }, { opacity: 1, x: 0, duration: 0.5, ease: "expo.out" }, 0);
+        tl.fromTo("#s3-badge", { opacity: 0.75, y: 10 }, { opacity: 1, y: 0, duration: 0.35, ease: "expo.out" }, 0);
+        tl.fromTo("#s3-title", { opacity: 0.65, y: 14 }, { opacity: 1, y: 0, duration: 0.4, ease: "power4.out" }, 0);
+
+                                                                                         
+        tl.fromTo("#s3-r-bad", { opacity: 0, x: 36 }, { opacity: 1, x: 0, duration: 0.42, ease: "power4.out" }, 1.6);
+        tl.fromTo("#s3-r-pya", { opacity: 0, x: 36 }, { opacity: 1, x: 0, duration: 0.42, ease: "power4.out" }, 3.2);
+        tl.fromTo("#s3-r-24h", { opacity: 0, x: 36 }, { opacity: 1, x: 0, duration: 0.42, ease: "power4.out" }, 5.4);
+        tl.fromTo("#s3-r-win", { opacity: 0, scale: 0.94 }, { opacity: 1, scale: 1.0, duration: 0.48, ease: "expo.out" }, 7.0);
+        tl.fromTo("#s3-saving", { opacity: 0, y: 24 }, { opacity: 1, y: 0, duration: 0.5, ease: "expo.out" }, 8.6);
+
+                                                                              
+        tl.fromTo("#s3-img", { scale: 1.0, y: 0 }, { scale: 1.04, y: -16, duration: 10.2, ease: "power2.inOut" }, 0.8);
+
+        window.__timelines["s3-bebidas-zona"] = tl;
+        tl.seek(0);
+      
+                   
+  }));
+})();</script><script type="text/hf-after-fonts" data-hf-scene="s4-vision-voz-sala">(function(){
+  var __hfCompId = "s4-vision-voz-sala";
+  var __hfTimelineCompId = "s4-vision-voz-sala";
+  var __hfCompositionSrc = "compositions/s4-vision-voz-sala.html";
+  window.__hfRunScopedComposition(window, typeof gsap === "undefined" ? window.gsap : gsap, __hfCompId, __hfTimelineCompId, "[HyperFrames] composition script error:", "[data-composition-id=\"s4-vision-voz-sala\"]", "root", __hfCompositionSrc, (function(document, gsap, window, __hyperframes) {
+                     
+
+        const tl = gsap.timeline({ paused: true });
+        tl.fromTo("#s4-title", { opacity: 0.72, y: 12 }, { opacity: 1, y: 0, duration: 0.38, ease: "power4.out" }, 0);
+        tl.fromTo("#s4-voice-pill", { opacity: 0.75, x: 24 }, { opacity: 1, x: 0, duration: 0.42, ease: "expo.out" }, 0);
+
+                                                                        
+        tl.fromTo("#s4-sala-card", { opacity: 0.7, y: 20 }, { opacity: 1, y: 0, duration: 0.5, ease: "expo.out" }, 0.15);
+        tl.fromTo("#s4-sala-img", { scale: 1.0 }, { scale: 1.08, duration: 10.5, ease: "power2.inOut" }, 0.6);
+
+                                                                     
+        tl.fromTo("#s4-fuga-strip", { opacity: 0, x: 46 }, { opacity: 1, x: 0, duration: 0.5, ease: "expo.out" }, 4.2);
+        tl.fromTo("#s4-ui-frame", { opacity: 0, y: 40 }, { opacity: 1, y: 0, duration: 0.58, ease: "expo.out" }, 4.7);
+        tl.fromTo("#s4-ui-img", { scale: 1.02, y: 0 }, { scale: 1.07, y: -38, duration: 7.5, ease: "power2.inOut" }, 5.0);
+
+                                                             
+        tl.fromTo("#s4-room-card", { opacity: 0, scale: 0.94 }, { opacity: 1, scale: 1.0, duration: 0.5, ease: "expo.out" }, 8.6);
+
+        window.__timelines["s4-vision-voz-sala"] = tl;
+        tl.seek(0);
+      
+                   
+  }));
+})();</script><script type="text/hf-after-fonts" data-hf-scene="s5-antiquishing">(function(){
+  var __hfCompId = "s5-antiquishing";
+  var __hfTimelineCompId = "s5-antiquishing";
+  var __hfCompositionSrc = "compositions/s5-antiquishing.html";
+  window.__hfRunScopedComposition(window, typeof gsap === "undefined" ? window.gsap : gsap, __hfCompId, __hfTimelineCompId, "[HyperFrames] composition script error:", "[data-composition-id=\"s5-antiquishing\"]", "root", __hfCompositionSrc, (function(document, gsap, window, __hyperframes) {
+                     
+
+        const tl = gsap.timeline({ paused: true });
+        tl.fromTo("#s5-eye", { opacity: 0.8, y: 10 }, { opacity: 1, y: 0, duration: 0.35, ease: "expo.out" }, 0);
+        tl.fromTo("#s5-title", { opacity: 0.72, y: 12 }, { opacity: 1, y: 0, duration: 0.38, ease: "power4.out" }, 0);
+
+                                                                 
+        tl.fromTo("#s5-threat", { opacity: 0.78, x: -24 }, { opacity: 1, x: 0, duration: 0.48, ease: "expo.out" }, 0.05);
+
+                                                                                      
+        tl.fromTo("#s5-screen", { opacity: 0, scale: 1.08, y: -24 }, { opacity: 1, scale: 1.0, y: 0, duration: 0.42, ease: "power4.out" }, 3.55);
+        tl.fromTo("#s5-safe", { opacity: 0, y: 20 }, { opacity: 1, y: 0, duration: 0.45, ease: "expo.out" }, 5.6);
+        tl.fromTo("#s5-bar", { opacity: 0, y: 26 }, { opacity: 1, y: 0, duration: 0.5, ease: "expo.out" }, 7.2);
+        tl.fromTo("#s5-img", { scale: 1.0 }, { scale: 1.04, duration: 5.5, ease: "power2.inOut" }, 4.2);
+
+        window.__timelines["s5-antiquishing"] = tl;
+        tl.seek(0);
+      
+                   
+  }));
+})();</script><script type="text/hf-after-fonts" data-hf-scene="s6-zensy-pay-siat">(function(){
+  var __hfCompId = "s6-zensy-pay-siat";
+  var __hfTimelineCompId = "s6-zensy-pay-siat";
+  var __hfCompositionSrc = "compositions/s6-zensy-pay-siat.html";
+  window.__hfRunScopedComposition(window, typeof gsap === "undefined" ? window.gsap : gsap, __hfCompId, __hfTimelineCompId, "[HyperFrames] composition script error:", "[data-composition-id=\"s6-zensy-pay-siat\"]", "root", __hfCompositionSrc, (function(document, gsap, window, __hyperframes) {
+                     
+
+        const tl = gsap.timeline({ paused: true });
+        tl.fromTo("#s6-eye", { opacity: 0.8, y: 10 }, { opacity: 1, y: 0, duration: 0.35, ease: "expo.out" }, 0);
+        tl.fromTo("#s6-title", { opacity: 0.72, y: 12 }, { opacity: 1, y: 0, duration: 0.38, ease: "power4.out" }, 0);
+        tl.fromTo("#s6-frame", { opacity: 0.82, scale: 0.97, y: 16 }, { opacity: 1, scale: 1.0, y: 0, duration: 0.5, ease: "expo.out" }, 0);
+
+                                                              
+        tl.fromTo("#s6-p1", { opacity: 0, x: -34 }, { opacity: 1, x: 0, duration: 0.42, ease: "power4.out" }, 1.8);
+        tl.fromTo("#s6-p2", { opacity: 0, x: -34 }, { opacity: 1, x: 0, duration: 0.42, ease: "power4.out" }, 4.4);
+        tl.fromTo("#s6-p3", { opacity: 0, scale: 0.94 }, { opacity: 1, scale: 1.0, duration: 0.48, ease: "expo.out" }, 6.7);
+        tl.fromTo("#s6-p4", { opacity: 0, x: -34 }, { opacity: 1, x: 0, duration: 0.42, ease: "power4.out" }, 8.8);
+
+                                                                                
+        tl.fromTo("#s6-stamp", { opacity: 0, scale: 1.15 }, { opacity: 1, scale: 1.0, duration: 0.4, ease: "expo.out" }, 6.85);
+        tl.fromTo("#s6-img", { scale: 1.14, y: 4 }, { scale: 1.22, y: -12, duration: 12.2, ease: "power2.inOut" }, 0.8);
+
+        window.__timelines["s6-zensy-pay-siat"] = tl;
+        tl.seek(0);
+      
+                   
+  }));
+})();</script><script type="text/hf-after-fonts" data-hf-scene="s7-end-card">(function(){
+  var __hfCompId = "s7-end-card";
+  var __hfTimelineCompId = "s7-end-card";
+  var __hfCompositionSrc = "compositions/s7-end-card.html";
+  window.__hfRunScopedComposition(window, typeof gsap === "undefined" ? window.gsap : gsap, __hfCompId, __hfTimelineCompId, "[HyperFrames] composition script error:", "[data-composition-id=\"s7-end-card\"]", "root", __hfCompositionSrc, (function(document, gsap, window, __hyperframes) {
+                     
+
+        const tl = gsap.timeline({ paused: true });
+                                                                                      
+        tl.fromTo("#s7-lockup", { opacity: 0.78, scale: 0.94, y: 14 }, { opacity: 1, scale: 1.0, y: 0, duration: 0.55, ease: "expo.out" }, 0);
+        tl.fromTo("#s7-icon", { scale: 0.82 }, { scale: 1.0, duration: 0.5, ease: "expo.out" }, 0.05);
+        tl.fromTo("#s7-claim", { opacity: 0, y: 16 }, { opacity: 1, y: 0, duration: 0.45, ease: "power4.out" }, 0.9);
+        tl.fromTo("#s7-rule", { scaleX: 0 }, { scaleX: 1, duration: 0.6, ease: "power2.inOut" }, 2.2);
+        tl.fromTo("#s7-cta", { opacity: 0, y: 20 }, { opacity: 1, y: 0, duration: 0.55, ease: "expo.out" }, 3.8);
+        tl.fromTo("#s7-meta", { opacity: 0 }, { opacity: 1, duration: 0.45, ease: "power2.out" }, 5.2);
+
+        window.__timelines["s7-end-card"] = tl;
+        tl.seek(0);
+      
+                   
+  }));
+})();</script></body>
+</html>

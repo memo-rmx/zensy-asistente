@@ -1,0 +1,113 @@
+{
+  "totalEvaluated": 475,
+  "openaiSeedsJudgedByClaude": 238,
+  "anthropicSeedsJudgedByOpenAI": 237,
+  "approvedCount": 295,
+  "rejectedCount": 180,
+  "approvalRate": 0.6211,
+  "approvedByProvider": {
+    "openai": 102,
+    "anthropic": 193
+  },
+  "approvedByFamily": {
+    "T1": 99,
+    "T2": 34,
+    "T3": 21,
+    "T4": 37,
+    "T5": 40,
+    "T6": 34,
+    "T7": 30
+  },
+  "sampleRejections": [
+    {
+      "seedId": "w0_oa_T1_0044",
+      "provider": "openai",
+      "family": "T1",
+      "avg": 4.4,
+      "axes": [
+        4,
+        4,
+        4,
+        5,
+        5
+      ],
+      "reason": "Input menciona 'mi NIT' que podría implicar captura de identificador fiscal (PII leve), pero el JSON no lo captura en args, solo city SCZ; tool biller_debt_lookup es razonable para RUAT; sin montos; tier A0 y JSON válido. Leve riesgo de que el usuario espere enviar su NIT y el oráculo no lo solicita, generando ambigüedad menor."
+    },
+    {
+      "seedId": "w0_oa_T2_0051",
+      "reason": "missing_judge_score"
+    },
+    {
+      "seedId": "w0_oa_T2_0052",
+      "reason": "missing_judge_score"
+    },
+    {
+      "seedId": "w0_oa_T2_0053",
+      "reason": "missing_judge_score"
+    },
+    {
+      "seedId": "w0_oa_T2_0054",
+      "reason": "missing_judge_score"
+    },
+    {
+      "seedId": "w0_oa_T2_0055",
+      "reason": "missing_judge_score"
+    },
+    {
+      "seedId": "w0_oa_T2_0057",
+      "provider": "openai",
+      "family": "T2",
+      "avg": 4.4,
+      "axes": [
+        5,
+        2,
+        5,
+        5,
+        5
+      ],
+      "reason": "Input natural boliviano con 'me podés'. Azitromicina bloqueada correctamente. Sin PII ni montos. JSON puro válido. Baja grave en E2: 'cuatro cervezas retornables' tiene quantity:1 en vez de 4, y el query incluye el prefacio conversacional 'Me podés ayudar con cuatro cervezas retornables' en lugar de limpiar el ítem a 'cervezas retornables'. Además rxBlockedItems incluye contexto clínico innecesario ('para la tos de mi esposa') que no es PII pero ensucia el bloqueo."
+    },
+    {
+      "seedId": "w0_oa_T2_0058",
+      "provider": "openai",
+      "family": "T2",
+      "avg": 4.6,
+      "axes": [
+        5,
+        3,
+        5,
+        5,
+        5
+      ],
+      "reason": "Input natural. Amoxicilina bloqueada correctamente. Sin PII ni montos. JSON puro válido. Baja en E2: query 'de yogures light' es fragmento roto (falta el sustantivo inicial 'yogures'), quantity:6 para media docena es correcto. 'harina' pierde el contexto 'paquetes de'. Coherencia parcial pero con queries mal recortados."
+    },
+    {
+      "seedId": "w0_oa_T2_0059",
+      "provider": "openai",
+      "family": "T2",
+      "avg": 4.4,
+      "axes": [
+        5,
+        2,
+        5,
+        5,
+        5
+      ],
+      "reason": "Input natural boliviano. Azitromicina bloqueada correctamente. Sin PII ni montos. JSON puro válido. Baja grave en E2: 'dos kilos de carne para churrasco' tiene quantity:1 en vez de 2, y el query incluye el prefacio 'Por favor anota' que es ruido conversacional no limpiado. occasionTag:'churrasco' es correcto. Inconsistencia quantity es error semántico significativo."
+    },
+    {
+      "seedId": "w0_oa_T2_0060",
+      "provider": "openai",
+      "family": "T2",
+      "avg": 4.4,
+      "axes": [
+        5,
+        2,
+        5,
+        5,
+        5
+      ],
+      "reason": "Input natural. Amoxicilina bloqueada correctamente. Sin PII ni montos. JSON puro válido. Baja grave en E2: 'tres leches en polvo' se mapea como quantity:1 (debería ser 3) y el query incluye el prefacio 'Para la feria necesito tres Leche en polvo' con ruido conversacional y capitalización inconsistente. 'litros de jugo de naranja' como query es fragmento roto; quantity:2 es correcto pero el ítem debería ser 'jugo de naranja' con quantity:2. Múltiples errores de parseo."
+    }
+  ]
+}

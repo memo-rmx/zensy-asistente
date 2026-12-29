@@ -1,0 +1,214 @@
+<!doctype html>
+<html
+  lang="es-BO"
+  data-composition-variables='[
+    {"id":"color-ground","type":"color","label":"Fondo mineral","default":"#F2F4F9"},
+    {"id":"color-ink","type":"color","label":"Tinta principal","default":"#0E0E12"},
+    {"id":"color-accent","type":"color","label":"Acento Zensy","default":"#C80053"},
+    {"id":"color-ok","type":"color","label":"Verde fiscal SIAT","default":"#065F46"},
+    {"id":"font-display","type":"string","label":"Tipografía titular","default":"InterDisplay"}
+  ]'
+>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <title>Zensy Asistente Bolivia — Video Ejecutivo Directorio</title>
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+    <style>
+      @font-face {
+        font-family: "InterDisplay";
+        src: url("assets/fonts/InterDisplay-SemiBold.ttf") format("truetype");
+        font-weight: 600;
+        font-style: normal;
+      }
+      @font-face {
+        font-family: "Inter";
+        src: url("assets/fonts/Inter-Regular.otf") format("opentype");
+        font-weight: 400;
+        font-style: normal;
+      }
+      @font-face {
+        font-family: "Inter";
+        src: url("assets/fonts/Inter-SemiBold.otf") format("opentype");
+        font-weight: 600;
+        font-style: normal;
+      }
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        background: var(--color-ground, #f2f4f9);
+        color: var(--color-ink, #0e0e12);
+        font-family: "Inter", sans-serif;
+      }
+      #root {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: var(--color-ground, #f2f4f9);
+      }
+      .scene-slot {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <div
+      id="root"
+      data-composition-id="main"
+      data-start="0"
+      data-duration="86.26"
+      data-fps="30"
+      data-width="1920"
+      data-height="1080"
+    >
+      <!-- Track 1: 7 Back-to-Back Scene Sub-Compositions (Voice-Synchronized) -->
+      <div
+        id="s1-split-hook"
+        class="clip scene-slot"
+        data-composition-id="s1-split-hook"
+        data-composition-src="compositions/s1-split-hook.html"
+        data-start="0"
+        data-duration="13.68"
+        data-track-index="1"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+        data-beat="hook-split"
+        style="z-index: 1"
+      ></div>
+      <div
+        id="s2-supers-hipervale"
+        class="clip scene-slot"
+        data-composition-id="s2-supers-hipervale"
+        data-composition-src="compositions/s2-supers-hipervale.html"
+        data-start="13.68"
+        data-duration="11.96"
+        data-track-index="1"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+        data-beat="supers-hipervale"
+        style="z-index: 2"
+      ></div>
+      <div
+        id="s3-bebidas-zona"
+        class="clip scene-slot"
+        data-composition-id="s3-bebidas-zona"
+        data-composition-src="compositions/s3-bebidas-zona.html"
+        data-start="25.64"
+        data-duration="12.42"
+        data-track-index="1"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+        data-beat="bebidas-urubo"
+        style="z-index: 3"
+      ></div>
+      <div
+        id="s4-vision-voz-sala"
+        class="clip scene-slot"
+        data-composition-id="s4-vision-voz-sala"
+        data-composition-src="compositions/s4-vision-voz-sala.html"
+        data-start="38.06"
+        data-duration="13.96"
+        data-track-index="1"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+        data-beat="vision-voz-sala"
+        style="z-index: 4"
+      ></div>
+      <div
+        id="s5-antiquishing"
+        class="clip scene-slot"
+        data-composition-id="s5-antiquishing"
+        data-composition-src="compositions/s5-antiquishing.html"
+        data-start="52.02"
+        data-duration="11.31"
+        data-track-index="1"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+        data-beat="antiquishing"
+        style="z-index: 5"
+      ></div>
+      <div
+        id="s6-zensy-pay-siat"
+        class="clip scene-slot"
+        data-composition-id="s6-zensy-pay-siat"
+        data-composition-src="compositions/s6-zensy-pay-siat.html"
+        data-start="63.33"
+        data-duration="13.68"
+        data-track-index="1"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+        data-beat="zensy-pay-siat"
+        style="z-index: 6"
+      ></div>
+      <div
+        id="s7-end-card"
+        class="clip scene-slot"
+        data-composition-id="s7-end-card"
+        data-composition-src="compositions/s7-end-card.html"
+        data-start="77.01"
+        data-duration="9.25"
+        data-track-index="1"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+        data-beat="end-card"
+        style="z-index: 7"
+      ></div>
+
+      <!-- Track 2: ElevenLabs Spanish Executive Voiceover (Marcus · eleven_multilingual_v2) -->
+      <audio id="vo-1" class="clip" src="assets/voice/vo-1.wav" data-start="0.25" data-duration="12.68" data-track-index="2" data-volume="1"></audio>
+      <audio id="vo-2" class="clip" src="assets/voice/vo-2.wav" data-start="13.93" data-duration="10.96" data-track-index="2" data-volume="1"></audio>
+      <audio id="vo-3" class="clip" src="assets/voice/vo-3.wav" data-start="25.89" data-duration="11.42" data-track-index="2" data-volume="1"></audio>
+      <audio id="vo-4" class="clip" src="assets/voice/vo-4.wav" data-start="38.31" data-duration="12.96" data-track-index="2" data-volume="1"></audio>
+      <audio id="vo-5" class="clip" src="assets/voice/vo-5.wav" data-start="52.27" data-duration="10.31" data-track-index="2" data-volume="1"></audio>
+      <audio id="vo-6" class="clip" src="assets/voice/vo-6.wav" data-start="63.58" data-duration="12.68" data-track-index="2" data-volume="1"></audio>
+      <audio id="vo-7" class="clip" src="assets/voice/vo-7.wav" data-start="77.36" data-duration="6.46" data-track-index="2" data-volume="1"></audio>
+
+      <!-- Track 3: Real CC BY 4.0 Instrumental Music Bed with Automated Ducking Under Voice -->
+      <audio
+        id="bgm-bed"
+        class="clip"
+        src="assets/bgm/bgm-board.mp3"
+        data-start="0"
+        data-duration="86.26"
+        data-track-index="3"
+        data-fade-in="0.4"
+        data-fade-out="1.8"
+        data-automation="{&quot;version&quot;:1,&quot;lanes&quot;:[{&quot;target&quot;:&quot;volume&quot;,&quot;points&quot;:[{&quot;t&quot;:0,&quot;v&quot;:0.26},{&quot;t&quot;:0.35,&quot;v&quot;:0.13},{&quot;t&quot;:12.95,&quot;v&quot;:0.13},{&quot;t&quot;:13.35,&quot;v&quot;:0.24},{&quot;t&quot;:13.95,&quot;v&quot;:0.13},{&quot;t&quot;:24.90,&quot;v&quot;:0.13},{&quot;t&quot;:25.35,&quot;v&quot;:0.24},{&quot;t&quot;:25.90,&quot;v&quot;:0.13},{&quot;t&quot;:37.35,&quot;v&quot;:0.13},{&quot;t&quot;:37.75,&quot;v&quot;:0.24},{&quot;t&quot;:38.30,&quot;v&quot;:0.13},{&quot;t&quot;:51.30,&quot;v&quot;:0.13},{&quot;t&quot;:51.70,&quot;v&quot;:0.22},{&quot;t&quot;:52.25,&quot;v&quot;:0.12},{&quot;t&quot;:62.60,&quot;v&quot;:0.12},{&quot;t&quot;:63.05,&quot;v&quot;:0.24},{&quot;t&quot;:63.55,&quot;v&quot;:0.13},{&quot;t&quot;:76.30,&quot;v&quot;:0.13},{&quot;t&quot;:76.80,&quot;v&quot;:0.24},{&quot;t&quot;:77.35,&quot;v&quot;:0.14},{&quot;t&quot;:83.85,&quot;v&quot;:0.14},{&quot;t&quot;:84.30,&quot;v&quot;:0.32},{&quot;t&quot;:86.26,&quot;v&quot;:0.32}]}]}"
+      ></audio>
+
+      <!-- Track 4: Punctual Action-Synced Sound Effects -->
+      <audio id="sfx-click-1" class="clip" src="assets/sfx/click.mp3" data-start="12.65" data-duration="0.4" data-track-index="4" data-volume="0.30"></audio>
+      <audio id="sfx-pop-2" class="clip" src="assets/sfx/pop.mp3" data-start="20.52" data-duration="0.4" data-track-index="4" data-volume="0.30"></audio>
+      <audio id="sfx-click-3" class="clip" src="assets/sfx/click-soft.mp3" data-start="32.88" data-duration="0.4" data-track-index="4" data-volume="0.30"></audio>
+      <audio id="sfx-whoosh-4" class="clip" src="assets/sfx/whoosh-short.mp3" data-start="38.10" data-duration="0.5" data-track-index="4" data-volume="0.28"></audio>
+      <audio id="sfx-impact-5" class="clip" src="assets/sfx/impact-bass-1.mp3" data-start="55.65" data-duration="0.9" data-track-index="4" data-volume="0.32"></audio>
+      <audio id="sfx-pop-6" class="clip" src="assets/sfx/pop.mp3" data-start="70.18" data-duration="0.4" data-track-index="4" data-volume="0.30"></audio>
+      <audio id="sfx-whoosh-7" class="clip" src="assets/sfx/whoosh.mp3" data-start="77.08" data-duration="0.6" data-track-index="4" data-volume="0.28"></audio>
+    </div>
+
+    <script>
+      const tl = gsap.timeline({ paused: true });
+      window.__timelines["main"] = tl;
+      tl.seek(0);
+    </script>
+  </body>
+</html>

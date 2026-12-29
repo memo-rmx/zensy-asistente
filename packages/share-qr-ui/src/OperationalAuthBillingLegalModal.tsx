@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { QrCodeSvg } from "./QrCodeSvg";
+import { AppetiteDigitInput } from "./appetite";
 import { createBrowserP256Signer, cryptoRandomHex, formatMoneyMinor } from "./types";
 
 export type BillingSkuCodeUi = "PLAN_PERSONAL_F110" | "PLAN_NEGOCIO_GREMIAL" | "PACK_5BS";
@@ -998,7 +999,9 @@ export const OperationalAuthBillingLegalModal: React.FC<OperationalAuthBillingLe
       style={{
         position: "fixed",
         inset: 0,
-        backgroundColor: "rgba(9, 13, 22, 0.80)",
+        backgroundColor: "rgba(9, 13, 22, 0.72)",
+        backdropFilter: "blur(12px)",
+        WebkitBackdropFilter: "blur(12px)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
@@ -1018,7 +1021,8 @@ export const OperationalAuthBillingLegalModal: React.FC<OperationalAuthBillingLe
           width: "100%",
           maxHeight: "90vh",
           overflowY: "auto",
-          boxSizing: "border-box"
+          boxSizing: "border-box",
+          fontFamily: "var(--ap-font-body, 'Inter', system-ui, sans-serif)"
         }}
       >
         <div
@@ -1035,7 +1039,7 @@ export const OperationalAuthBillingLegalModal: React.FC<OperationalAuthBillingLe
             <div style={{ fontSize: "11px", fontWeight: 800, color: colors.muted }}>
               ZENSY ASISTENTE BOLIVIA · LABORATORIO INDEPENDIENTE · Bs 0,00 EN CUSTODIA
             </div>
-            <h2 id="bolivia-op-hub-title" style={{ margin: "2px 0 0 0", fontSize: "20px" }}>
+            <h2 id="bolivia-op-hub-title" style={{ margin: "2px 0 0 0", fontFamily: "var(--ap-font-heading)", fontSize: "20px" }}>
               Cuenta Zensy, Planes en Bs y Centro de Privacidad Bolivia
             </h2>
           </div>
@@ -1337,7 +1341,14 @@ export const OperationalAuthBillingLegalModal: React.FC<OperationalAuthBillingLe
                   {otpPreviewBanner}
                 </div>
               )}
-              <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px" }}>
+                <AppetiteDigitInput
+                  testId="bolivia-otp-digit-boxes"
+                  value={otpCodeInput}
+                  onChange={setOtpCodeInput}
+                  length={6}
+                  ariaLabel="Código OTP de 6 dígitos en casillas"
+                />
                 <input
                   type="text"
                   aria-label="Código OTP de 6 dígitos"

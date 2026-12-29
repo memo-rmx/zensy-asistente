@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { formatMoneyMinor } from "./types";
+import { AppetiteChartBarGrouped, AppetiteChartGauge } from "./appetite";
 
 export interface MarketPanelColors {
   bg: string;
@@ -79,6 +80,7 @@ interface SupermarketCompareResp {
   hipermaxiOffers?: LiveSupermarketOffer[];
   icNorteOffers?: LiveSupermarketOffer[];
   amarketOffers?: LiveSupermarketOffer[];
+  pedidosYaMarketOffers?: LiveSupermarketOffer[];
 }
 
 export interface ConsumerMarketsAndSavingsPanelProps {
@@ -224,6 +226,23 @@ const FALLBACK_SUPER: SupermarketCompareResp = {
       officialProductUrl: "https://amarket.com.bo"
     }
   ],
+  pedidosYaMarketOffers: [
+    {
+      merchantId: "pedidosya_market",
+      merchantDisplayName: "PedidosYa Market",
+      sku: "PYAM-PIL-ENT-946",
+      sanitizedTitle: "Leche PIL Entera UHT 946 ml",
+      unitPriceMinor: 800,
+      deliveryFeeMinor: 1_650,
+      totalDeliveredMinor: 2_450,
+      available: true,
+      pricePublicOnWeb: true,
+      normalizedUnitLabelEs: "Bs 8,46/L",
+      branchLabelEs: "PedidosYa Market SCZ · Dark-Store Express 20–35 min",
+      dataSourceBadgeEs: "Ref. Dark-Store Express (20–35 min · sin scraping)",
+      officialProductUrl: "https://www.pedidosya.com.bo"
+    }
+  ],
   referenceChainOffers: [
     {
       merchantId: "hipermaxi",
@@ -239,7 +258,7 @@ const FALLBACK_SUPER: SupermarketCompareResp = {
     }
   ],
   politenessNoticeEs:
-    "Consulta gentil en 4 supermercados (Hipermaxi · Fidalga · IC Norte · Amarket; caché 60 min, máx. 6 req/min, 512 KB)."
+    "Consulta gentil en 5 supermercados (Hipermaxi · Fidalga · IC Norte · Amarket · PedidosYa Market; caché 60 min, máx. 6 req/min, 512 KB, 0 scraping invasivo)."
 };
 
 function safeHttpsHref(raw: string | null | undefined): string {
@@ -439,7 +458,7 @@ const ConsumerMarketsAndSavingsPanel: React.FC<ConsumerMarketsAndSavingsPanelPro
     const totalFinanced = cuotaMonthlyBs * cuotaMonths;
     const extraBs = Math.max(0, totalFinanced - cuotaCashBs);
     if (cuotaCashBs <= 0 || cuotaMonths <= 0 || totalFinanced <= cuotaCashBs) {
-      return { tea: "0,0%", extraMinor: 0 };
+      return { tea: "0,0%", teaValue: 0, extraMinor: 0 };
     }
     let lo = 0;
     let hi = 2;
@@ -450,8 +469,10 @@ const ConsumerMarketsAndSavingsPanel: React.FC<ConsumerMarketsAndSavingsPanelPro
       if (pv > cuotaCashBs) lo = mid;
       else hi = mid;
     }
+    const teaNum = (Math.pow(1 + (lo + hi) * 0.5, 12) - 1) * 100;
     return {
-      tea: `${((Math.pow(1 + (lo + hi) * 0.5, 12) - 1) * 100).toFixed(1).replace(".", ",")}%`,
+      tea: `${teaNum.toFixed(1).replace(".", ",")}%`,
+      teaValue: Number.isFinite(teaNum) ? teaNum : 0,
       extraMinor: Math.round(extraBs * 100)
     };
   }, [cuotaCashBs, cuotaMonthlyBs, cuotaMonths]);
@@ -628,9 +649,18 @@ const ConsumerMarketsAndSavingsPanel: React.FC<ConsumerMarketsAndSavingsPanelPro
               />
             </label>
           </div>
-          <div style={{ marginTop: "10px", fontSize: "14px", fontWeight: 800 }}>
-            Interés anual real (TEA): {teaSummary.tea} · Costo financiero extra:{" "}
-            {formatMoneyMinor(teaSummary.extraMinor)}
+          <div style={{ marginTop: "12px", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "12px" }}>
+            <div style={{ fontSize: "14px", fontWeight: 800 }}>
+              Interés anual real (TEA): {teaSummary.tea} · Costo financiero extra:{" "}
+              {formatMoneyMinor(teaSummary.extraMinor)}
+            </div>
+            <AppetiteChartGauge
+              testId="electro-tea-gauge"
+              value={teaSummary.teaValue}
+              max={60}
+              displayValue={teaSummary.tea}
+              caption="TEA implícita"
+            />
           </div>
         </div>
       </div>
@@ -638,12 +668,13 @@ const ConsumerMarketsAndSavingsPanel: React.FC<ConsumerMarketsAndSavingsPanelPro
   }
 
   if (mode === "super") {
-    const fourColumns = superData
+    const superColumns = superData
       ? [
           { id: "hipermaxi", name: "Hipermaxi", items: superData.hipermaxiOffers ?? [], accentBg: "#FEF2F2", badge: "Sucursal + Hipervale" },
           { id: "fidalga", name: "Fidalga", items: superData.fidalgaOffers ?? [], accentBg: colors.solidMoneyBg, badge: "Shopify Web" },
           { id: "icnorte", name: "IC Norte", items: superData.icNorteOffers ?? [], accentBg: colors.solidMoneyBg, badge: "Web / WhatsApp" },
-          { id: "amarket", name: "Amarket", items: superData.amarketOffers ?? [], accentBg: colors.solidMoneyBg, badge: "Express 24h" }
+          { id: "amarket", name: "Amarket", items: superData.amarketOffers ?? [], accentBg: colors.solidMoneyBg, badge: "Express 24h" },
+          { id: "pedidosya_market", name: "PedidosYa Market", items: superData.pedidosYaMarketOffers ?? [], accentBg: colors.solidMoneyBg, badge: "Express 20–35m · Ref." }
         ]
       : [];
 
@@ -652,10 +683,10 @@ const ConsumerMarketsAndSavingsPanel: React.FC<ConsumerMarketsAndSavingsPanelPro
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "10px" }}>
           <div>
             <h3 style={{ margin: 0, fontSize: "17px", fontWeight: 800 }}>
-              Supermercados en {cityLabel} (Hipermaxi · Fidalga · IC Norte · Amarket)
+              Supermercados en {cityLabel} (Hipermaxi · Fidalga · IC Norte · Amarket · PedidosYa Market)
             </h3>
             <p style={{ margin: "4px 0 0", fontSize: "13px", color: colors.muted }}>
-              Compara precio real y Bs/L o Bs/kg en los 4 supermercados. Si IC Norte no publica precio web, pide por WhatsApp Delivery sin precios inventados.
+              Compara precio real y Bs/L o Bs/kg en los 5 supermercados (incluye dark-store PedidosYa Market 20–35 min en SCZ/LPZ/CBBA). Si una tienda no publica precio web, te mostramos el canal oficial sin inventar montos.
             </p>
           </div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
@@ -712,7 +743,7 @@ const ConsumerMarketsAndSavingsPanel: React.FC<ConsumerMarketsAndSavingsPanelPro
             style={{ ...inputStyle, flex: "1 1 200px" }}
           />
           <button type="submit" disabled={superBusy} style={primaryBtn}>
-            {superBusy ? "Buscando..." : "Comparar 4 súper"}
+            {superBusy ? "Buscando..." : "Comparar 5 súper"}
           </button>
         </form>
 
@@ -751,8 +782,35 @@ const ConsumerMarketsAndSavingsPanel: React.FC<ConsumerMarketsAndSavingsPanelPro
 
         {superData && (
           <>
+            {(() => {
+              const chartGroups = superColumns
+                .map((col) => {
+                  const priced = col.items.find((o) => o.pricePublicOnWeb !== false && o.unitPriceMinor > 0);
+                  return {
+                    label: col.name,
+                    primaryValue: priced ? priced.unitPriceMinor : 0,
+                    secondaryValue: priced ? priced.totalDeliveredMinor : 0,
+                    primaryLabel: priced ? formatMoneyMinor(priced.unitPriceMinor) : "N/P"
+                  };
+                })
+                .filter((g) => g.primaryValue > 0);
+              return chartGroups.length > 0 ? (
+                <div style={{ ...boxStyle, padding: "12px 14px" }}>
+                  <div style={{ fontSize: "13px", fontWeight: 800, marginBottom: "6px" }}>
+                    Comparativa visual de precio publicado vs. con envío ({superData.query})
+                  </div>
+                  <AppetiteChartBarGrouped
+                    testId="super-comparison-chart"
+                    groups={chartGroups}
+                    primaryLegend="Precio unidad"
+                    secondaryLegend="Total con envío"
+                    ariaLabel={`Comparativa de precios en 5 supermercados para ${superData.query}`}
+                  />
+                </div>
+              ) : null;
+            })()}
             <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "repeat(2, minmax(0, 1fr))", gap: "14px" }}>
-              {fourColumns.map((col) => (
+              {superColumns.map((col) => (
                 <div key={col.id} data-testid={`super-col-${col.id}`} style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                     <span style={{ fontWeight: 800, fontSize: "15px" }}>{col.name}</span>
@@ -812,11 +870,12 @@ const ConsumerMarketsAndSavingsPanel: React.FC<ConsumerMarketsAndSavingsPanelPro
                                 fontWeight: 700
                               }}
                             >
-                              Sin precio web público — cotizar/pedir por WhatsApp Delivery IC Norte
+                              {o.dataSourceBadgeEs ||
+                                "Sin precio web público — cotizar/pedir por WhatsApp Delivery"}
                               {o.whatsappOrderUrl && (
                                 <div style={{ marginTop: "4px" }}>
                                   <a href={safeHttpsHref(o.whatsappOrderUrl)} target="_blank" rel="noopener noreferrer" style={{ color: colors.accent, fontWeight: 800 }}>
-                                    Abrir WhatsApp Delivery IC Norte ↗
+                                    Abrir WhatsApp Delivery {col.name} ↗
                                   </a>
                                 </div>
                               )}

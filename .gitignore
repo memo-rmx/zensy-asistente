@@ -1,16 +1,43 @@
+# Build & dependency caches
 .gradle/
+.kotlin/
 **/build/
 node_modules/
 **/dist/
+**/dist-apk/
 playwright-report/
 test-results/
+
+# Python & MLOps local scratch
+**/__pycache__/
+*.py[cod]
+.venv/
+venv/
+mlops/datasets_v2/wave*.jsonl
+mlops/datasets_v2/*_v2_1.jsonl
+mlops/outputs_v2/*.log
+
+# Heavy local rendered video binaries (keep HTML compositions, tools & audio assets)
+video-directorio-zensy/renders/*.mp4
+*.zip
+
+# Secrets, environment files & private keys (allow .env.example!)
+.env
 *.env
 .env.*
+!.env.example
 *.pem
 *.key
 *.p12
 *.jks
+*.keystore
 **/.local-keystore/
-**/dist-apk/
+service-account*.json
+gcp-credentials*.json
+
+# OS & IDE metadata
 .DS_Store
 Thumbs.db
+.idea/
+*.xcuserdata/
+DerivedData/

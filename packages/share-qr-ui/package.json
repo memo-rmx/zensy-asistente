@@ -8,7 +8,10 @@
   "exports": {
     ".": "./src/index.ts",
     "./consumer": "./src/ZensyBoliviaConsumerApp.tsx",
-    "./lab": "./src/ShareQrBoliviaWorkspace.tsx"
+    "./directorio": "./src/BoardDirectorioApp.tsx",
+    "./lab": "./src/ShareQrBoliviaWorkspace.tsx",
+    "./appetite": "./src/appetite/index.ts",
+    "./appetite.css": "./src/appetite/appetite-zensy.css"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

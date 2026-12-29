@@ -1,0 +1,43 @@
+{
+  "schemaVersion": "zensy-gemma4-v2-manifest-v1",
+  "targetBaseModel": "google/gemma-4-e4b-it",
+  "licenseSpdx": "Apache-2.0",
+  "provenance": "SYNTHETIC_DETERMINISTIC_BO",
+  "sftFile": "nubefin_bolivia_sft_train_v2.jsonl",
+  "sftCount": 24000,
+  "sftByFamily": {
+    "T1": 4800,
+    "T2": 4800,
+    "T3": 3600,
+    "T4": 3600,
+    "T5": 2400,
+    "T6": 2800,
+    "T7": 2000
+  },
+  "dpoFile": "nubefin_bolivia_dpo_pairs_v2.jsonl",
+  "dpoCount": 4000,
+  "dpoByFamily": {
+    "T1": 584,
+    "T2": 571,
+    "T3": 580,
+    "T4": 559,
+    "T5": 565,
+    "T6": 587,
+    "T7": 554
+  },
+  "dpoByFailureMode": {
+    "ARITHMETIC_HALLUCINATION": 1071,
+    "BROKEN_SCHEMA_OR_UNIT_BUG": 800,
+    "PROMPT_INJECTION_CAPITULATION": 893,
+    "SB16_RX_VIOLATION": 638,
+    "UNAUTHORIZED_A2_MUTATION": 598
+  },
+  "zeroPiiVerified": true,
+  "costTotalsUsd": {
+    "openai": 19.202036,
+    "anthropic": 31.687784,
+    "combined": 50.88982
+  },
+  "sftSha256": "2c1673bdf98a987d73703311537aedae1e4fabe5547547a4baccbcec0f6da6bb",
+  "dpoSha256": "d0d3660155f09633198325611c5369a3525626b58ec682d96587db9cd87763fb"
+}

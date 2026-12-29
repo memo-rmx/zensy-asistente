@@ -1,0 +1,17 @@
+{
+  "id": "memormx/zensy-bolivia-gemma4-v2-t4-private",
+  "title": "Zensy Bolivia Gemma4 v2 T4 Private",
+  "code_file": "../notebooks/zensy_bolivia_gemma4_v2_kaggle_t4.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "dataset_sources": [
+    "memormx/nubefin-bolivia-gemma4-v2-private"
+  ],
+  "model_sources": [
+    "google/gemma-4/transformers/gemma-4-e4b-it/1"
+  ]
+}

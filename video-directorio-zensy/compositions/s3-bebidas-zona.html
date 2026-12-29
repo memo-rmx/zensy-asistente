@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="es-BO">
+  <head>
+    <meta charset="UTF-8" />
+  </head>
+  <body>
+    <template>
+      <style>
+        @font-face {
+          font-family: "InterDisplay";
+          src: url("assets/fonts/InterDisplay-SemiBold.ttf") format("truetype");
+          font-weight: 600;
+          font-style: normal;
+        }
+        @font-face {
+          font-family: "Inter";
+          src: url("assets/fonts/Inter-Regular.otf") format("opentype");
+          font-weight: 400;
+          font-style: normal;
+        }
+        @font-face {
+          font-family: "Inter";
+          src: url("assets/fonts/Inter-SemiBold.otf") format("opentype");
+          font-weight: 600;
+          font-style: normal;
+        }
+        #root {
+          position: absolute;
+          inset: 0;
+          width: 100%;
+          height: 100%;
+          overflow: hidden;
+          background: #f2f4f9;
+          color: #0e0e12;
+          font-family: "Inter", sans-serif;
+        }
+        .s3-wrap {
+          position: absolute;
+          inset: 0;
+          padding: 72px 96px;
+          display: flex;
+          align-items: center;
+          gap: 54px;
+        }
+        .s3-visual {
+          width: 57%;
+          height: 890px;
+          border-radius: 30px;
+          overflow: hidden;
+          border: 3px solid #c80053;
+          background: #ffffff;
+          box-shadow: 0 28px 66px rgba(14, 14, 18, 0.15);
+          position: relative;
+        }
+        .s3-img {
+          width: 100%;
+          height: 100%;
+          object-fit: contain;
+          object-position: top center;
+          background: #ffffff;
+          display: block;
+        }
+        .s3-right {
+          width: 43%;
+          display: flex;
+          flex-direction: column;
+          gap: 22px;
+        }
+        .s3-badge {
+          display: inline-flex;
+          align-self: flex-start;
+          background: #c80053;
+          color: #ffffff;
+          padding: 8px 20px;
+          border-radius: 999px;
+          font-size: 28px;
+          font-weight: 600;
+        }
+        .s3-h1 {
+          margin: 0;
+          font-family: "InterDisplay", sans-serif;
+          font-size: 62px;
+          font-weight: 600;
+          line-height: 1.07;
+          letter-spacing: -0.025em;
+          color: #0e0e12;
+        }
+        .s3-accent {
+          color: #c80053;
+        }
+        .s3-compare {
+          display: flex;
+          flex-direction: column;
+          gap: 16px;
+        }
+        .s3-row {
+          background: #ffffff;
+          border: 2px solid #cbd2e1;
+          border-radius: 20px;
+          padding: 18px 22px;
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 12px;
+        }
+        .s3-row-bad {
+          background: #fee2e2;
+          border-color: #991b1b;
+        }
+        .s3-row-win {
+          background: #dcfce7;
+          border-color: #065f46;
+        }
+        .s3-row-label {
+          font-size: 28px;
+          font-weight: 600;
+          color: #0e0e12;
+        }
+        .s3-row-bad .s3-row-label {
+          color: #991b1b;
+        }
+        .s3-row-win .s3-row-label {
+          color: #065f46;
+        }
+        .s3-row-price {
+          font-family: "InterDisplay", sans-serif;
+          font-size: 32px;
+          font-weight: 600;
+          white-space: nowrap;
+          color: #0e0e12;
+        }
+        .s3-row-bad .s3-row-price {
+          color: #991b1b;
+          text-decoration: line-through;
+        }
+        .s3-row-win .s3-row-price {
+          color: #065f46;
+        }
+        .s3-saving {
+          background: #0e0e12;
+          color: #ffffff;
+          border-radius: 22px;
+          padding: 20px 24px;
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+        }
+        .s3-saving-l {
+          font-size: 28px;
+          font-weight: 600;
+        }
+        .s3-saving-v {
+          font-family: "InterDisplay", sans-serif;
+          font-size: 38px;
+          font-weight: 600;
+          color: #86efac;
+          white-space: nowrap;
+        }
+      </style>
+
+      <div id="root" data-composition-id="s3-bebidas-zona" data-width="1920" data-height="1080">
+        <div class="s3-wrap">
+          <div id="s3-frame" class="s3-visual" data-layout-allow-overflow>
+            <img
+              id="s3-img"
+              class="s3-img"
+              src="assets/screens/screen-03-bebidas-urubo.png"
+              alt="Radar real de Bebidas y Licorerías en Urubó"
+            />
+          </div>
+
+          <div class="s3-right">
+            <div id="s3-badge" class="s3-badge">BEBIDAS Y UBICACIÓN · URUBÓ</div>
+            <h1 id="s3-title" class="s3-h1">
+              Tu zona manda. <span class="s3-accent">Cero sobreprecio</span>.
+            </h1>
+
+            <div class="s3-compare">
+              <div id="s3-r-bad" class="s3-row s3-row-bad">
+                <span class="s3-row-label">Licorería en App · 8,1 km</span>
+                <span class="s3-row-price">Bs 327,50</span>
+              </div>
+              <div id="s3-r-pya" class="s3-row">
+                <span class="s3-row-label">PedidosYa Market · 7,4 km</span>
+                <span class="s3-row-price">Bs 302,50</span>
+              </div>
+              <div id="s3-r-24h" class="s3-row">
+                <span class="s3-row-label">Bodega Zonal 24h · 1,4 km</span>
+                <span class="s3-row-price">Bs 240,00</span>
+              </div>
+              <div id="s3-r-win" class="s3-row s3-row-win">
+                <span class="s3-row-label">Súper Urubó 1,6 km + Yango</span>
+                <span class="s3-row-price">Bs 210,70</span>
+              </div>
+            </div>
+
+            <div id="s3-saving" class="s3-saving">
+              <span class="s3-saving-l">Ahorro real en 1 pedido</span>
+              <span class="s3-saving-v">Bs 116,80</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <script>
+        const tl = gsap.timeline({ paused: true });
+        tl.fromTo("#s3-frame", { opacity: 0.82, x: -32 }, { opacity: 1, x: 0, duration: 0.5, ease: "expo.out" }, 0);
+        tl.fromTo("#s3-badge", { opacity: 0.75, y: 10 }, { opacity: 1, y: 0, duration: 0.35, ease: "expo.out" }, 0);
+        tl.fromTo("#s3-title", { opacity: 0.65, y: 14 }, { opacity: 1, y: 0, duration: 0.4, ease: "power4.out" }, 0);
+
+        // Reveal channels in descending cost order to build contrast with Marcus's voice
+        tl.fromTo("#s3-r-bad", { opacity: 0, x: 36 }, { opacity: 1, x: 0, duration: 0.42, ease: "power4.out" }, 1.6);
+        tl.fromTo("#s3-r-pya", { opacity: 0, x: 36 }, { opacity: 1, x: 0, duration: 0.42, ease: "power4.out" }, 3.2);
+        tl.fromTo("#s3-r-24h", { opacity: 0, x: 36 }, { opacity: 1, x: 0, duration: 0.42, ease: "power4.out" }, 5.4);
+        tl.fromTo("#s3-r-win", { opacity: 0, scale: 0.94 }, { opacity: 1, scale: 1.0, duration: 0.48, ease: "expo.out" }, 7.0);
+        tl.fromTo("#s3-saving", { opacity: 0, y: 24 }, { opacity: 1, y: 0, duration: 0.5, ease: "expo.out" }, 8.6);
+
+        // Smooth zoom on real Urubó card keeping full left/right labels crisp
+        tl.fromTo("#s3-img", { scale: 1.0, y: 0 }, { scale: 1.04, y: -16, duration: 10.2, ease: "power2.inOut" }, 0.8);
+
+        window.__timelines["s3-bebidas-zona"] = tl;
+        tl.seek(0);
+      </script>
+    </template>
+  </body>
+</html>

@@ -529,9 +529,9 @@ class BoliviaDomainAndPortsTest {
             "CRE",
             "****4B",
             35_000L,
-            69_600L,
+            116_800L,
             99L,
-            5_128L,
+            3_096L,
             "R-EXT-1",
             "R-BOL-1",
         )

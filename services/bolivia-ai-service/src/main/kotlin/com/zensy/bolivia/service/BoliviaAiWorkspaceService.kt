@@ -141,7 +141,7 @@ data class SingleCountBudgetViewDto(
 )
 
 class BoliviaAiWorkspaceService(
-    private val qrRail: QrRailResolutionAndPayPort = SyntheticTesabizQrRailAdapter(),
+    internal val qrRail: QrRailResolutionAndPayPort = buildDefaultQrRail(),
     val classifier: DeterministicQrClassifier = DeterministicQrClassifier(),
     private val antiQuish: AntiQuishingShieldEvaluator = AntiQuishingShieldEvaluator(),
     private val siatEngine: SiatF110OrganizerEngine = SiatF110OrganizerEngine(classifier),
@@ -160,13 +160,14 @@ class BoliviaAiWorkspaceService(
     val readOnlyMicroProxy: ReadOnlyQrDecryptMicroProxy = buildDefaultReadOnlyMicroProxy(qrRail),
     private val receiptOcr: ReceiptAndInvoiceOcrPort = SafeAbstainingReceiptOcrEngine(),
     private val voiceEngine: PrivateVoiceExpenseDraftEngine = PrivateVoiceExpenseDraftEngine(),
-    private val diasporaEngine: DiasporaQuoteAndBillPort = DeterministicDiasporaBillEngine(),
+    val fxRateService: ZensyLiveFxRateService = ZensyLiveFxRateService(),
+    private val diasporaEngine: DiasporaQuoteAndBillPort = DeterministicDiasporaBillEngine(fxRateService),
     private val topUpEngine: MobileTopUpB2BPort = AuthorizedBoliviaMobileTopUpEngine(),
     private val catalogPort: CommerceCatalogPort = ChavezAndFarmacorpCatalogAdapter(),
     val multimodalAdapter: OpenAiZeroRetentionMultimodalAdapter =
         OpenAiZeroRetentionMultimodalAdapter(),
     val multiMarketComparator: PoliteBoliviaMultiMarketComparator =
-        PoliteBoliviaMultiMarketComparator(),
+        PoliteBoliviaMultiMarketComparator(fxRateService = fxRateService),
     private val clock: Clock = Clock.systemUTC(),
     jdbcUrl: String =
         System.getenv("BOLIVIA_JDBC_URL")?.trim()?.takeIf { it.isNotEmpty() }
@@ -206,6 +207,17 @@ class BoliviaAiWorkspaceService(
 
     fun hasPromptInjection(text: String): Boolean =
         PROMPT_INJECTION_PATTERNS.any { it.containsMatchIn(text) }
+
+    fun buildDefaultQrRail(): QrRailResolutionAndPayPort {
+      val synthetic = SyntheticTesabizQrRailAdapter()
+      val upstream = System.getenv("ZENSY_PAYMENT_MIDDLEWARE_URL")?.trim().orEmpty()
+      return if (upstream.startsWith("https://") ||
+          (System.getenv("K_SERVICE").isNullOrBlank() && upstream.startsWith("http://127.0.0.1:"))) {
+        HttpZensyPaymentMiddlewareQrAdapter(baseUrl = upstream, fallback = synthetic)
+      } else {
+        synthetic
+      }
+    }
 
     fun buildDefaultReadOnlyMicroProxy(
         fallbackRail: QrRailResolutionAndPayPort
@@ -284,6 +296,9 @@ class BoliviaAiWorkspaceService(
           String, java.util.concurrent.CopyOnWriteArrayList<DiasporaBillSettlementReceipt>>()
   val sqlRepo: BoliviaExposedSqlRepository
   val operationalEngine: OperationalAuthBillingAndLegalEngine
+  val phase1And2Engine: BoliviaPhase1And2ProductionIntegrationEngine
+  val voiceSynthesizer: ElevenLabsAndOpenAiVoiceSynthesizer = ElevenLabsAndOpenAiVoiceSynthesizer()
+  val sharedRoomManager: BoliviaSharedChatRoomManager = BoliviaSharedChatRoomManager()
 
   init {
     val dbUser = System.getenv("BOLIVIA_DB_USER") ?: "sa"
@@ -303,6 +318,15 @@ class BoliviaAiWorkspaceService(
               evalFactory = mlopsFactory,
           )
         }
+    phase1And2Engine =
+        BoliviaPhase1And2ProductionIntegrationEngine(
+            workspace = this,
+            db = sqlRepo.db,
+            clock = clock,
+        )
+    multiMarketComparator.fourSupermarketsAdapter.b2bCatalogProvider = { city, partners ->
+      phase1And2Engine.queryB2bPartnerCatalog(city, "", partners)
+    }
     if (qrRail is SyntheticTesabizQrRailAdapter) {
       qrRail.putCustomQrFixture(
           NonProdReadOnlyQrMicroProxyServer.LIVE_ZFOLD7_FARMACORP_FIXTURE,
@@ -340,7 +364,7 @@ class BoliviaAiWorkspaceService(
       if (jdbcUrl.startsWith("jdbc:h2:", ignoreCase = true)) {
         conn
             .prepareStatement(
-                "SELECT 1 FROM information_schema.tables WHERE LOWER(table_name) = 'billing_qr_payment_order'")
+                "SELECT 1 FROM information_schema.tables WHERE LOWER(table_name) = 'scheduled_notification_dispatch'")
             .use { ps -> ps.executeQuery().use { rs -> if (rs.next()) return } }
       }
       val database =
@@ -1346,6 +1370,7 @@ class BoliviaAiWorkspaceService(
         pharmacyLookup = { c, q -> comparePersonalCareAcrossPharmacies(c, q) },
         clock = clock,
         sandboxDemoMode = operatingEnvironment != BoliviaOperatingEnvironment.LIVE_EIF_PRODUCTION,
+        fxRateService = fxRateService,
     )
   }
 
@@ -1517,20 +1542,32 @@ class BoliviaAiWorkspaceService(
       attachmentPayload: String = "",
       activePerks: List<String> = emptyList(),
       publicBaseUrl: String = "",
+      rawVoiceTranscript: String = "",
+      recentClientTurns: List<String> = emptyList(),
   ): CleanAgentTurnResponseDto {
     ensurePersona(userId)
-    return conversationAndBlocksEngine.handleCleanAgentConversationTurn(
-        userId = userId,
-        city = city,
-        messageText = messageText,
-        audioBase64 = audioBase64,
-        mimeType = mimeType,
-        imageDataUrl = imageDataUrl,
-        attachmentKind = attachmentKind,
-        attachmentPayload = attachmentPayload,
-        activePerks = activePerks,
-        publicBaseUrl = publicBaseUrl,
-    )
+    val resp =
+        conversationAndBlocksEngine.handleCleanAgentConversationTurn(
+            userId = userId,
+            city = city,
+            messageText = messageText,
+            audioBase64 = audioBase64,
+            mimeType = mimeType,
+            imageDataUrl = imageDataUrl,
+            attachmentKind = attachmentKind,
+            attachmentPayload = attachmentPayload,
+            activePerks = activePerks,
+            publicBaseUrl = publicBaseUrl,
+            rawVoiceTranscript = rawVoiceTranscript,
+            recentClientTurns = recentClientTurns,
+        )
+    return if (resp.spokenBriefEs.isBlank()) {
+      resp.copy(
+          spokenBriefEs = ElevenLabsAndOpenAiVoiceSynthesizer.buildSpokenExecutiveBriefEs(resp),
+      )
+    } else {
+      resp
+    }
   }
 
   fun patchActiveShoppingBasket(
@@ -1973,7 +2010,12 @@ class BoliviaAiWorkspaceService(
           },
           shadowPredictor = sovereignShadowPredictor,
       )
-  val triRouter: SovereignLlmRouterPort = customTriRouter ?: flywheelRouter
+  // Phase 5: when ZENSY_LOCAL_GEMMA4_URL resolves, wrap the flywheel in local Gemma 4 Shadow
+  // Flywheel Mode by default (primary unchanged); untouched when not configured.
+  val triRouter: SovereignLlmRouterPort =
+      customTriRouter ?: LocalGemma4ShadowFlywheelRouter.wrapIfConfigured(flywheelRouter)
+  val localGemma4ShadowRouter: LocalGemma4ShadowFlywheelRouter? =
+      triRouter as? LocalGemma4ShadowFlywheelRouter
 
   private fun isOperationalAccount(userId: UserId): Boolean = userId.value.startsWith("usr_")
 
@@ -2614,7 +2656,7 @@ class BoliviaAiWorkspaceService(
         } else null
     val deterministicReply =
         if (multiStorePlan != null) {
-          "${multiStorePlan.headlineSummaryEs} (Ruta autónoma: ${multiStorePlan.parsedIntent.detectedVerticalRoute} · ${multiStorePlan.lines.size} producto(s) comparados en Hipermaxi, Fidalga, IC Norte, Amarket y farmacias)."
+          "${multiStorePlan.headlineSummaryEs} (Ruta autónoma: ${multiStorePlan.parsedIntent.detectedVerticalRoute} · ${multiStorePlan.lines.size} producto(s) comparados en Hipermaxi, Fidalga, IC Norte, Amarket, PedidosYa Market y farmacias)."
         } else if (pharmacyComp != null) {
           val fcTop = pharmacyComp.farmacorpOffers.firstOrNull()
           val chTop = pharmacyComp.chavezOffers.firstOrNull()
@@ -2788,7 +2830,13 @@ class BoliviaAiWorkspaceService(
             .mapNotNull { it.decryptedCobro?.importeMinor }
     val activeAllocations =
         siatLinksByUser[userId.value].orEmpty().filter { it.active }.map { it.allocatedMinor }
-    val verifiedBal = walletBalanceByUser[userId.value]
+    val linkedWallet = runCatching { phase1And2Engine.getWalletStatus(userId) }.getOrNull()
+    val verifiedBal =
+        if (linkedWallet != null && linkedWallet.linked) {
+          linkedWallet.availableToSpendBobMinor
+        } else {
+          walletBalanceByUser[userId.value]
+        }
     return SiatF110OrganizerEngine.computeSingleCountSummary(
         settledLedgerDebitsMinor = debits,
         pendingVaultCommitmentsMinor = pendingCommitments,

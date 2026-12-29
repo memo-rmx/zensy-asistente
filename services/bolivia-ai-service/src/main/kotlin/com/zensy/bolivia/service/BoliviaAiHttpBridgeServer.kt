@@ -16,6 +16,8 @@ import java.net.InetSocketAddress
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.UUID
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -325,6 +327,8 @@ data class CleanAgentTurnHttpReq(
     val attachmentKind: String = "",
     val attachmentPayload: String = "",
     val activePerks: List<String> = emptyList(),
+    val rawVoiceTranscript: String = "",
+    val recentClientTurns: List<String> = emptyList(),
 )
 
 @Serializable
@@ -533,8 +537,63 @@ class BoliviaAiHttpBridgeServer(
         System.getenv("BOLIVIA_EPHEMERAL_DEMO_SESSIONS")?.equals("true", ignoreCase = true) == true,
     private val zfold7EnrollmentCode: String =
         System.getenv("BOLIVIA_ZFOLD7_ENROLLMENT_CODE")?.trim().orEmpty(),
+    private val requireCorpSso: Boolean =
+        System.getenv("BOLIVIA_REQUIRE_CORP_SSO")?.equals("true", ignoreCase = true) == true,
+    private val corpFirebaseProjectId: String =
+        System.getenv("BOLIVIA_CORP_FIREBASE_PROJECT_ID")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "boc-presidencia-2611",
+    private val corpFirebaseAuthDomain: String =
+        System.getenv("BOLIVIA_CORP_FIREBASE_AUTH_DOMAIN")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "boc-presidencia-2611.firebaseapp.com",
+    private val corpFirebaseAppId: String =
+        System.getenv("BOLIVIA_CORP_FIREBASE_APP_ID")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "1:231434410910:web:7e7bc0b7aa2c875076948f",
+    private val corpFirebaseApiKey: String =
+        System.getenv("BOLIVIA_CORP_FIREBASE_API_KEY")?.trim().orEmpty(),
+    private val corpAllowedDomain: String =
+        System.getenv("BOLIVIA_CORP_ALLOWED_DOMAIN")?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            ?: "9corps.com",
+    private val corpSsoHmacSecret: String =
+        System.getenv("BOLIVIA_CORP_SSO_HMAC_SECRET")?.trim().orEmpty(),
+    private val corpVerifierOverride: FirebaseGoogleCorpVerifier? = null,
 ) {
   private data class EphemeralWebSession(val userId: UserId, val expiresAtMs: Long)
+
+  private val corpVerifier: FirebaseGoogleCorpVerifier?
+  private val corpCookieCodec: CorpSsoCookieCodec?
+
+  init {
+    if (requireCorpSso) {
+      check(corpFirebaseProjectId.isNotBlank()) { "CORP_SSO_MISSING_FIREBASE_PROJECT_ID" }
+      check(corpAllowedDomain.isNotBlank()) { "CORP_SSO_MISSING_ALLOWED_DOMAIN" }
+      check(corpSsoHmacSecret.length >= 32) { "CORP_SSO_MISSING_OR_WEAK_HMAC_SECRET" }
+      check(corpFirebaseApiKey.isNotBlank() || corpVerifierOverride != null) {
+        "CORP_SSO_MISSING_FIREBASE_WEB_API_KEY"
+      }
+      corpVerifier =
+          corpVerifierOverride
+              ?: FirebaseGoogleCorpVerifier(
+                  firebaseProjectId = corpFirebaseProjectId,
+                  allowedDomain = corpAllowedDomain,
+              )
+      corpCookieCodec =
+          CorpSsoCookieCodec(
+              hmacSecret = corpSsoHmacSecret,
+              allowedDomain = corpAllowedDomain,
+          )
+    } else {
+      corpVerifier = corpVerifierOverride
+      corpCookieCodec =
+          if (corpSsoHmacSecret.length >= 32) {
+            CorpSsoCookieCodec(
+                hmacSecret = corpSsoHmacSecret,
+                allowedDomain = corpAllowedDomain,
+            )
+          } else {
+            null
+          }
+    }
+  }
 
   private val json = Json {
     ignoreUnknownKeys = true
@@ -543,6 +602,10 @@ class BoliviaAiHttpBridgeServer(
   private var server: HttpServer? = null
   private var executor: java.util.concurrent.ExecutorService? = null
   private val secureRandom = java.security.SecureRandom()
+  private val boardLockHmacKeyBytes: ByteArray =
+      (corpSsoHmacSecret.takeIf { it.length >= 16 }
+              ?: ("boardlock-" + UUID.randomUUID().toString() + "-" + UUID.randomUUID().toString()))
+          .toByteArray(StandardCharsets.UTF_8)
   private val webSessions = java.util.concurrent.ConcurrentHashMap<String, EphemeralWebSession>()
   private val enrollmentFailsByUser =
       java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Int>>()
@@ -603,6 +666,11 @@ class BoliviaAiHttpBridgeServer(
     private const val HOST_LOCKED_OP_COOKIE_NAME = "__Host-zensy_bolivia_op_sid"
     private const val LOCAL_PREAUTH_COOKIE_NAME = "zensy_bolivia_preauth"
     private const val HOST_LOCKED_PREAUTH_COOKIE_NAME = "__Host-zensy_bolivia_preauth"
+    private const val LOCAL_CORP_COOKIE_NAME = "zensy_bolivia_corp_sid"
+    private const val HOST_LOCKED_CORP_COOKIE_NAME = "__Host-zensy_bolivia_corp_sid"
+    private const val LOCAL_BOARD_LOCK_COOKIE_NAME = "zensy_bolivia_board_lock"
+    private const val HOST_LOCKED_BOARD_LOCK_COOKIE_NAME = "__Host-zensy_bolivia_board_lock"
+    private const val BOARD_LOCK_TTL_SEC = 28_800L
     private val CLOUD_RUN_HOST_REGEX =
         Regex("^zensy-bolivia-[a-z0-9-]+\\.(?:us-central1\\.run\\.app|a\\.run\\.app)$")
   }
@@ -615,15 +683,38 @@ class BoliviaAiHttpBridgeServer(
     if (staticDistDir != null) {
       srv.createContext("/") { ex -> handleStaticSpa(ex, staticDistDir) }
     }
-    srv.createContext("/health") { ex ->
+    val handleHealth: (HttpExchange) -> Unit = { ex ->
       if (!isAllowedHost(ex)) {
         respondJson(ex, 403, """{"error":"FORBIDDEN_HOST"}""")
       } else {
-        respondJson(ex, 200, """{"status":"ok","service":"bolivia-ai-service"}""")
+        val brain = service.shoppingAndHipervaleEngine.aiBrain
+        val enginesJson =
+            brain.activeFrontierEngines().joinToString(prefix = "[", postfix = "]") {
+              "\"${it.replace("\"", "")}\""
+            }
+        respondJson(
+            ex,
+            200,
+            """{"status":"ok","service":"bolivia-ai-service","openAiConfigured":${brain.hasOpenAi()},"claudeConfigured":${brain.hasClaude()},"geminiConfigured":${brain.hasGemini()},"elevenLabsConfigured":${service.voiceSynthesizer.hasElevenLabs()},"sharedRoomsEnabled":true,"zensyPhase1Ready":true,"zensyPhase2B2bReady":true,"copilotFrontierEngines":$enginesJson}""",
+        )
       }
+    }
+    srv.createContext("/health") { ex -> handleHealth(ex) }
+    srv.createContext("/api/bolivia/v1/health") { ex -> handleHealth(ex) }
+    srv.createContext("/api/bolivia/v1/auth/corp-sso/status") { ex ->
+      handleCorpSsoStatus(ex)
+    }
+    srv.createContext("/api/bolivia/v1/auth/corp-sso/session") { ex ->
+      handleCorpSsoSessionCreate(ex)
+    }
+    srv.createContext("/api/bolivia/v1/auth/corp-sso/logout") { ex ->
+      handleCorpSsoLogout(ex)
     }
     srv.createContext("/api/bolivia/v1/state") { ex ->
       handleGet(ex) { uid -> json.encodeToString(service.snapshot(uid)) }
+    }
+    srv.createContext("/api/bolivia/v1/fx/current") { ex ->
+      handleGet(ex) { _ -> json.encodeToString(service.fxRateService.currentQuote()) }
     }
     srv.createContext("/api/bolivia/v1/share-qr") { ex ->
       handlePost(ex) { uid, body ->
@@ -959,6 +1050,15 @@ class BoliviaAiHttpBridgeServer(
         respondJson(ex, 405, """{"error":"METHOD_NOT_ALLOWED"}""")
         return@createContext
       }
+      if (requireCorpSso &&
+          !hasOperatorBearer(ex) &&
+          extractVerifiedCorpSession(ex, isStateChangingPost = false) == null) {
+        respondJson(
+            ex,
+            401,
+            """{"error":"CORP_SSO_REQUIRED","domain":${json.encodeToString(corpAllowedDomain)}}""")
+        return@createContext
+      }
       if (!allowPublicRateLimit(ex, "catalog_cmp", maxCalls = 20, windowMs = 60_000L)) {
         respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
         return@createContext
@@ -1086,6 +1186,135 @@ class BoliviaAiHttpBridgeServer(
                 attachmentPayload = req.attachmentPayload,
                 activePerks = req.activePerks,
                 publicBaseUrl = baseUrl,
+                rawVoiceTranscript = req.rawVoiceTranscript,
+                recentClientTurns = req.recentClientTurns,
+            ))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/agent/tts") { ex ->
+      if (!allowPublicRateLimit(ex, "agent_tts", maxCalls = 30, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
+      handlePost(ex, maxBytes = 16_384) { uid, body ->
+        if (!allowKeyedRateLimit("agent_tts_user:${uid.value}", maxCalls = 24, windowMs = 60_000L)) {
+          throw SecurityException("RATE_LIMIT_EXCEEDED")
+        }
+        val req = json.decodeFromString<VoiceTtsSynthesisReqDto>(body)
+        json.encodeToString(service.voiceSynthesizer.synthesizeSpeech(req.textEs, req.voicePreset))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/agent/convai-session") { ex ->
+      if (!allowPublicRateLimit(ex, "agent_convai", maxCalls = 20, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
+      handlePost(ex, maxBytes = 8_192) { uid, body ->
+        if (!allowKeyedRateLimit("agent_convai_user:${uid.value}", maxCalls = 12, windowMs = 60_000L)) {
+          throw SecurityException("RATE_LIMIT_EXCEEDED")
+        }
+        val req =
+            if (body.isBlank()) ConvAiSessionReqDto()
+            else json.decodeFromString<ConvAiSessionReqDto>(body)
+        json.encodeToString(service.voiceSynthesizer.createConvAiSignedSession(req))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/shared-rooms/create") { ex ->
+      if (!allowPublicRateLimit(ex, "shared_room_create", maxCalls = 20, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
+      handlePost(ex, maxBytes = 16_384) { uid, body ->
+        val req = json.decodeFromString<CreateSharedRoomReqDto>(body)
+        val actor = resolveRoomParticipant(ex, uid, req.fallbackDisplayName, req.fallbackEmail)
+        json.encodeToString(service.sharedRoomManager.createRoom(actor, req.titleEs, req.city))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/shared-rooms/join") { ex ->
+      if (!allowPublicRateLimit(ex, "shared_room_join", maxCalls = 40, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
+      handlePost(ex, maxBytes = 16_384) { uid, body ->
+        val req = json.decodeFromString<JoinSharedRoomReqDto>(body)
+        val actor = resolveRoomParticipant(ex, uid, req.fallbackDisplayName, req.fallbackEmail)
+        json.encodeToString(service.sharedRoomManager.joinRoom(req.roomId, actor))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/shared-rooms/state") { ex ->
+      if (!allowPublicRateLimit(ex, "shared_room_state", maxCalls = 180, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
+      handleGet(ex) { uid ->
+        val params = parseQueryParams(ex)
+        val roomId = params["roomId"].orEmpty()
+        val sinceSeq = params["sinceSeq"]?.toLongOrNull() ?: 0L
+        val actor =
+            resolveRoomParticipant(
+                ex, uid, params["displayName"].orEmpty(), params["email"].orEmpty())
+        json.encodeToString(service.sharedRoomManager.getRoomState(roomId, actor, sinceSeq))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/shared-rooms/turn") { ex ->
+      if (!allowPublicRateLimit(ex, "shared_room_turn", maxCalls = 40, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
+      handlePost(ex, maxBytes = 6_000_000) { uid, body ->
+        val req = json.decodeFromString<SharedRoomTurnReqDto>(body)
+        val actor = resolveRoomParticipant(ex, uid, req.fallbackDisplayName, req.fallbackEmail)
+        val host = ex.requestHeaders.getFirst("Host")?.trim().orEmpty()
+        val baseUrl = if (isHttpsRequest(ex) && host.isNotEmpty()) "https://$host" else ""
+        val snap =
+            service.sharedRoomManager.postSharedTurn(req.roomId, actor, req) {
+                sharedRoomUid,
+                roomCity,
+                mergedPerks ->
+              service.handleCleanAgentTurn(
+                  userId = sharedRoomUid,
+                  city = roomCity,
+                  messageText = req.messageText,
+                  audioBase64 = req.audioBase64,
+                  mimeType = req.mimeType,
+                  imageDataUrl = req.imageDataUrl,
+                  attachmentKind = req.attachmentKind,
+                  attachmentPayload = req.attachmentPayload,
+                  activePerks = mergedPerks,
+                  publicBaseUrl = baseUrl,
+                  rawVoiceTranscript = req.rawVoiceTranscript,
+                  recentClientTurns = req.recentClientTurns,
+              )
+            }
+        json.encodeToString(snap)
+      }
+    }
+    srv.createContext("/api/bolivia/v1/shared-rooms/vote") { ex ->
+      if (!allowPublicRateLimit(ex, "shared_room_vote", maxCalls = 60, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
+      handlePost(ex, maxBytes = 16_384) { uid, body ->
+        val req = json.decodeFromString<SharedRoomVoteReqDto>(body)
+        val actor = resolveRoomParticipant(ex, uid, req.fallbackDisplayName, req.fallbackEmail)
+        json.encodeToString(
+            service.sharedRoomManager.toggleVote(req.roomId, actor, req.targetKey, req.labelEs))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/shared-rooms/split") { ex ->
+      if (!allowPublicRateLimit(ex, "shared_room_split", maxCalls = 40, windowMs = 60_000L)) {
+        respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+        return@createContext
+      }
+      handlePost(ex, maxBytes = 16_384) { uid, body ->
+        val req = json.decodeFromString<SharedRoomSplitReqDto>(body)
+        val actor = resolveRoomParticipant(ex, uid, req.fallbackDisplayName, req.fallbackEmail)
+        json.encodeToString(
+            service.sharedRoomManager.createOrConfirmLiveSplit(
+                roomIdRaw = req.roomId,
+                caller = actor,
+                confirmMyShareOnly = req.confirmMyShareOnly,
+                extraGuestsCount = req.extraGuestsCount,
             ))
       }
     }
@@ -1334,6 +1563,86 @@ class BoliviaAiHttpBridgeServer(
         val params = parseQueryParams(ex)
         val token = params["token"].orEmpty()
         json.encodeToString(service.viewSignedHipervalePublic(token))
+      }
+    }
+    // =========================================================================
+    // Phase 1 & Phase 2 Production Integration Endpoints
+    // (SSO Zensy + Forge Wallet + P-256 Assistant Checkout + B2B Outbox/Feeds + SIAT Online + WhatsApp Jobs)
+    // =========================================================================
+    srv.createContext("/api/bolivia/v1/zensy/wallet") { ex ->
+      handleGet(ex) { uid -> json.encodeToString(service.phase1And2Engine.getWalletStatus(uid)) }
+    }
+    srv.createContext("/api/bolivia/v1/zensy/connect") { ex ->
+      handlePost(ex) { uid, body ->
+        val req =
+            if (body.isBlank()) ZensyConnectAccountReqDto()
+            else json.decodeFromString<ZensyConnectAccountReqDto>(body)
+        json.encodeToString(service.phase1And2Engine.connectZensyAccount(uid, req))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/zensy/wallet/topup-demo") { ex ->
+      handlePost(ex) { uid, body ->
+        val req =
+            if (body.isBlank()) ZensyTopUpDemoReqDto()
+            else json.decodeFromString<ZensyTopUpDemoReqDto>(body)
+        json.encodeToString(service.phase1And2Engine.topUpDemoWallet(uid, req))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/zensy/checkout/prepare") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<AssistantCheckoutPrepareReqDto>(body)
+        json.encodeToString(service.phase1And2Engine.prepareCheckout(uid, req))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/zensy/checkout/authorize-and-pay") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<AssistantCheckoutAuthorizeReqDto>(body)
+        json.encodeToString(
+            service.phase1And2Engine.authorizeAndPayCheckout(uid, req, service.qrRail))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/b2b/status") { ex ->
+      handleGet(ex) { json.encodeToString(service.phase1And2Engine.statusOverview()) }
+    }
+    srv.createContext("/api/bolivia/v1/b2b/catalog-feed/upsert") { ex ->
+      handlePost(ex) { _, body ->
+        val sig = ex.requestHeaders.getFirst("X-Zensy-B2B-Signature")
+        if (!service.phase1And2Engine.verifyB2bSignatureIfConfigured(body, sig)) {
+          throw SecurityException("INVALID_B2B_HMAC_SIGNATURE")
+        }
+        val req = json.decodeFromString<B2bCatalogFeedUpsertReqDto>(body)
+        json.encodeToString(service.phase1And2Engine.upsertPartnerCatalogFeed(req))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/b2b/outbox/flush") { ex ->
+      handlePost(ex) { _, _ ->
+        json.encodeToString(service.phase1And2Engine.flushB2bOutbox(limit = 20))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/b2b/egxservicios/webhook") { ex ->
+      handlePost(ex) { _, body ->
+        val sig = ex.requestHeaders.getFirst("X-Zensy-B2B-Signature")
+        if (!service.phase1And2Engine.verifyB2bSignatureIfConfigured(body, sig)) {
+          throw SecurityException("INVALID_B2B_HMAC_SIGNATURE")
+        }
+        val req = json.decodeFromString<EgxServiciosWebhookReqDto>(body)
+        json.encodeToString(service.phase1And2Engine.handleEgxServiciosWebhook(req))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/siat/verify-online") { ex ->
+      handlePost(ex) { uid, body ->
+        val req = json.decodeFromString<SiatOnlineVerifyReqDto>(body)
+        json.encodeToString(service.phase1And2Engine.verifySiatInvoiceOnline(uid, req))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/notifications/scheduled") { ex ->
+      handleGet(ex) { uid ->
+        json.encodeToString(service.phase1And2Engine.listScheduledNotifications(uid))
+      }
+    }
+    srv.createContext("/api/bolivia/v1/jobs/dispatch-due-notifications") { ex ->
+      handlePost(ex) { uid, _ ->
+        json.encodeToString(service.phase1And2Engine.dispatchDueNotifications(uid))
       }
     }
     srv.createContext("/api/bolivia/v1/siat-confirm-qr-amount") { ex ->
@@ -1875,19 +2184,335 @@ class BoliviaAiHttpBridgeServer(
     return newSid to session
   }
 
+  private fun extractCorpCookie(ex: HttpExchange): String {
+    val requireHostPrefix = isHttpsRequest(ex) && !isLoopbackHost(ex)
+    val rawCookies = ex.requestHeaders.getFirst("Cookie").orEmpty()
+    for (part in rawCookies.split(';')) {
+      val trimmed = part.trim()
+      if (trimmed.startsWith("$HOST_LOCKED_CORP_COOKIE_NAME=")) {
+        return trimmed.substringAfter('=').trim()
+      }
+      if (!requireHostPrefix && trimmed.startsWith("$LOCAL_CORP_COOKIE_NAME=")) {
+        return trimmed.substringAfter('=').trim()
+      }
+    }
+    return ""
+  }
+
+  private fun setCorpSessionCookie(ex: HttpExchange, rawToken: String) {
+    val https = isHttpsRequest(ex)
+    val cookieName = if (https) HOST_LOCKED_CORP_COOKIE_NAME else LOCAL_CORP_COOKIE_NAME
+    val secureAttr = if (https) "; Secure" else ""
+    val ttl = corpCookieCodec?.ttlSeconds ?: 28_800L
+    ex.responseHeaders.add(
+        "Set-Cookie",
+        "$cookieName=$rawToken; Path=/; Max-Age=$ttl; HttpOnly; SameSite=Lax$secureAttr",
+    )
+  }
+
+  private fun clearCorpSessionCookie(ex: HttpExchange) {
+    val https = isHttpsRequest(ex)
+    val cookieName = if (https) HOST_LOCKED_CORP_COOKIE_NAME else LOCAL_CORP_COOKIE_NAME
+    val secureAttr = if (https) "; Secure" else ""
+    ex.responseHeaders.add(
+        "Set-Cookie",
+        "$cookieName=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax$secureAttr",
+    )
+  }
+
+  private fun computeBoardLockHmacHex(expEpochSec: Long): String {
+    val mac = Mac.getInstance("HmacSHA256")
+    mac.init(SecretKeySpec(boardLockHmacKeyBytes, "HmacSHA256"))
+    val digest = mac.doFinal("v1:$expEpochSec:directorio".toByteArray(StandardCharsets.UTF_8))
+    return digest.joinToString("") { "%02x".format(it) }
+  }
+
+  private fun setBoardLockCookie(ex: HttpExchange) {
+    val https = isHttpsRequest(ex)
+    val cookieName = if (https) HOST_LOCKED_BOARD_LOCK_COOKIE_NAME else LOCAL_BOARD_LOCK_COOKIE_NAME
+    val secureAttr = if (https) "; Secure" else ""
+    val exp = (System.currentTimeMillis() / 1_000L) + BOARD_LOCK_TTL_SEC
+    val sig = computeBoardLockHmacHex(exp)
+    ex.responseHeaders.add(
+        "Set-Cookie",
+        "$cookieName=v1.$exp.$sig; Path=/; Max-Age=$BOARD_LOCK_TTL_SEC; HttpOnly; SameSite=Strict$secureAttr",
+    )
+  }
+
+  private fun clearBoardLockCookie(ex: HttpExchange) {
+    val https = isHttpsRequest(ex)
+    val cookieName = if (https) HOST_LOCKED_BOARD_LOCK_COOKIE_NAME else LOCAL_BOARD_LOCK_COOKIE_NAME
+    val secureAttr = if (https) "; Secure" else ""
+    ex.responseHeaders.add(
+        "Set-Cookie",
+        "$cookieName=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict$secureAttr",
+    )
+  }
+
+  private fun hasValidBoardLockCookie(ex: HttpExchange): Boolean {
+    val cookieHeader = ex.requestHeaders.getFirst("Cookie").orEmpty()
+    if (cookieHeader.isBlank()) return false
+    val requireHostPrefix = isHttpsRequest(ex)
+    var raw = ""
+    for (part in cookieHeader.split(';')) {
+      val trimmed = part.trim()
+      if (trimmed.startsWith("$HOST_LOCKED_BOARD_LOCK_COOKIE_NAME=")) {
+        raw = trimmed.substringAfter('=').trim()
+        break
+      }
+      if (!requireHostPrefix && trimmed.startsWith("$LOCAL_BOARD_LOCK_COOKIE_NAME=")) {
+        raw = trimmed.substringAfter('=').trim()
+        break
+      }
+    }
+    if (raw.isBlank()) return false
+    val segs = raw.split('.')
+    if (segs.size != 3 || segs[0] != "v1") return false
+    val exp = segs[1].toLongOrNull() ?: return false
+    if (exp < (System.currentTimeMillis() / 1_000L)) return false
+    val expected = computeBoardLockHmacHex(exp)
+    return MessageDigest.isEqual(
+        segs[2].toByteArray(StandardCharsets.UTF_8),
+        expected.toByteArray(StandardCharsets.UTF_8),
+    )
+  }
+
+  private fun isAllowedUnderBoardLock(path: String): Boolean {
+    val p = path.lowercase()
+    return p == "/health" ||
+        p == "/api/bolivia/v1/health" ||
+        p == "/api/bolivia/v1/state" ||
+        p.startsWith("/api/bolivia/v1/auth/corp-sso/") ||
+        p == "/api/bolivia/v1/agent/turn" ||
+        p == "/api/bolivia/v1/agent/tts" ||
+        p == "/api/bolivia/v1/agent/convai-session" ||
+        p.startsWith("/api/bolivia/v1/shared-rooms/") ||
+        p.startsWith("/api/bolivia/v1/hipervale/") ||
+        p.startsWith("/api/bolivia/v1/shopping/") ||
+        p.startsWith("/api/bolivia/v1/supermarkets/") ||
+        p.startsWith("/api/bolivia/v1/zensy/") ||
+        p.startsWith("/api/bolivia/v1/b2b/") ||
+        p == "/api/bolivia/v1/siat/verify-online" ||
+        p.startsWith("/api/bolivia/v1/notifications/") ||
+        p == "/api/bolivia/v1/jobs/dispatch-due-notifications" ||
+        p == "/api/bolivia/v1/compare"
+  }
+
+  private fun resolveRoomParticipant(
+      ex: HttpExchange,
+      uid: UserId,
+      fallbackName: String,
+      fallbackEmail: String,
+  ): VerifiedRoomParticipantIdentity {
+    val corp = extractVerifiedCorpSession(ex, isStateChangingPost = false)
+    if (corp != null) {
+      return VerifiedRoomParticipantIdentity(
+          email = corp.email,
+          displayName = corp.displayName.ifBlank { corp.email.substringBefore('@') },
+          photoUrl = corp.photoUrl,
+      )
+    }
+    val cleanEmail =
+        com.zensy.bolivia.engine.UntrustedTextSanitizer.sanitizeForDisplay(fallbackEmail)
+            .trim()
+            .lowercase()
+            .take(64)
+            .takeIf { it.contains('@') }
+            ?: "${uid.value.lowercase().replace(Regex("[^a-z0-9._-]"), "")}@$corpAllowedDomain"
+    val cleanName =
+        com.zensy.bolivia.engine.UntrustedTextSanitizer.sanitizeForDisplay(fallbackName)
+            .trim()
+            .take(48)
+            .ifBlank { cleanEmail.substringBefore('@').replaceFirstChar { it.uppercase() } }
+    return VerifiedRoomParticipantIdentity(email = cleanEmail, displayName = cleanName)
+  }
+
+  private fun hasOperatorBearer(ex: HttpExchange): Boolean {
+    val auth = ex.requestHeaders.getFirst("Authorization")?.trim().orEmpty()
+    if (!auth.startsWith("Bearer ")) return false
+    val provided = auth.removePrefix("Bearer ").trim()
+    return MessageDigest.isEqual(
+        provided.toByteArray(StandardCharsets.UTF_8),
+        sandboxSessionToken.toByteArray(StandardCharsets.UTF_8),
+    )
+  }
+
+  private fun extractVerifiedCorpSession(
+      ex: HttpExchange,
+      isStateChangingPost: Boolean = false,
+  ): VerifiedCorpCookieSession? {
+    val codec = corpCookieCodec ?: return null
+    val raw = extractCorpCookie(ex)
+    if (raw.isEmpty()) return null
+    if (isStateChangingPost && !isSameOriginCookieRequest(ex)) {
+      return null
+    }
+    return codec.verifyToken(raw)
+  }
+
+  private fun buildPublicCorpFirebaseConfig(): CorpFirebasePublicConfigDto? {
+    if (!requireCorpSso || corpFirebaseApiKey.isBlank()) return null
+    return CorpFirebasePublicConfigDto(
+        apiKey = corpFirebaseApiKey,
+        authDomain = corpFirebaseAuthDomain,
+        projectId = corpFirebaseProjectId,
+        appId = corpFirebaseAppId,
+    )
+  }
+
+  private fun handleCorpSsoStatus(ex: HttpExchange) {
+    if (!isAllowedHost(ex)) {
+      respondJson(ex, 403, """{"error":"FORBIDDEN_HOST"}""")
+      return
+    }
+    if (ex.requestMethod == "OPTIONS") {
+      respondJson(ex, 204, "")
+      return
+    }
+    if (ex.requestMethod != "GET") {
+      respondJson(ex, 405, """{"error":"METHOD_NOT_ALLOWED"}""")
+      return
+    }
+    if (!allowPublicRateLimit(ex, "corp_sso_status", maxCalls = 60, windowMs = 60_000L)) {
+      respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+      return
+    }
+    val corp = extractVerifiedCorpSession(ex, isStateChangingPost = false)
+    val resp =
+        CorpSsoStatusRespDto(
+            required = requireCorpSso,
+            authenticated = corp != null,
+            allowedDomain = corpAllowedDomain,
+            email = corp?.email,
+            displayName = corp?.displayName,
+            photoUrl = corp?.photoUrl,
+            firebaseConfig = buildPublicCorpFirebaseConfig(),
+        )
+    respondJson(ex, 200, json.encodeToString(resp))
+  }
+
+  private fun handleCorpSsoSessionCreate(ex: HttpExchange) {
+    if (!isAllowedHost(ex)) {
+      respondJson(ex, 403, """{"error":"FORBIDDEN_HOST"}""")
+      return
+    }
+    if (ex.requestMethod == "OPTIONS") {
+      respondJson(ex, 204, "")
+      return
+    }
+    if (ex.requestMethod != "POST") {
+      respondJson(ex, 405, """{"error":"METHOD_NOT_ALLOWED"}""")
+      return
+    }
+    if (!allowPublicRateLimit(ex, "corp_sso_session", maxCalls = 20, windowMs = 60_000L)) {
+      respondJson(ex, 429, """{"error":"RATE_LIMIT_EXCEEDED"}""")
+      return
+    }
+    if (isHttpsRequest(ex) && !isSameOriginCookieRequest(ex)) {
+      respondJson(ex, 403, """{"error":"CROSS_ORIGIN_AUTH_BLOCKED"}""")
+      return
+    }
+    val verifier = corpVerifier
+    val codec = corpCookieCodec
+    if (verifier == null || codec == null) {
+      respondJson(ex, 503, """{"error":"CORP_SSO_NOT_CONFIGURED"}""")
+      return
+    }
+    val ct = ex.requestHeaders.getFirst("Content-Type")?.lowercase().orEmpty()
+    val rawBody =
+        if (ct.startsWith("application/json")) {
+          runCatching { readBoundedBody(ex, 16_384) }.getOrDefault("")
+        } else {
+          ""
+        }
+    val authHdr = ex.requestHeaders.getFirst("Authorization")?.trim().orEmpty()
+    val bodyToken =
+        if (rawBody.isNotBlank()) {
+          runCatching { json.decodeFromString<CorpSsoSessionReqDto>(rawBody).idToken.trim() }
+              .getOrDefault("")
+        } else {
+          ""
+        }
+    val idToken =
+        when {
+          authHdr.startsWith("Bearer ", ignoreCase = true) -> authHdr.substring(7).trim()
+          bodyToken.isNotEmpty() -> bodyToken
+          else -> ""
+        }
+    try {
+      val identity = verifier.verify(idToken)
+      val (rawCookie, corpSession) = codec.issueToken(identity)
+      service.snapshot(corpSession.sandboxUserId)
+      setCorpSessionCookie(ex, rawCookie)
+      respondJson(
+          ex,
+          200,
+          json.encodeToString(
+              CorpSsoStatusRespDto(
+                  required = requireCorpSso,
+                  authenticated = true,
+                  allowedDomain = corpAllowedDomain,
+                  email = corpSession.email,
+                  displayName = corpSession.displayName,
+                  photoUrl = corpSession.photoUrl,
+                  firebaseConfig = buildPublicCorpFirebaseConfig(),
+              )))
+    } catch (ce: CorpAuthException) {
+      respondJson(
+          ex,
+          ce.httpStatus,
+          """{"error":${json.encodeToString(ce.errorCode)},"detail":${json.encodeToString(ce.detailEs)}}""")
+    } catch (e: Exception) {
+      respondJson(ex, 401, """{"error":"CORP_SSO_VERIFICATION_FAILED"}""")
+    }
+  }
+
+  private fun handleCorpSsoLogout(ex: HttpExchange) {
+    if (!isAllowedHost(ex)) {
+      respondJson(ex, 403, """{"error":"FORBIDDEN_HOST"}""")
+      return
+    }
+    if (ex.requestMethod == "OPTIONS") {
+      respondJson(ex, 204, "")
+      return
+    }
+    if (ex.requestMethod != "POST") {
+      respondJson(ex, 405, """{"error":"METHOD_NOT_ALLOWED"}""")
+      return
+    }
+    if (isHttpsRequest(ex) && !isSameOriginCookieRequest(ex)) {
+      respondJson(ex, 403, """{"error":"CROSS_ORIGIN_AUTH_BLOCKED"}""")
+      return
+    }
+    val rawCorp = extractCorpCookie(ex)
+    if (rawCorp.isNotEmpty()) {
+      corpCookieCodec?.revokeToken(rawCorp)
+    }
+    clearCorpSessionCookie(ex)
+    clearBoardLockCookie(ex)
+    clearOperationalSessionCookie(ex)
+    clearBrowserPreAuthCookie(ex)
+    respondJson(ex, 200, """{"loggedOut":true}""")
+  }
+
   private fun authenticateSessionUser(
       ex: HttpExchange,
       isStateChangingPost: Boolean = false
   ): UserId? {
-    val auth = ex.requestHeaders.getFirst("Authorization")?.trim().orEmpty()
-    if (auth.startsWith("Bearer ")) {
-      val provided = auth.removePrefix("Bearer ").trim()
-      val ok =
-          MessageDigest.isEqual(
-              provided.toByteArray(StandardCharsets.UTF_8),
-              sandboxSessionToken.toByteArray(StandardCharsets.UTF_8),
-          )
-      return if (ok) sessionUser else null
+    if (hasOperatorBearer(ex)) {
+      return sessionUser
+    }
+
+    if (requireCorpSso) {
+      val corp = extractVerifiedCorpSession(ex, isStateChangingPost) ?: return null
+      val opCookie = extractOperationalCookie(ex)
+      if (opCookie.isNotEmpty()) {
+        val opUser = service.operationalEngine.authenticateOperationalCookie(opCookie)
+        if (opUser != null) {
+          return opUser
+        }
+      }
+      return corp.sandboxUserId
     }
 
     val opCookie = extractOperationalCookie(ex)
@@ -1978,12 +2603,32 @@ class BoliviaAiHttpBridgeServer(
       return
     }
 
+    val isDirectorioPath =
+        uriPath.equals("/directorio", ignoreCase = true) ||
+            uriPath.startsWith("/directorio/", ignoreCase = true)
+    if (servingIndex && !isDirectorioPath && hasValidBoardLockCookie(ex)) {
+      val sala = parseQueryParams(ex)["sala"]?.trim()?.takeIf { it.matches(Regex("^dir-[a-z0-9]{6,12}$")) }
+      val loc = if (sala != null) "/directorio?sala=$sala" else "/directorio"
+      ex.responseHeaders.set("Location", loc)
+      ex.responseHeaders.set("Cache-Control", "no-store")
+      ex.sendResponseHeaders(302, -1)
+      ex.close()
+      return
+    }
+
     val contentType =
         when {
           realCandidate.toString().endsWith(".html") -> "text/html; charset=utf-8"
           realCandidate.toString().endsWith(".js") -> "application/javascript; charset=utf-8"
           realCandidate.toString().endsWith(".css") -> "text/css; charset=utf-8"
           realCandidate.toString().endsWith(".svg") -> "image/svg+xml"
+          realCandidate.toString().endsWith(".jpg") || realCandidate.toString().endsWith(".jpeg") ->
+              "image/jpeg"
+          realCandidate.toString().endsWith(".png") -> "image/png"
+          realCandidate.toString().endsWith(".webp") -> "image/webp"
+          realCandidate.toString().endsWith(".otf") -> "font/otf"
+          realCandidate.toString().endsWith(".ttf") -> "font/ttf"
+          realCandidate.toString().endsWith(".woff2") -> "font/woff2"
           realCandidate.toString().endsWith(".webmanifest") ->
               "application/manifest+json; charset=utf-8"
           realCandidate.toString().endsWith(".json") -> "application/json; charset=utf-8"
@@ -1993,30 +2638,37 @@ class BoliviaAiHttpBridgeServer(
     ex.responseHeaders.set("Content-Type", contentType)
     ex.responseHeaders.set("X-Robots-Tag", "noindex, nofollow")
     ex.responseHeaders.set("X-Content-Type-Options", "nosniff")
+    ex.responseHeaders.set("X-Frame-Options", "DENY")
     ex.responseHeaders.set("Referrer-Policy", "strict-origin-when-cross-origin")
+    ex.responseHeaders.set("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
+    ex.responseHeaders.set("Permissions-Policy", "camera=(self), microphone=(self), geolocation=()")
     if (https) {
       ex.responseHeaders.set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
     }
+    val firebaseFrameOrigin = "https://$corpFirebaseAuthDomain"
     ex.responseHeaders.set(
         "Content-Security-Policy",
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'",
+        "default-src 'self'; script-src 'self' https://apis.google.com https://www.gstatic.com; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src 'self' data: blob:; img-src 'self' data: blob: https://*.googleusercontent.com https://www.gstatic.com; connect-src 'self' wss://api.elevenlabs.io https://api.elevenlabs.io https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebaseinstallations.googleapis.com https://firebase.googleapis.com https://apis.google.com https://accounts.google.com $firebaseFrameOrigin; frame-src 'self' $firebaseFrameOrigin https://accounts.google.com https://apis.google.com; form-action 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'",
     )
     if (servingIndex) {
+      if (isDirectorioPath && ex.requestMethod == "GET") {
+        setBoardLockCookie(ex)
+      }
       val hasActiveOpSession =
           extractOperationalCookie(ex)
               .takeIf { it.isNotEmpty() }
               ?.let { service.operationalEngine.authenticateOperationalCookie(it) } != null
-      if (!hasActiveOpSession && allowEphemeralDemoSessions && ex.requestMethod == "GET") {
+      if (!requireCorpSso && !hasActiveOpSession && allowEphemeralDemoSessions && ex.requestMethod == "GET") {
         val (sid, _) = getOrIssueEphemeralSession(extractWebSessionId(ex))
         val cookieName = if (https) HOST_LOCKED_COOKIE_NAME else LOCAL_COOKIE_NAME
         val secureAttr = if (https) "; Secure" else ""
-        ex.responseHeaders.set(
+        ex.responseHeaders.add(
             "Set-Cookie",
             "$cookieName=$sid; Path=/; Max-Age=3600; HttpOnly; SameSite=Strict$secureAttr",
         )
       }
       ex.responseHeaders.set("Cache-Control", "no-store")
-    } else if (rel.startsWith("assets/")) {
+    } else if (rel.startsWith("assets/") || rel.startsWith("fonts/")) {
       ex.responseHeaders.set("Cache-Control", "public, max-age=31536000, immutable")
     }
 
@@ -2073,6 +2725,15 @@ class BoliviaAiHttpBridgeServer(
       respondJson(ex, 405, """{"error":"METHOD_NOT_ALLOWED"}""")
       return
     }
+    if (requireCorpSso &&
+        !hasOperatorBearer(ex) &&
+        extractVerifiedCorpSession(ex, isStateChangingPost = false) == null) {
+      respondJson(
+          ex,
+          401,
+          """{"error":"CORP_SSO_REQUIRED","domain":${json.encodeToString(corpAllowedDomain)}}""")
+      return
+    }
     try {
       respondJson(ex, 200, block())
     } catch (_: NoSuchElementException) {
@@ -2108,6 +2769,15 @@ class BoliviaAiHttpBridgeServer(
     val ct = ex.requestHeaders.getFirst("Content-Type")?.lowercase().orEmpty()
     if (!ct.startsWith("application/json")) {
       respondJson(ex, 415, """{"error":"UNSUPPORTED_MEDIA_TYPE"}""")
+      return
+    }
+    if (requireCorpSso &&
+        !hasOperatorBearer(ex) &&
+        extractVerifiedCorpSession(ex, isStateChangingPost = true) == null) {
+      respondJson(
+          ex,
+          401,
+          """{"error":"CORP_SSO_REQUIRED","domain":${json.encodeToString(corpAllowedDomain)}}""")
       return
     }
     val origin = ex.requestHeaders.getFirst("Origin")
@@ -2160,6 +2830,15 @@ class BoliviaAiHttpBridgeServer(
       respondJson(ex, 401, """{"error":"UNAUTHORIZED"}""")
       return
     }
+    val reqPath = ex.requestURI?.path.orEmpty()
+    if (hasValidBoardLockCookie(ex) && !hasOperatorBearer(ex) && !isAllowedUnderBoardLock(reqPath)) {
+      respondJson(
+          ex,
+          403,
+          """{"error":"BOARD_SCOPE_LOCKED","detail":"Acceso restringido exclusivamente al Asistente de Directorio."}""",
+      )
+      return
+    }
     try {
       respondJson(ex, 200, block(uid))
     } catch (_: NoSuchElementException) {
@@ -2204,6 +2883,15 @@ class BoliviaAiHttpBridgeServer(
     val uid = authenticateSessionUser(ex, isStateChangingPost = true)
     if (uid == null) {
       respondJson(ex, 401, """{"error":"UNAUTHORIZED"}""")
+      return
+    }
+    val reqPath = ex.requestURI?.path.orEmpty()
+    if (hasValidBoardLockCookie(ex) && !hasOperatorBearer(ex) && !isAllowedUnderBoardLock(reqPath)) {
+      respondJson(
+          ex,
+          403,
+          """{"error":"BOARD_SCOPE_LOCKED","detail":"Acceso restringido exclusivamente al Asistente de Directorio."}""",
+      )
       return
     }
     try {

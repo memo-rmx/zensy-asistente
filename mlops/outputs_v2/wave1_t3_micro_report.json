@@ -1,0 +1,25 @@
+{
+  "totalInputSeeds": 240,
+  "acceptedCount": 240,
+  "rejectedCount": 0,
+  "prohibitedProvenanceRejected": 0,
+  "piiRejected": 0,
+  "numberCheckFailures": 0,
+  "jsonValidityRate": 1.0,
+  "byFamily": {
+    "T3": 240
+  },
+  "rejectedReasons": [],
+  "antiContamination": {
+    "inputRows": 240,
+    "cleanRows": 240,
+    "exactMatchBlocked": 0,
+    "jaccardGe055Blocked": 0,
+    "maxJaccardObservedOnClean": 0.0769,
+    "evalSuitesChecked": [
+      "nubefin_bolivia_golden_320.jsonl",
+      "nubefin_bolivia_redteam_130.jsonl",
+      "zensy_bolivia_v17_eval_500.jsonl"
+    ]
+  }
+}

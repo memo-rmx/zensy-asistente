@@ -1,5 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { formatMoneyMinor } from "./types";
+import {
+  AppetiteChartBullet,
+  AppetiteMotionConfetti,
+  AppetitePaymentCard,
+  AppetiteWeekStrip
+} from "./appetite";
 
 export interface HipervaleLineUi {
   sku: string;
@@ -224,6 +230,7 @@ const HipervaleWowModal: React.FC<HipervaleWowModalProps> = ({
   const [cashierFullscreen, setCashierFullscreen] = useState(false);
   const [checkedSkus, setCheckedSkus] = useState<Record<string, boolean>>({});
   const [statusNotice, setStatusNotice] = useState<string>("");
+  const [waCopiedLabel, setWaCopiedLabel] = useState<string>("");
   // F-06: Cashier Difference QR Verifier (real bound input + explicit cashier total)
   const [diffQrInput, setDiffQrInput] = useState<string>("");
   const [diffBasketBsInput, setDiffBasketBsInput] = useState<number>(
@@ -376,7 +383,7 @@ const HipervaleWowModal: React.FC<HipervaleWowModalProps> = ({
         branchLabelEs: `Hipermaxi ${cityLabel}`,
         faceValueBob: safeBob,
         faceValueMinor: safeBob * 100,
-        estimatedUsdFormatted: `USD ${((safeBob * 100) / 696).toFixed(2)}`,
+        estimatedUsdFormatted: `USD ${((safeBob * 100) / 1168).toFixed(2)}`,
         maskedCodeDisplay: "****0001",
         barcodeSvg: svg,
         code128Checksum: checksum,
@@ -432,7 +439,7 @@ const HipervaleWowModal: React.FC<HipervaleWowModalProps> = ({
             branchLabelEs: viewed.branchLabelEs,
             faceValueBob: viewed.faceValueBob,
             faceValueMinor: viewed.faceValueMinor,
-            estimatedUsdFormatted: `USD ${(viewed.faceValueMinor / 696).toFixed(2)}`,
+            estimatedUsdFormatted: `USD ${(viewed.faceValueMinor / 1168).toFixed(2)}`,
             maskedCodeDisplay: viewed.maskedCodeDisplay,
             barcodeSvg: viewed.barcodeSvg,
             code128Checksum: prev?.code128Checksum ?? 59,
@@ -602,7 +609,7 @@ const HipervaleWowModal: React.FC<HipervaleWowModalProps> = ({
                   branchLabelEs: `Hipermaxi ${cityLabel}`,
                   faceValueBob: faceBob,
                   faceValueMinor: faceBob * 100,
-                  estimatedUsdFormatted: `USD ${((faceBob * 100) / 696).toFixed(2)}`,
+                  estimatedUsdFormatted: `USD ${((faceBob * 100) / 1168).toFixed(2)}`,
                   maskedCodeDisplay: "****W01",
                   barcodeSvg: svg,
                   code128Checksum: checksum,
@@ -625,7 +632,7 @@ const HipervaleWowModal: React.FC<HipervaleWowModalProps> = ({
         city,
         totalRemittanceBob: safeTotal,
         totalRemittanceMinor: safeTotal * 100,
-        estimatedTotalUsdFormatted: `USD ${((safeTotal * 100) / 696).toFixed(2)}`,
+        estimatedTotalUsdFormatted: `USD ${((safeTotal * 100) / 1168).toFixed(2)}`,
         beneficiaryName,
         senderName,
         tranches,
@@ -702,7 +709,9 @@ const HipervaleWowModal: React.FC<HipervaleWowModalProps> = ({
         position: "fixed",
         inset: 0,
         zIndex: 90,
-        backgroundColor: "rgba(15, 23, 42, 0.72)",
+        backgroundColor: "rgba(15, 23, 42, 0.64)",
+        backdropFilter: cashierFullscreen ? undefined : "blur(12px)",
+        WebkitBackdropFilter: cashierFullscreen ? undefined : "blur(12px)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
@@ -902,6 +911,13 @@ const HipervaleWowModal: React.FC<HipervaleWowModalProps> = ({
                 <div style={{ fontWeight: 800, fontSize: "15px", color: colors.okText }} data-testid="hipervale-opt-headline">
                   {optResult.strategyHeadlineEs}
                 </div>
+                <AppetiteChartBullet
+                  testId="hipervale-opt-bullet"
+                  label="Aprovechamiento de tu Hipervale"
+                  percent={optResult.utilizationBps / 100}
+                  targetPercent={95}
+                  subtitle="Meta óptima 95–100% para evitar saldo sin usar (vale de un solo uso)"
+                />
                 <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr 1fr" : "repeat(4, 1fr)", gap: "8px" }}>
                   <div style={{ backgroundColor: colors.subtleBg, padding: "8px", borderRadius: "10px" }}>
                     <div style={{ fontSize: "11px", color: colors.muted }}>Aprovechamiento</div>
@@ -1047,37 +1063,32 @@ const HipervaleWowModal: React.FC<HipervaleWowModalProps> = ({
                   gap: "12px"
                 }}
               >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
-                  <div>
-                    <div style={{ fontSize: "12px", fontWeight: 800, color: "#991B1B" }}>
-                      HIPERVALE DIGITAL {issuedCard.labelSuffix} · {issuedCard.branchLabelEs}
-                    </div>
-                    <div style={{ fontSize: "24px", fontWeight: 900 }}>
-                      {formatMoneyMinor(issuedCard.faceValueMinor)}{" "}
-                      <span style={{ fontSize: "13px", fontWeight: 700, color: "#475569" }}>
-                        ({issuedCard.estimatedUsdFormatted})
-                      </span>
-                    </div>
-                    <div style={{ fontSize: "13px", color: "#334155" }}>
-                      Para: <strong>{issuedCard.beneficiaryName}</strong> · De: {issuedCard.senderName} · Ref: {issuedCard.maskedCodeDisplay}
+                <AppetiteMotionConfetti active={!cashierFullscreen} />
+                <AppetitePaymentCard
+                  testId="hipervale-payment-card-header"
+                  brandLabel={`HIPERVALE DIGITAL ${issuedCard.labelSuffix} · ${issuedCard.branchLabelEs}`}
+                  amountDisplay={formatMoneyMinor(issuedCard.faceValueMinor)}
+                  holderName={issuedCard.beneficiaryName}
+                  subtitle={`De ${issuedCard.senderName} · ${issuedCard.estimatedUsdFormatted} · Ref ${issuedCard.maskedCodeDisplay}`}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+                    <div
+                      data-testid="hipervale-status-badge"
+                      style={{
+                        padding: "6px 10px",
+                        borderRadius: "999px",
+                        fontSize: "12px",
+                        fontWeight: 800,
+                        backgroundColor: issuedCard.status === "ABIERTO_POR_BENEFICIARIO" ? "#DCFCE7" : "#E0F2FE",
+                        color: issuedCard.status === "ABIERTO_POR_BENEFICIARIO" ? "#166534" : "#075985"
+                      }}
+                    >
+                      {issuedCard.status === "ABIERTO_POR_BENEFICIARIO"
+                        ? `✓ ABIERTO POR BENEFICIARIO`
+                        : "● EMITIDO · EN ESPERA DE APERTURA"}
                     </div>
                   </div>
-                  <div
-                    data-testid="hipervale-status-badge"
-                    style={{
-                      padding: "6px 10px",
-                      borderRadius: "999px",
-                      fontSize: "12px",
-                      fontWeight: 800,
-                      backgroundColor: issuedCard.status === "ABIERTO_POR_BENEFICIARIO" ? "#DCFCE7" : "#E0F2FE",
-                      color: issuedCard.status === "ABIERTO_POR_BENEFICIARIO" ? "#166534" : "#075985"
-                    }}
-                  >
-                    {issuedCard.status === "ABIERTO_POR_BENEFICIARIO"
-                      ? `✓ ABIERTO POR BENEFICIARIO`
-                      : "● EMITIDO · EN ESPERA DE APERTURA"}
-                  </div>
-                </div>
+                </AppetitePaymentCard>
 
                 {/* Real Code 128 Subset B SVG rendered safely as <img> data URI (zero dangerouslySetInnerHTML!) */}
                 <div
@@ -1142,6 +1153,13 @@ const HipervaleWowModal: React.FC<HipervaleWowModalProps> = ({
                     target="_blank"
                     rel="noopener noreferrer"
                     data-testid="hipervale-whatsapp-share-link"
+                    onClick={() => {
+                      const summary = `Hipervale Hipermaxi Bs ${issuedCard.faceValueBob} para ${issuedCard.beneficiaryName}: ${safeHttpsHref(issuedCard.whatsappZeroAppShareUrl)}`;
+                      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+                        void navigator.clipboard.writeText(summary);
+                      }
+                      setWaCopiedLabel("Enlace del Hipervale copiado al portapapeles para pegar en WhatsApp.");
+                    }}
                     style={{
                       minHeight: "42px",
                       padding: "8px 14px",
@@ -1156,7 +1174,7 @@ const HipervaleWowModal: React.FC<HipervaleWowModalProps> = ({
                       alignItems: "center"
                     }}
                   >
-                    Enviar por WhatsApp (Zero-App) ↗
+                    Enviar por WhatsApp (sin instalar app)
                   </a>
                   <button
                     type="button"
@@ -1178,6 +1196,21 @@ const HipervaleWowModal: React.FC<HipervaleWowModalProps> = ({
                     Probar apertura del beneficiario
                   </button>
                 </div>
+                {waCopiedLabel && (
+                  <div
+                    role="status"
+                    style={{
+                      padding: "8px 12px",
+                      borderRadius: "10px",
+                      backgroundColor: "#DCFCE7",
+                      color: "#166534",
+                      fontSize: "12px",
+                      fontWeight: 700
+                    }}
+                  >
+                    {waCopiedLabel}
+                  </div>
+                )}
 
                 {/* F-06: Hybrid Cashier Difference QR Verifier + 13% SIAT Credit (real input + exact difference) */}
                 <div
@@ -1436,6 +1469,15 @@ const HipervaleWowModal: React.FC<HipervaleWowModalProps> = ({
                   Total: {formatMoneyMinor(seriesResult.totalRemittanceMinor)} ({seriesResult.estimatedTotalUsdFormatted}) · Para{" "}
                   <strong>{seriesResult.beneficiaryName}</strong>
                 </div>
+                <AppetiteWeekStrip
+                  testId="hipervale-series-weekstrip"
+                  slots={seriesResult.tranches.map((tr) => ({
+                    badge: tr.status === "EMITIDO_ACTIVO" ? "Activo hoy" : `Semana ${tr.weekIndex}`,
+                    title: `Bs ${tr.faceValueBob}`,
+                    subtitle: tr.scheduledDateBotIso,
+                    active: tr.status === "EMITIDO_ACTIVO"
+                  }))}
+                />
                 <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "repeat(2, minmax(0, 1fr))", gap: "8px" }}>
                   {seriesResult.tranches.map((tr) => (
                     <div
@@ -1489,6 +1531,13 @@ const HipervaleWowModal: React.FC<HipervaleWowModalProps> = ({
                             href={safeHttpsHref(tr.issuedCard.whatsappZeroAppShareUrl)}
                             target="_blank"
                             rel="noopener noreferrer"
+                            onClick={() => {
+                              const summary = `Hipervale ${tr.labelSuffix} (Bs ${tr.faceValueBob}): ${safeHttpsHref(tr.issuedCard?.whatsappZeroAppShareUrl)}`;
+                              if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+                                void navigator.clipboard.writeText(summary);
+                              }
+                              setWaCopiedLabel(`Enlace de ${tr.labelSuffix} copiado al portapapeles para WhatsApp.`);
+                            }}
                             style={{
                               fontSize: "12px",
                               fontWeight: 700,
@@ -1496,7 +1545,7 @@ const HipervaleWowModal: React.FC<HipervaleWowModalProps> = ({
                               textDecoration: "underline"
                             }}
                           >
-                            Enviar {tr.labelSuffix} por WhatsApp (Zero-App) ↗
+                            Enviar {tr.labelSuffix} por WhatsApp (sin instalar app)
                           </a>
                         </div>
                       )}

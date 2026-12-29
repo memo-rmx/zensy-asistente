@@ -80,8 +80,9 @@ public final class ZFold7MainActivity extends Activity {
               + "|[A-Za-z0-9_.\\-]{3,64}\\|[0-9]{10}\\|[a-f0-9]{64}\\|[A-Za-z0-9_\\-]{8,64})$");
   private static final String OFFLINE_CSP =
       "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-          + "img-src 'self' data:; connect-src 'self'; frame-src 'none'; child-src 'none'; "
-          + "object-src 'none'; frame-ancestors 'none'; base-uri 'self'";
+          + "font-src 'self' data:; img-src 'self' data:; connect-src 'self'; "
+          + "frame-src 'none'; child-src 'none'; object-src 'none'; "
+          + "frame-ancestors 'none'; base-uri 'self'";
 
   private static final Set<String> REQUIRED_CANONICAL_KEYS =
       Collections.unmodifiableSet(
@@ -270,6 +271,9 @@ public final class ZFold7MainActivity extends Activity {
     if (rel.endsWith(".css")) return "text/css";
     if (rel.endsWith(".svg")) return "image/svg+xml";
     if (rel.endsWith(".json")) return "application/json";
+    if (rel.endsWith(".otf")) return "font/otf";
+    if (rel.endsWith(".ttf")) return "font/ttf";
+    if (rel.endsWith(".woff2")) return "font/woff2";
     return "application/octet-stream";
   }
 

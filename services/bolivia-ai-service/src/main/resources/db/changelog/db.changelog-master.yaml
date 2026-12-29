@@ -5,3 +5,5 @@ databaseChangeLog:
       file: db/changelog/002-operational-web-auth-plans-legal.sql
   - include:
       file: db/changelog/003-phase3-billing-qr-orders-and-otp.sql
+  - include:
+      file: db/changelog/004-phase1-2-zensy-wallet-pay-and-b2b.sql

@@ -1,18 +1,26 @@
 {
   "name": "Zensy Asistente Bolivia",
   "short_name": "Zensy Bolivia",
-  "description": "Bóveda QR Anti-Quishing, Organizador Formulario 110 SIAT y Copiloto Financiero para Bolivia (Bs 0,00 en custodia).",
-  "lang": "es-BO",
-  "start_url": "/",
+  "description": "Copiloto inteligente de compras, menú semanal, Escudo Anti-Quishing QR Simple BCB y Formulario 110 SIAT en Bolivia.",
+  "start_url": "/asistente",
   "display": "standalone",
-  "background_color": "#F3F5F9",
+  "background_color": "#FFFFFF",
   "theme_color": "#C80053",
+  "lang": "es-BO",
   "icons": [
     {
       "src": "/zensy-bo-icon.svg",
       "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "type": "image/svg+xml"
     }
-  ]
+  ],
+  "share_target": {
+    "action": "/asistente",
+    "method": "GET",
+    "params": {
+      "title": "title",
+      "text": "sharedText",
+      "url": "sharedQr"
+    }
+  }
 }

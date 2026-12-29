@@ -33,7 +33,12 @@ COPY --from=ui-builder /ui/apps/ia-bolivia-sandbox/dist /app/public
 
 ENV BOLIVIA_BIND_HOST=0.0.0.0 \
     BOLIVIA_STATIC_DIST_DIR=/app/public \
-    BOLIVIA_EPHEMERAL_DEMO_SESSIONS=true \
+    BOLIVIA_EPHEMERAL_DEMO_SESSIONS=false \
+    BOLIVIA_REQUIRE_CORP_SSO=true \
+    BOLIVIA_CORP_FIREBASE_PROJECT_ID=boc-presidencia-2611 \
+    BOLIVIA_CORP_FIREBASE_AUTH_DOMAIN=boc-presidencia-2611.firebaseapp.com \
+    BOLIVIA_CORP_FIREBASE_APP_ID=1:231434410910:web:7e7bc0b7aa2c875076948f \
+    BOLIVIA_CORP_ALLOWED_DOMAIN=9corps.com \
     BOLIVIA_ALLOWED_HOSTS=zensy-bolivia-sandbox-694286479053.us-central1.run.app,zensy-bolivia-sandbox-fange2ym7q-uc.a.run.app \
     PORT=8080
 
